@@ -1,0 +1,299 @@
+package com.motogeek.telemetry.service
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import com.motogeek.telemetry.MainActivity
+import com.motogeek.telemetry.R
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlin.coroutines.coroutineContext
+
+data class BackgroundDownloadSummary(
+    val activeCount: Int = 0,
+    val statusText: String = "",
+    val progressFraction: Float = 0f,
+    val lastMessage: String = ""
+)
+
+class BackgroundDownloadService : Service() {
+
+    private data class TaskState(
+        val title: String,
+        val fraction: Float,
+        val status: String
+    )
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        activeService = this
+        ensureNotificationChannel(this)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        ensureNotificationChannel(this)
+        val snap = _summary.value
+        val notification = buildNotification(this, snap)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ServiceCompat.startForeground(
+                    this,
+                    NOTIF_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                )
+            } else {
+                startForeground(NOTIF_ID, notification)
+            }
+        } catch (_: SecurityException) {
+            stopSelf()
+            return START_NOT_STICKY
+        } catch (_: Exception) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        val shouldStop = intent?.action == ACTION_STOP || synchronized(stateLock) { activeJobs.isEmpty() }
+        if (shouldStop) {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            stopSelf(startId)
+        }
+        return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        if (activeService === this) {
+            activeService = null
+        }
+        super.onDestroy()
+    }
+
+    private fun stopIfIdle() {
+        val idle = synchronized(stateLock) { activeJobs.isEmpty() }
+        if (idle) {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
+    }
+
+    companion object {
+        const val CHANNEL_ID = "kurve_bg_downloads"
+        private const val NOTIF_ID = 4208
+        private const val ACTION_START = "com.motogeek.telemetry.action.BG_DOWNLOAD_START"
+        private const val ACTION_STOP = "com.motogeek.telemetry.action.BG_DOWNLOAD_STOP"
+        private const val EXTRA_TITLE = "extra_title"
+        private const val NOTIFY_THROTTLE_MS = 250L
+
+        private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        private val mainHandler = Handler(Looper.getMainLooper())
+        private val stateLock = Any()
+        private val activeJobs = LinkedHashMap<String, Job>()
+        private val taskProgress = LinkedHashMap<String, TaskState>()
+
+        @Volatile
+        private var activeService: BackgroundDownloadService? = null
+
+        @Volatile
+        private var lastNotifyElapsedMs: Long = 0L
+
+        private val _summary = MutableStateFlow(BackgroundDownloadSummary())
+        val summary: StateFlow<BackgroundDownloadSummary> = _summary.asStateFlow()
+
+        fun enqueue(
+            context: Context,
+            taskId: String,
+            title: String,
+            block: suspend (updateProgress: (Float, String) -> Unit) -> Unit
+        ): Boolean {
+            val appCtx = context.applicationContext
+            val isSk = TelemetryPreferences(appCtx).appLanguageCode.equals("sk", ignoreCase = true)
+            val policy = NetworkPolicyGuard.checkDownloadAllowed(appCtx)
+            if (policy != NetworkCheckResult.ALLOWED) {
+                val msg = NetworkPolicyGuard.blockMessage(policy, isSk)
+                _summary.update { it.copy(lastMessage = msg) }
+                return false
+            }
+
+            val job = appScope.launch(start = CoroutineStart.LAZY) {
+                val myJob = coroutineContext[Job]
+                var finalMessage: String? = null
+                try {
+                    block { fraction, status ->
+                        val clamped = if (fraction.isFinite()) fraction.coerceIn(0f, 1f) else 0f
+                        val text = status.ifBlank { title }
+                        synchronized(stateLock) {
+                            if (activeJobs[taskId] === myJob) {
+                                taskProgress[taskId] = TaskState(title = title, fraction = clamped, status = text)
+                                publishSummaryLocked()
+                            }
+                        }
+                        maybeNotifyProgress(appCtx)
+                    }
+                    finalMessage = if (isSk) "$title: dokončené" else "$title: completed"
+                } catch (_: CancellationException) {
+                    finalMessage = if (isSk) "$title: zrušené" else "$title: cancelled"
+                } catch (e: Exception) {
+                    val detail = e.message?.takeIf { it.isNotBlank() } ?: (if (isSk) "chyba" else "error")
+                    finalMessage = "$title: $detail"
+                } finally {
+                    var shouldStop = false
+                    synchronized(stateLock) {
+                        if (activeJobs[taskId] === myJob) {
+                            activeJobs.remove(taskId)
+                            taskProgress.remove(taskId)
+                            publishSummaryLocked(lastMessage = finalMessage)
+                            shouldStop = activeJobs.isEmpty()
+                        }
+                    }
+                    if (shouldStop) {
+                        stopServiceIfIdle(appCtx)
+                    } else {
+                        maybeNotifyProgress(appCtx, force = true)
+                    }
+                }
+            }
+
+            synchronized(stateLock) {
+                activeJobs.remove(taskId)?.cancel()
+                activeJobs[taskId] = job
+                taskProgress[taskId] = TaskState(title = title, fraction = 0f, status = title)
+                publishSummaryLocked()
+            }
+
+            startForegroundServiceSafe(appCtx, title)
+            job.start()
+            return true
+        }
+
+        fun cancelAll(context: Context) {
+            val appCtx = context.applicationContext
+            val isSk = TelemetryPreferences(appCtx).appLanguageCode.equals("sk", ignoreCase = true)
+            val jobsToCancel: List<Job>
+            synchronized(stateLock) {
+                jobsToCancel = activeJobs.values.toList()
+                activeJobs.clear()
+                taskProgress.clear()
+                _summary.value = BackgroundDownloadSummary(
+                    activeCount = 0,
+                    statusText = "",
+                    progressFraction = 0f,
+                    lastMessage = if (isSk) "Sťahovanie bolo zrušené." else "Downloads cancelled."
+                )
+            }
+            jobsToCancel.forEach { it.cancel() }
+            stopServiceIfIdle(appCtx)
+        }
+
+        private fun publishSummaryLocked(lastMessage: String? = null) {
+            val count = activeJobs.size
+            val tasks = taskProgress.values.toList()
+            val avgProgress = if (tasks.isEmpty()) 0f else tasks.map { it.fraction }.average().toFloat().coerceIn(0f, 1f)
+            val currentStatus = tasks.lastOrNull()?.status.orEmpty()
+            _summary.update { prev ->
+                prev.copy(
+                    activeCount = count,
+                    statusText = currentStatus,
+                    progressFraction = avgProgress,
+                    lastMessage = lastMessage ?: prev.lastMessage
+                )
+            }
+        }
+
+        private fun startForegroundServiceSafe(appCtx: Context, title: String) {
+            try {
+                val intent = Intent(appCtx, BackgroundDownloadService::class.java).apply {
+                    action = ACTION_START
+                    putExtra(EXTRA_TITLE, title)
+                }
+                ContextCompat.startForegroundService(appCtx, intent)
+            } catch (_: Exception) {
+            }
+        }
+
+        private fun stopServiceIfIdle(appCtx: Context) {
+            activeService?.let { svc ->
+                mainHandler.post { svc.stopIfIdle() }
+            }
+            if (activeService == null) {
+                try {
+                    appCtx.stopService(Intent(appCtx, BackgroundDownloadService::class.java))
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        private fun maybeNotifyProgress(appCtx: Context, force: Boolean = false) {
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (!force && now - lastNotifyElapsedMs < NOTIFY_THROTTLE_MS) return
+            val isIdle = synchronized(stateLock) { activeJobs.isEmpty() }
+            if (isIdle) return
+            lastNotifyElapsedMs = now
+            try {
+                ensureNotificationChannel(appCtx)
+                val nm = appCtx.getSystemService(NotificationManager::class.java) ?: return
+                nm.notify(NOTIF_ID, buildNotification(appCtx, _summary.value))
+            } catch (_: Exception) {
+            }
+        }
+
+        private fun ensureNotificationChannel(context: Context) {
+            val isSk = TelemetryPreferences(context).appLanguageCode.equals("sk", ignoreCase = true)
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                if (isSk) "Sťahovanie máp a POI na pozadí" else "Background Map & POI Downloads",
+                NotificationManager.IMPORTANCE_LOW
+            )
+            val manager = context.getSystemService(NotificationManager::class.java)
+            manager?.createNotificationChannel(channel)
+        }
+
+        private fun buildNotification(context: Context, summary: BackgroundDownloadSummary): Notification {
+            val isSk = TelemetryPreferences(context).appLanguageCode.equals("sk", ignoreCase = true)
+            val baseTitle = if (isSk) "Sťahovanie na pozadí" else "Background Downloads"
+            val title = if (summary.activeCount > 1) "$baseTitle (${summary.activeCount})" else baseTitle
+            val body = summary.statusText.ifBlank {
+                if (isSk) "Pripravujem sťahovanie…" else "Preparing download…"
+            }
+            val pct = (summary.progressFraction * 100f).toInt().coerceIn(0, 100)
+            val indeterminate = summary.activeCount > 0 && summary.progressFraction <= 0f
+            val pendingIntent = PendingIntent.getActivity(
+                context,
+                0,
+                Intent(context, MainActivity::class.java),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            return NotificationCompat.Builder(context, CHANNEL_ID)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentIntent(pendingIntent)
+                .setProgress(100, pct, indeterminate)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .build()
+        }
+    }
+}

@@ -1,3 +1,174 @@
 <resources>
     <string name="app_name">KurveCounter</string>
+
+    <!-- Navigation & Drawer -->
+    <string name="nav_home">Domov</string>
+    <string name="nav_cockpit">Kokpit</string>
+    <string name="nav_map">Mapa</string>
+    <string name="nav_planner">Plánovač</string>
+    <string name="nav_service">Servis</string>
+    <string name="nav_vehicle">Vozidlo</string>
+    <string name="nav_analytics">Analýza</string>
+    <string name="nav_history">História jázd a mapy</string>
+    <string name="nav_offline_maps">Offline OSM mapy</string>
+    <string name="nav_settings">Nastavenia</string>
+    <string name="nav_fuel">Tankovanie a spotreba</string>
+    <string name="nav_parts">Diely a úpravy</string>
+    <string name="nav_reminders">Pripomienky servisu</string>
+    <string name="nav_export">Servisná knižka a export</string>
+    <string name="nav_backup">JSON a Cloud záloha</string>
+    <string name="nav_logs">História aktivít (Logy)</string>
+    <string name="nav_about">Diagnostika senzorov a info</string>
+    <string name="action_back">Späť</string>
+    <string name="action_menu">Menu</string>
+    <string name="action_save">Uložiť</string>
+    <string name="action_cancel">Zrušiť</string>
+    <string name="action_delete">Zmazať</string>
+
+    <!-- Vehicle Profiles -->
+    <string name="profile_moto_road">Cestný motocykel</string>
+    <string name="profile_moto_offroad">OffRoad</string>
+    <string name="profile_car">Osobný automobil</string>
+    <string name="label_vehicle_profile">Jazdný profil vozidla</string>
+    <string name="label_tank_capacity">Objem nádrže (L)</string>
+
+    <!-- Settings Sections -->
+    <string name="settings_title">Nastavenia</string>
+    <string name="settings_section_units">Jednotky a lokalizácia</string>
+    <string name="settings_section_sync">Účet, záloha a synchronizácia</string>
+    <string name="settings_section_automation">Automatické pripájanie a štart (BT / Android Auto)</string>
+    <string name="settings_section_navigation">Navigácia, mapy a GPX</string>
+    <string name="settings_section_display">Displej, orientácia a vstupy</string>
+
+    <!-- Telemetry & Cockpit -->
+    <string name="telemetry_channel_name">Telemetrická služba</string>
+    <string name="telemetry_notif_title">KurveCounter Telemetria aktívna</string>
+    <string name="telemetry_notif_standby">Pohotovosť: Auto-štart &gt; 20 km/h • Auto-stop 5m ≤ 5 km/h</string>
+    <string name="telemetry_notif_recording">Zaznamenáva sa živá telemetria a GPX...</string>
+    <string name="bt_start_channel_name">Automatický štart vozidla</string>
+    <string name="bt_start_notif_title">Pripojené vozidlo: %1$s</string>
+    <string name="bt_start_notif_body">Ťuknutím spustíte telemetriu a navigáciu jazdy.</string>
+    <string name="bt_start_action">Spustiť jazdu</string>
+
+    <!-- Navigation & Routing -->
+    <string name="nav_start">Spustiť navigáciu</string>
+    <string name="nav_stop">Ukončiť navigáciu</string>
+    <string name="nav_add_stop">+ Zastávka</string>
+    <string name="nav_insert_next">Vložiť ako ďalší bod</string>
+    <string name="nav_optimal_detour">Optimálna zachádzka</string>
+    <string name="nav_poi_along_route">POI popri ceste</string>
+    <string name="nav_search_along_route">Hľadať popri trase</string>
+    <string name="nav_search_near_road">POI blízko aktuálnej cesty</string>
+    <string name="nav_search_placeholder">Hľadať mesto, adresu alebo POI…</string>
+    <string name="nav_navigate_here">Navigovať sem</string>
+    <string name="nav_follow_on">Sledovanie GPS</string>
+    <string name="nav_follow_off">Voľný posun</string>
+    <string name="nav_downloading_routing">Sťahujem lokálne routovacie dáta (%1$s)…</string>
+    <string name="maps_rd5_explainer_title">Čo znamenajú .rd5 routovacie súbory?</string>
+    <string name="nav_recalculating">Prepočítavam trasu…</string>
+    <string name="nav_off_track_warning">Vybočenie zo stopy (%1$d m)</string>
+    <string name="nav_fuel_range_warning">Dojazd (%1$d km) nemusí stačiť na zvyšok trasy (%2$d km)</string>
+    <string name="nav_sharp_curve_warning">Ostrá zákruta pred vami — znížte nájazdovú rýchlosť</string>
+    <string name="nav_rain_lock_active">Zámok dažďa AKTÍVNY — Podržte hlasitosť alebo zámok</string>
+    <string name="nav_sos_countdown">Detegovaný pád! Odosielam SOS o %1$ds</string>
+    <string name="nav_sos_cancel">SOM V PORIADKU — ZRUŠIŤ SOS</string>
+    <string name="nav_route_options">Možnosti trasy</string>
+    <string name="nav_preview_routes">Náhľad trás</string>
+    <string name="nav_search_this_area">Hľadať v tejto oblasti</string>
+    <string name="nav_show_list">Zoznam</string>
+    <string name="nav_show_map">Mapa</string>
+    <string name="nav_terrain_road">Cesta</string>
+    <string name="nav_terrain_paved">Asfalt</string>
+    <string name="nav_terrain_unpaved">Šotolina</string>
+    <string name="nav_terrain_enduro">OffRoad</string>
+    <string name="nav_bike_types_title">Typy motorky (viac možností)</string>
+    <string name="nav_strict_road_badge">100% Cesta</string>
+    <string name="nav_longer_scenic_badge">+%1$s dlhšia</string>
+    <string name="nav_point_icon">Ikona bodu</string>
+    <string name="nav_auto_poi_title">Automaticky zobraziť blízke POI</string>
+    <string name="nav_auto_poi_subtitle">Automaticky zobraziť vybrané kategórie na mape v okolí</string>
+    <string name="nav_auto_poi_radius">Dosah v okolí</string>
+    <string name="nav_auto_poi_cached_hint">Palivo, Jedlo, Káva a Vyhliadky sa ukladajú do cache pre okamžité načítanie</string>
+    <string name="nav_offline_poi_distance">Dosah offline POI cache</string>
+    <string name="nav_offline_poi_sources_hint">Stiahne z bezplatných OSM databáz + všetkých lokálnych máp a deduplikuje</string>
+    <string name="nav_off_route_title">Mimo trasy (%1$d m)</string>
+    <string name="nav_off_route_rejoin">Návrat na trasu</string>
+    <string name="nav_off_route_return">Vrátiť sa späť</string>
+    <string name="nav_off_route_new_route">Nová trasa</string>
+    <string name="nav_off_route_skip_stop">Preskočiť bod</string>
+    <string name="nav_off_route_keep">Ponechať</string>
+    <string name="nav_favorites_title">Obľúbené a vlastné POI</string>
+    <string name="nav_add_own_poi">Pridať vlastný POI</string>
+    <string name="nav_set_home">Nastaviť ako Domov</string>
+    <string name="nav_go_home">Domov</string>
+    <string name="nav_opening_hours">Otváracie hodiny</string>
+    <string name="nav_border_warning_title">Trasa prekračuje hranicu (%1$s)</string>
+    <string name="nav_border_warning_endpoints_diff">Cieľ je v inej krajine (%1$s) — prekročenie hranice je nutné</string>
+    <string name="nav_border_avoid_action">Nepovoliť prekročenie hranice</string>
+    <string name="nav_border_avoid_enabled">Bez hraníc</string>
+    <string name="nav_border_avoid_active_banner">Vyhýbam sa prekročeniu hraníc</string>
+    <string name="nav_border_avoid_impossible">Nenašla sa domáca trasa bez prekročenia (%1$s)</string>
+    <string name="nav_border_badge">Hranica: %1$s</string>
+    <string name="nav_direct_beeline_badge">Priamo • Bez cesty</string>
+    <string name="nav_nearby_trips">Výlety v okolí</string>
+    <string name="nav_nearby_trips_subtitle">Automaticky vytvoriť okružné výlety odtiaľto</string>
+    <string name="nav_roundtrip_distance">Dĺžka výletu</string>
+    <string name="nav_roundtrip_style">Štýl jazdy</string>
+    <string name="nav_roundtrip_direction">Smer</string>
+    <string name="nav_roundtrip_generate">Vytvoriť výlety</string>
+    <string name="nav_roundtrip_shuffle">Iné okruhy</string>
+    <string name="nav_roundtrip_stops">%1$d pekných zastávok</string>
+    <string name="nav_roundtrip_generating">Hľadám vyhliadky a tvorím okruhy…</string>
+
+    <!-- Offline Maps -->
+    <string name="maps_import_pmtiles">Importovať súbor .pmtiles</string>
+    <string name="maps_mbtiles_unsupported">Formát .mbtiles nie je priamo podporovaný natívnym PMTiles loaderom. Vyberte alebo konvertujte archív do .pmtiles.</string>
+    <string name="maps_import_style">Importovať štýl mapy (.json)</string>
+    <string name="maps_import_gpx_layer">Pridať pasívnu GPX/KML vrstvu</string>
+    <string name="maps_switcher_title">Prepínač máp</string>
+    <string name="maps_colors_title">Farby mapy</string>
+    <string name="maps_reset_colors">Obnoviť farby</string>
+    <string name="maps_download_more">Stiahnuť ďalšie mapy</string>
+    <string name="maps_options_title">Možnosti mapy</string>
+    <string name="maps_language_title">Jazyk popisov mapy</string>
+    <string name="maps_theme_title">Téma vykresľovania</string>
+    <string name="maps_text_scale">Veľkosť písma mapy</string>
+    <string name="maps_import_theme">Importovať .xml tému</string>
+
+    <!-- Android Auto -->
+    <string name="car_app_title">KurveCounter Navigácia</string>
+    <string name="car_nav_channel_name">Android Auto Navigácia</string>
+    <string name="car_no_active_route">Žiadna aktívna trasa. Vyberte uloženú trasu alebo POI.</string>
+    <string name="car_permission_needed">Na navigáciu je potrebné povolenie polohy v telefóne.</string>
+    <string name="car_saved_routes">Uložené trasy</string>
+    <string name="car_poi_search">POI popri trase</string>
+    <string name="car_sim_mode">Demo simulácia</string>
+    <string name="car_stop_nav">Ukončiť</string>
+    <string name="car_recenter">Vycentrovať</string>
+    <string name="car_add_stop">Pridať zastávku</string>
+    <string name="car_destination_reached">Cieľ dosiahnutý</string>
+
+    <!-- Language Picker -->
+    <string name="lang_picker_title">Vyberte jazyk</string>
+    <string name="lang_picker_subtitle">Vyberte jazyk aplikácie, hlasovej navigácie a AI promptov.</string>
+    <string name="lang_picker_continue">Pokračovať</string>
+    <string name="lang_picker_change_later">Jazyk môžete kedykoľvek zmeniť v Nastaveniach.</string>
+    <string name="lang_prompt_language_badge">Jazyk AI promptu: %1$s</string>
+
+    <!-- Road Trip Preview & Why This Route -->
+    <string name="roadtrip_why_this_route">Prečo táto trasa</string>
+    <string name="roadtrip_unique_roads">%1$d%% unikátnych ciest</string>
+    <string name="roadtrip_saddle_time">Čas v sedle</string>
+    <string name="roadtrip_total_with_breaks">S prestávkami</string>
+    <string name="roadtrip_stop_timeline">Harmonogram a zastávky</string>
+    <string name="roadtrip_passby_highlights">Zaujímavosti po ceste</string>
+    <string name="roadtrip_break_min">%1$d min pauza</string>
+    <string name="roadtrip_outbound_leg">Tam</string>
+    <string name="roadtrip_return_leg">Návrat inou cestou</string>
+    <string name="roadtrip_mode_distance">Podľa km</string>
+    <string name="roadtrip_mode_duration">Podľa času</string>
+    <string name="roadtrip_main_destination">Voliteľný cieľ (kotva)</string>
+    <string name="roadtrip_use_map_center">Použiť stred mapy</string>
+    <string name="roadtrip_auto_scenic_anchor">Auto vyhliadkový cieľ</string>
+    <string name="roadtrip_finish_at">Cieľ na konci</string>
 </resources>

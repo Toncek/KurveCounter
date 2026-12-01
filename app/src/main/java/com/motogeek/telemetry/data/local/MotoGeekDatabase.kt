@@ -20,9 +20,12 @@ import androidx.room.migration.Migration
         PartLogEntity::class,
         ReminderEntity::class,
         AppLogEntity::class,
-        CloudSyncStateEntity::class
+        CloudSyncStateEntity::class,
+        ActiveNavigationStateEntity::class,
+        PlannedRouteEntity::class,
+        SavedWaypointEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class MotoGeekDatabase : RoomDatabase() {
@@ -31,6 +34,53 @@ abstract class MotoGeekDatabase : RoomDatabase() {
     companion object {
         @Volatile
         private var INSTANCE: MotoGeekDatabase? = null
+
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                try { db.execSQL("ALTER TABLE motorcycles ADD COLUMN vehicleProfileType TEXT NOT NULL DEFAULT 'MOTO_ROAD'") } catch (_: Exception) {}
+                try { db.execSQL("ALTER TABLE motorcycles ADD COLUMN tankCapacityLiters REAL") } catch (_: Exception) {}
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS active_navigation_state (" +
+                        "id TEXT NOT NULL PRIMARY KEY, " +
+                        "routeId TEXT, " +
+                        "vehicleId TEXT NOT NULL, " +
+                        "waypointsJson TEXT NOT NULL, " +
+                        "currentWaypointIndex INTEGER NOT NULL, " +
+                        "remainingPolylineEncoded TEXT NOT NULL, " +
+                        "activeRoutingProfile TEXT NOT NULL, " +
+                        "isNavigating INTEGER NOT NULL, " +
+                        "updatedAtEpochMs INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS planned_routes (" +
+                        "routeId TEXT NOT NULL PRIMARY KEY, " +
+                        "name TEXT NOT NULL, " +
+                        "targetVehicleProfile TEXT NOT NULL, " +
+                        "routingProfile TEXT NOT NULL, " +
+                        "waypointsJson TEXT NOT NULL, " +
+                        "shapingPointsJson TEXT NOT NULL, " +
+                        "legsJson TEXT NOT NULL, " +
+                        "encodedPolyline TEXT NOT NULL, " +
+                        "distanceMeters REAL NOT NULL, " +
+                        "durationSeconds INTEGER NOT NULL, " +
+                        "elevationGainMeters REAL NOT NULL, " +
+                        "note TEXT NOT NULL, " +
+                        "updatedAtEpochMs INTEGER NOT NULL, " +
+                        "isDeleted INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS saved_waypoints (" +
+                        "waypointId TEXT NOT NULL PRIMARY KEY, " +
+                        "name TEXT NOT NULL, " +
+                        "latitude REAL NOT NULL, " +
+                        "longitude REAL NOT NULL, " +
+                        "category TEXT NOT NULL, " +
+                        "note TEXT NOT NULL, " +
+                        "updatedAtEpochMs INTEGER NOT NULL, " +
+                        "isDeleted INTEGER NOT NULL)"
+                )
+            }
+        }
 
         val MIGRATION_2_3 = object : Migration(2, 3) {
             override fun migrate(db: SupportSQLiteDatabase) {
@@ -56,7 +106,7 @@ abstract class MotoGeekDatabase : RoomDatabase() {
                     MotoGeekDatabase::class.java,
                     "motogeek_database"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .fallbackToDestructiveMigrationOnDowngrade()
                     .build()
                 INSTANCE = instance

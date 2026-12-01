@@ -202,4 +202,45 @@ interface MotoGeekDao {
         "ELSE 0.0 END FROM fuel_logs WHERE motorcycleId = :motorcycleId AND odometerKm > 0"
     )
     fun getAvgFuelConsumption(motorcycleId: String): Flow<Double?>
+
+    // --- Active Navigation Persistence ---
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertActiveNavigationState(state: ActiveNavigationStateEntity)
+
+    @Query("SELECT * FROM active_navigation_state WHERE id = :id LIMIT 1")
+    suspend fun getActiveNavigationState(id: String = ActiveNavigationStateEntity.SINGLETON_ID): ActiveNavigationStateEntity?
+
+    @Query("SELECT * FROM active_navigation_state WHERE id = :id LIMIT 1")
+    fun getActiveNavigationStateFlow(id: String = ActiveNavigationStateEntity.SINGLETON_ID): Flow<ActiveNavigationStateEntity?>
+
+    @Query("DELETE FROM active_navigation_state")
+    suspend fun clearActiveNavigationState()
+
+    // --- Planned Routes & Saved Waypoints ---
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPlannedRoute(route: PlannedRouteEntity)
+
+    @Query("SELECT * FROM planned_routes WHERE isDeleted = 0 ORDER BY updatedAtEpochMs DESC")
+    fun getActivePlannedRoutesFlow(): Flow<List<PlannedRouteEntity>>
+
+    @Query("SELECT * FROM planned_routes WHERE isDeleted = 0 ORDER BY updatedAtEpochMs DESC")
+    suspend fun getActivePlannedRoutesList(): List<PlannedRouteEntity>
+
+    @Query("SELECT * FROM planned_routes WHERE routeId = :routeId LIMIT 1")
+    suspend fun getPlannedRouteById(routeId: String): PlannedRouteEntity?
+
+    @Query("UPDATE planned_routes SET isDeleted = 1, updatedAtEpochMs = :updatedAtMs WHERE routeId = :routeId")
+    suspend fun softDeletePlannedRoute(routeId: String, updatedAtMs: Long)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSavedWaypoint(waypoint: SavedWaypointEntity)
+
+    @Query("SELECT * FROM saved_waypoints WHERE isDeleted = 0 ORDER BY updatedAtEpochMs DESC")
+    fun getActiveSavedWaypointsFlow(): Flow<List<SavedWaypointEntity>>
+
+    @Query("SELECT * FROM saved_waypoints WHERE isDeleted = 0 ORDER BY updatedAtEpochMs DESC")
+    suspend fun getActiveSavedWaypointsList(): List<SavedWaypointEntity>
+
+    @Query("UPDATE saved_waypoints SET isDeleted = 1, updatedAtEpochMs = :updatedAtMs WHERE waypointId = :waypointId")
+    suspend fun softDeleteSavedWaypoint(waypointId: String, updatedAtMs: Long)
 }

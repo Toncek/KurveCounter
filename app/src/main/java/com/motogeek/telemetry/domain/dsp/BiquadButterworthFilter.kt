@@ -44,12 +44,14 @@ class BiquadButterworthFilter(
     }
 
     fun process(sample: Double): Double {
+        if (!sample.isFinite()) return 0.0
         val y = a0 * sample + a1 * x1 + a2 * x2 - b1 * y1 - b2 * y2
+        val safeY = y.takeIf { it.isFinite() } ?: 0.0
         x2 = x1
         x1 = sample
         y2 = y1
-        y1 = y
-        return y.takeIf { it.isFinite() } ?: 0.0
+        y1 = safeY
+        return safeY
     }
 
     fun reset() {

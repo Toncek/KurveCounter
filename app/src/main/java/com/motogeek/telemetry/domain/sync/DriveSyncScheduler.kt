@@ -46,18 +46,34 @@ object DriveSyncScheduler {
     }
 
     fun enqueue(context: Context, afterCurrent: Boolean = false) {
+        val prefs = com.motogeek.telemetry.service.TelemetryPreferences(context)
+        if (!prefs.autoSyncGarageAndRoutes && !afterCurrent) return
         val email = GoogleAuthManager(context).getSignedInAccount()?.email ?: return
         val current = mutableStatus.value
         if (current.account != email || current.phase !in setOf(DriveSyncPhase.SYNCING, DriveSyncPhase.NEEDS_PERMISSION)) {
             mutableStatus.value = DriveSyncStatus(email, DriveSyncPhase.WAITING)
         }
+        val netType = if (prefs.syncWifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED
         val request = OneTimeWorkRequestBuilder<GarageSyncWorker>()
             .setInputData(workDataOf("account" to email))
-            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(netType).build())
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
             .build()
         WorkManager.getInstance(context).enqueueUniqueWork(WORK_NAME,
             if (afterCurrent) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.KEEP, request)
+    }
+
+    fun syncNow(context: Context) {
+        val email = GoogleAuthManager(context).getSignedInAccount()?.email ?: return
+        val prefs = com.motogeek.telemetry.service.TelemetryPreferences(context)
+        val netType = if (prefs.syncWifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED
+        mutableStatus.value = DriveSyncStatus(email, DriveSyncPhase.WAITING)
+        val request = OneTimeWorkRequestBuilder<GarageSyncWorker>()
+            .setInputData(workDataOf("account" to email))
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(netType).build())
+            .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+            .build()
+        WorkManager.getInstance(context).enqueueUniqueWork(WORK_NAME, ExistingWorkPolicy.REPLACE, request)
     }
 
     fun report(value: DriveSyncStatus) { mutableStatus.value = value }

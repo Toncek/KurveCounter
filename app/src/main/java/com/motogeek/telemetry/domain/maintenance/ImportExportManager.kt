@@ -5,6 +5,7 @@ import android.net.Uri
 import com.motogeek.telemetry.data.local.*
 import com.motogeek.telemetry.domain.telemetry.GpxTelemetryCodec
 import com.motogeek.telemetry.service.TelemetryPreferences
+import com.motogeek.telemetry.ui.theme.AppLang
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -85,6 +86,15 @@ class ImportExportManager(private val context: Context, private val repository: 
 
     val aiServiceManualPrompt: String get() = buildAiServiceManualPrompt(null)
 
+    fun buildLanguageDirective(langCode: String): String {
+        return when (val lang = AppLang.fromCode(langCode)) {
+            AppLang.EN ->
+                "When outputting JSON, write all taskName, notes, and mechanic step-by-step instructions in clear English, keeping all JSON keys and category names in English."
+            else ->
+                "When outputting JSON, write all human-readable taskName, notes, and mechanic step-by-step instructions in ${lang.llmLanguageDirectiveName}, keeping all JSON keys, vehicleProfile codes, and category names strictly in English. If no service manual is attached, ask the confirmation question and safety warning below in ${lang.llmLanguageDirectiveName}."
+        }
+    }
+
     fun buildAiServiceManualPrompt(
         bike: com.motogeek.telemetry.data.local.MotorcycleEntity?,
         langCode: String = "en"
@@ -125,11 +135,7 @@ class ImportExportManager(private val context: Context, private val repository: 
             else ->
                 "for a motorcycle."
         }
-        val langInstruction = if (langCode.equals("sk", ignoreCase = true)) {
-            "When outputting JSON, write all taskName and notes fields in Slovak (Slovenčina), keeping JSON keys and category names in English. If no service manual is attached, ask the confirmation question and safety warning below in Slovak (Slovenčina)."
-        } else {
-            "When outputting JSON, write all taskName and notes fields in clear English."
-        }
+        val langInstruction = buildLanguageDirective(langCode)
         return """
         You are an expert motorcycle mechanic preparing maintenance data $bikeContext
         $langInstruction
@@ -279,6 +285,8 @@ class ImportExportManager(private val context: Context, private val repository: 
                             type = m.type,
                             startDateIso = m.startDateIso,
                             currencySymbol = currency,
+                            vehicleProfileType = m.vehicleProfileType,
+                            tankCapacityLiters = m.tankCapacityLiters,
                             isActive = isActive
                         )
                         if (repository.getMotorcycleById(targetBikeId) == null) {
@@ -287,7 +295,11 @@ class ImportExportManager(private val context: Context, private val repository: 
                         }
 
                         if (dest.seedDefaultScheduleIfEmpty && (!sel.importMaintenanceTasks || group.maintenanceTasks.isEmpty())) {
-                            val seededTasks = MotorcycleTemplateCatalog.buildStandardMaintenanceTasks(group.technicalSpecs, langCode)
+                            val seededTasks = if (m.vehicleProfileType.equals("CAR", ignoreCase = true)) {
+                                MotorcycleTemplateCatalog.buildStandardCarMaintenanceTasks(group.technicalSpecs, langCode)
+                            } else {
+                                MotorcycleTemplateCatalog.buildStandardMaintenanceTasks(group.technicalSpecs, langCode)
+                            }
                             val taskEntities = seededTasks.map { task ->
                                 MaintenanceTaskEntity(
                                     taskId = task.taskId,
@@ -669,7 +681,9 @@ class ImportExportManager(private val context: Context, private val repository: 
                         type = m.type,
                         startDateIso = m.startDateIso,
                         currencySymbol = m.currencySymbol,
-                        isActive = existingBike?.isActive ?: m.isActive
+                        isActive = existingBike?.isActive ?: m.isActive,
+                        vehicleProfileType = m.vehicleProfileType,
+                        tankCapacityLiters = m.tankCapacityLiters ?: existingBike?.tankCapacityLiters
                     )
                     if (existingBike != null) {
                         repository.updateMotorcycle(bikeEntity)
@@ -1039,7 +1053,9 @@ class ImportExportManager(private val context: Context, private val repository: 
                 type = bike.type,
                 startDateIso = bike.startDateIso,
                 buyingPrice = bike.buyingPrice,
-                currencySymbol = bike.currencySymbol
+                currencySymbol = bike.currencySymbol,
+                vehicleProfileType = bike.vehicleProfileType,
+                tankCapacityLiters = bike.tankCapacityLiters
             )
 
             val tDto = if (bike.technicalSpecsJson.isNotBlank() && bike.technicalSpecsJson != "{}") {
@@ -1245,7 +1261,7 @@ class ImportExportManager(private val context: Context, private val repository: 
                                 <span style="color: #999;">${bike.year} • ${bike.engineDisplacementCc} CC • ${bike.type}</span>
                             </div>
                             <div style="text-align: right;">
-                                <div class="metric-value">${String.format("%,d", bike.totalOdometerKm.toInt())} KM</div>
+                                <div class="metric-value">${String.format(java.util.Locale.US, "%,d", bike.totalOdometerKm.toInt())} KM</div>
                                 <span style="color: #999;">$totalOdoLabel</span>
                             </div>
                         </div>
@@ -1258,7 +1274,7 @@ class ImportExportManager(private val context: Context, private val repository: 
                             </tr>
                             <tr>
                                 <td><strong>$totalFuelSpendLabel</strong> ${totalFuelCost.toInt()} ${bike.currencySymbol}</td>
-                                <td><strong>$totalFuelVolLabel</strong> ${String.format("%.1f", totalFuelLiters)} L</td>
+                                <td><strong>$totalFuelVolLabel</strong> ${String.format(java.util.Locale.US, "%.1f", totalFuelLiters)} L</td>
                             </tr>
                         </table>
 

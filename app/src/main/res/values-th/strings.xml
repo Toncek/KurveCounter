@@ -1,0 +1,174 @@
+<resources>
+    <string name="app_name">KurveCounter</string>
+
+    <!-- Navigation & Drawer -->
+    <string name="nav_home">หน้าแรก</string>
+    <string name="nav_cockpit">หน้าปัดขับขี่</string>
+    <string name="nav_map">แผนที่</string>
+    <string name="nav_planner">วางแผนเส้นทาง</string>
+    <string name="nav_service">ซ่อมบำรุง</string>
+    <string name="nav_vehicle">ยานพาหนะ</string>
+    <string name="nav_analytics">วิเคราะห์ข้อมูล</string>
+    <string name="nav_history">ประวัติการขับขี่ &amp; แผนที่ความร้อน</string>
+    <string name="nav_offline_maps">แผนที่ OSM ออฟไลน์</string>
+    <string name="nav_settings">ตั้งค่า</string>
+    <string name="nav_fuel">น้ำมัน &amp; อัตราสิ้นเปลือง</string>
+    <string name="nav_parts">อะไหล่ &amp; ของแต่ง</string>
+    <string name="nav_reminders">แจ้งเตือนเช็คระยะ</string>
+    <string name="nav_export">สมุดซ่อมบำรุงดิจิทัล &amp; ส่งออก</string>
+    <string name="nav_backup">สำรองข้อมูล JSON &amp; คลาวด์</string>
+    <string name="nav_logs">ไทม์ไลน์กิจกรรม (Logs)</string>
+    <string name="nav_about">ตรวจเช็คเซ็นเซอร์ &amp; เกี่ยวกับ</string>
+    <string name="action_back">ย้อนกลับ</string>
+    <string name="action_menu">เมนู</string>
+    <string name="action_save">บันทึก</string>
+    <string name="action_cancel">ยกเลิก</string>
+    <string name="action_delete">ลบ</string>
+
+    <!-- Vehicle Profiles -->
+    <string name="profile_moto_road">มอเตอร์ไซค์ทางเรียบ</string>
+    <string name="profile_moto_offroad">ออฟโรด (OffRoad)</string>
+    <string name="profile_car">รถยนต์</string>
+    <string name="label_vehicle_profile">โปรไฟล์รถ</string>
+    <string name="label_tank_capacity">ความจุถังน้ำมัน (ลิตร)</string>
+
+    <!-- Settings Sections -->
+    <string name="settings_title">ตั้งค่า</string>
+    <string name="settings_section_units">หน่วยวัด &amp; ภาษา</string>
+    <string name="settings_section_sync">บัญชี, สำรองข้อมูล &amp; ซิงค์</string>
+    <string name="settings_section_automation">เชื่อมต่อ &amp; เริ่มอัตโนมัติ (BT / Android Auto)</string>
+    <string name="settings_section_navigation">นำทาง, แผนที่ &amp; GPX</string>
+    <string name="settings_section_display">หน้าจอ, การวางแนว &amp; ปุ่มควบคุม</string>
+
+    <!-- Telemetry & Cockpit -->
+    <string name="telemetry_channel_name">บริการวัดค่าการขับขี่</string>
+    <string name="telemetry_notif_title">KurveCounter กำลังทำงาน</string>
+    <string name="telemetry_notif_standby">สแตนด์บาย: เริ่มอัตโนมัติ &gt; 20 กม./ชม. • หยุดอัตโนมัติ 5 นาที ≤ 5 กม./ชม.</string>
+    <string name="telemetry_notif_recording">กำลังบันทึกค่าการขับขี่สด &amp; GPX...</string>
+    <string name="bt_start_channel_name">เริ่มอัตโนมัติตามรถ</string>
+    <string name="bt_start_notif_title">เชื่อมต่อรถแล้ว: %1$s</string>
+    <string name="bt_start_notif_body">แตะเพื่อเริ่มบันทึกค่าการขับขี่ &amp; นำทาง</string>
+    <string name="bt_start_action">เริ่มขับขี่</string>
+
+    <!-- Navigation & Routing -->
+    <string name="nav_start">เริ่มนำทาง</string>
+    <string name="nav_stop">หยุดนำทาง</string>
+    <string name="nav_add_stop">+ จุดแวะ</string>
+    <string name="nav_insert_next">แทรกเป็นจุดถัดไป</string>
+    <string name="nav_optimal_detour">ทางเบี่ยงที่เหมาะสมที่สุด</string>
+    <string name="nav_poi_along_route">จุดน่าสนใจตามเส้นทาง</string>
+    <string name="nav_search_along_route">ค้นหาตามเส้นทาง</string>
+    <string name="nav_search_near_road">จุดน่าสนใจใกล้ถนนปัจจุบัน</string>
+    <string name="nav_search_placeholder">ค้นหาเมือง, ที่อยู่ หรือสถานที่…</string>
+    <string name="nav_navigate_here">นำทางมาที่นี่</string>
+    <string name="nav_follow_on">ติดตาม GPS</string>
+    <string name="nav_follow_off">เลื่อนแผนที่อิสระ</string>
+    <string name="nav_downloading_routing">กำลังดาวน์โหลดข้อมูลเส้นทางออฟไลน์ (%1$s)…</string>
+    <string name="maps_rd5_explainer_title">ไฟล์เส้นทาง .rd5 คืออะไร?</string>
+    <string name="nav_recalculating">กำลังคำนวณเส้นทางใหม่…</string>
+    <string name="nav_off_track_warning">ออกนอกเส้นทาง (%1$d ม.)</string>
+    <string name="nav_fuel_range_warning">น้ำมันที่เหลือวิ่งได้ (%1$d กม.) อาจไม่พอถึงจุดหมาย (%2$d กม.)</string>
+    <string name="nav_sharp_curve_warning">โค้งหักศอกข้างหน้า — ลดความเร็วเข้าโค้ง</string>
+    <string name="nav_rain_lock_active">ล็อกหน้าจอกันฝนเปิดอยู่ — กดปุ่มระดับเสียงหรือไอคอนล็อกค้างไว้เพื่อปลดล็อก</string>
+    <string name="nav_sos_countdown">ตรวจพบการล้ม! กำลังส่ง SOS ใน %1$d วินาที</string>
+    <string name="nav_sos_cancel">ฉันปลอดภัย — ยกเลิก SOS</string>
+    <string name="nav_route_options">ตัวเลือกเส้นทาง</string>
+    <string name="nav_preview_routes">ดูตัวอย่างเส้นทาง</string>
+    <string name="nav_search_this_area">ค้นหาในพื้นที่นี้</string>
+    <string name="nav_show_list">รายการ</string>
+    <string name="nav_show_map">แผนที่</string>
+    <string name="nav_terrain_road">ถนนหลัก</string>
+    <string name="nav_terrain_paved">ทางลาดยาง</string>
+    <string name="nav_terrain_unpaved">ทางลูกรัง</string>
+    <string name="nav_terrain_enduro">ออฟโรด (OffRoad)</string>
+    <string name="nav_bike_types_title">ประเภทรถมอเตอร์ไซค์ (เลือกได้หลายแบบ)</string>
+    <string name="nav_strict_road_badge">ถนน 100%</string>
+    <string name="nav_longer_scenic_badge">ไกลขึ้น +%1$s</string>
+    <string name="nav_point_icon">ไอคอนจุด</string>
+    <string name="nav_auto_poi_title">แสดงสถานที่ใกล้เคียงอัตโนมัติ</string>
+    <string name="nav_auto_poi_subtitle">แสดงหมวดหมู่ที่เลือกบนแผนที่อัตโนมัติเมื่ออยู่ใกล้</string>
+    <string name="nav_auto_poi_radius">รัศมีใกล้เคียง</string>
+    <string name="nav_auto_poi_cached_hint">ปั๊มน้ำมัน, ร้านอาหาร, คาเฟ่ &amp; จุดชมวิว จะถูกแคชอัตโนมัติเพื่อการโหลดทันที</string>
+    <string name="nav_offline_poi_distance">ระยะทางแคชสถานที่ออฟไลน์</string>
+    <string name="nav_offline_poi_sources_hint">ดาวน์โหลดจากฐานข้อมูล OSM ฟรี + แผนที่ในเครื่องทั้งหมด &amp; ลบรายการซ้ำ</string>
+    <string name="nav_off_route_title">ออกนอกเส้นทาง (%1$d ม.)</string>
+    <string name="nav_off_route_rejoin">กลับเข้าเส้นทาง</string>
+    <string name="nav_off_route_return">ย้อนกลับ</string>
+    <string name="nav_off_route_new_route">เส้นทางใหม่</string>
+    <string name="nav_off_route_skip_stop">ข้ามจุดแวะ</string>
+    <string name="nav_off_route_keep">ใช้เส้นทางเดิม</string>
+    <string name="nav_favorites_title">รายการโปรด &amp; จุดส่วนตัว</string>
+    <string name="nav_add_own_poi">เพิ่มจุดส่วนตัว</string>
+    <string name="nav_set_home">ตั้งเป็นบ้าน</string>
+    <string name="nav_go_home">บ้าน</string>
+    <string name="nav_opening_hours">เวลาเปิด-ปิด</string>
+    <string name="nav_border_warning_title">เส้นทางข้ามพรมแดน (%1$s)</string>
+    <string name="nav_border_warning_endpoints_diff">จุดหมายอยู่ต่างประเทศ (%1$s) — จำเป็นต้องข้ามพรมแดน</string>
+    <string name="nav_border_avoid_action">ไม่อนุญาตให้ข้ามพรมแดน</string>
+    <string name="nav_border_avoid_enabled">ไม่ข้ามพรมแดน</string>
+    <string name="nav_border_avoid_active_banner">กำลังหลีกเลี่ยงการข้ามพรมแดน</string>
+    <string name="nav_border_avoid_impossible">ไม่พบเส้นทางในประเทศโดยไม่ข้าม (%1$s)</string>
+    <string name="nav_border_badge">พรมแดน: %1$s</string>
+    <string name="nav_direct_beeline_badge">เส้นตรง • ไม่มีถนน</string>
+    <string name="nav_nearby_trips">ทริปใกล้เคียง</string>
+    <string name="nav_nearby_trips_subtitle">สร้างทริปวนรอบชมวิวอัตโนมัติจากที่นี่</string>
+    <string name="nav_roundtrip_distance">ระยะทางทริป</string>
+    <string name="nav_roundtrip_style">สไตล์การขับขี่</string>
+    <string name="nav_roundtrip_direction">ทิศทาง</string>
+    <string name="nav_roundtrip_generate">สร้างทริปวนรอบ</string>
+    <string name="nav_roundtrip_shuffle">สุ่มลูปใหม่</string>
+    <string name="nav_roundtrip_stops">%1$d จุดแวะชมวิว</string>
+    <string name="nav_roundtrip_generating">กำลังค้นหาจุดชมวิว &amp; สร้างเส้นทางวนรอบ…</string>
+
+    <!-- Offline Maps -->
+    <string name="maps_import_pmtiles">นำเข้าไฟล์ .pmtiles</string>
+    <string name="maps_mbtiles_unsupported">ตัวโหลด MapLibre PMTiles ไม่รองรับไฟล์ .mbtiles โดยตรง กรุณาแปลงหรือเลือกไฟล์ .pmtiles</string>
+    <string name="maps_import_style">นำเข้าสไตล์แผนที่ (.json)</string>
+    <string name="maps_import_gpx_layer">เพิ่มเลเยอร์ GPX/KML แบบคงที่</string>
+    <string name="maps_switcher_title">สลับแผนที่</string>
+    <string name="maps_colors_title">สีแผนที่</string>
+    <string name="maps_reset_colors">รีเซ็ตสี</string>
+    <string name="maps_download_more">ดาวน์โหลดแผนที่เพิ่มเติม</string>
+    <string name="maps_options_title">ตัวเลือกแผนที่</string>
+    <string name="maps_language_title">ภาษาป้ายชื่อแผนที่</string>
+    <string name="maps_theme_title">ธีมการแสดงผล</string>
+    <string name="maps_text_scale">ขนาดตัวอักษรป้ายชื่อ</string>
+    <string name="maps_import_theme">นำเข้าธีม .xml</string>
+
+    <!-- Android Auto -->
+    <string name="car_app_title">KurveCounter นำทาง</string>
+    <string name="car_nav_channel_name">การนำทาง Android Auto</string>
+    <string name="car_no_active_route">ไม่มีเส้นทางที่ใช้งานอยู่ กรุณาเลือกเส้นทางที่บันทึกไว้หรือค้นหาสถานที่</string>
+    <string name="car_permission_needed">จำเป็นต้องอนุญาตสิทธิ์ตำแหน่งบนโทรศัพท์เพื่อนำทาง</string>
+    <string name="car_saved_routes">เส้นทางที่บันทึกไว้</string>
+    <string name="car_poi_search">สถานที่ใกล้เคียง</string>
+    <string name="car_sim_mode">โหมดจำลองสาธิต</string>
+    <string name="car_stop_nav">หยุด</string>
+    <string name="car_recenter">จัดกึ่งกลาง</string>
+    <string name="car_add_stop">เพิ่มจุดแวะ</string>
+    <string name="car_destination_reached">ถึงจุดหมายแล้ว</string>
+
+    <!-- Language Picker -->
+    <string name="lang_picker_title">เลือกภาษา</string>
+    <string name="lang_picker_subtitle">เลือกภาษาสำหรับแอป การนำทางด้วยเสียง และคำสั่ง AI</string>
+    <string name="lang_picker_continue">ดำเนินการต่อ</string>
+    <string name="lang_picker_change_later">คุณสามารถเปลี่ยนภาษาได้ทุกเมื่อในการตั้งค่า</string>
+    <string name="lang_prompt_language_badge">ภาษาคำสั่ง AI: %1$s</string>
+
+    <!-- Road Trip Preview & Why This Route -->
+    <string name="roadtrip_why_this_route">ทำไมถึงเลือกเส้นทางนี้</string>
+    <string name="roadtrip_unique_roads">ถนนไม่ซ้ำ %1$d%%</string>
+    <string name="roadtrip_saddle_time">เวลาขี่จริง</string>
+    <string name="roadtrip_total_with_breaks">รวมพักเบรก</string>
+    <string name="roadtrip_stop_timeline">ไทม์ไลน์และจุดแวะพัก</string>
+    <string name="roadtrip_passby_highlights">จุดน่าสนใจระหว่างทาง</string>
+    <string name="roadtrip_break_min">พัก %1$d นาที</string>
+    <string name="roadtrip_outbound_leg">ขาไป</string>
+    <string name="roadtrip_return_leg">ขากลับ</string>
+    <string name="roadtrip_mode_distance">ตามระยะทาง</string>
+    <string name="roadtrip_mode_duration">ตามเวลา</string>
+    <string name="roadtrip_main_destination">จุดหมายหลัก (ไม่บังคับ)</string>
+    <string name="roadtrip_use_map_center">ใช้กลางแผนที่</string>
+    <string name="roadtrip_auto_scenic_anchor">เลือกจุดชมวิวอัตโนมัติ</string>
+    <string name="roadtrip_finish_at">จุดหมายปลายทาง</string>
+</resources>

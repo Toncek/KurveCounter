@@ -36,13 +36,13 @@ object MotorcycleTemplateCatalog {
                 val capNoFilter = specs?.oilCapacityNoFilterLiters ?: (capFilter - 0.3).coerceAtLeast(1.0)
                 val visc = specs?.oilViscosityAndSpec?.ifBlank { "10W-40 JASO MA2" } ?: "10W-40 JASO MA2"
                 if (isSk) {
-                    "Špecifikácia: S filtrom $capFilter L (bez filtra ${String.format("%.1f", capNoFilter)} L) • Viskozita: $visc • Výpustná skrutka: $drainTorque Nm • Filter: $filterTorque Nm.\n" +
+                    "Špecifikácia: S filtrom $capFilter L (bez filtra ${String.format(java.util.Locale.US, "%.1f", capNoFilter)} L) • Viskozita: $visc • Výpustná skrutka: $drainTorque Nm • Filter: $filterTorque Nm.\n" +
                         "Postup: 1. Zahrejte motor na 3 min, vypnite a uvoľnite nalievacie viečko. " +
                         "2. Odskrutkujte výpustnú skrutku ($drainTorque Nm) a olejový filter ($filterTorque Nm). " +
                         "3. Potrite tesnenie nového filtra olejom, dotiahnite filter na $filterTorque Nm, dajte novú podložku pod výpustnú skrutku a dotiahnite na $drainTorque Nm. " +
                         "4. Nalejte $capFilter L oleja $visc, nechajte 2 min bežať na voľnobeh a skontrolujte hladinu v priezore/mierkou."
                 } else {
-                    "Specs: With Filter $capFilter L (Without Filter ${String.format("%.1f", capNoFilter)} L) • Grade: $visc • Drain Plug: $drainTorque Nm • Oil Filter: $filterTorque Nm.\n" +
+                    "Specs: With Filter $capFilter L (Without Filter ${String.format(java.util.Locale.US, "%.1f", capNoFilter)} L) • Grade: $visc • Drain Plug: $drainTorque Nm • Oil Filter: $filterTorque Nm.\n" +
                         "Procedure: 1. Warm engine for 3 min, shut off, and remove oil filler cap. " +
                         "2. Remove oil pan drain bolt ($drainTorque Nm) and spin-on oil filter ($filterTorque Nm). " +
                         "3. Lightly oil the new filter O-ring, torque filter to $filterTorque Nm, fit a new crush washer on the drain plug, and torque to $drainTorque Nm. " +
@@ -113,8 +113,8 @@ object MotorcycleTemplateCatalog {
             category.equals("Tires", ignoreCase = true) || taskName.contains("Tire", ignoreCase = true) || taskName.contains("Axle", ignoreCase = true) || taskName.contains("Pneu", ignoreCase = true) -> {
                 val frontPsi = specs?.frontTirePressurePsi ?: 36.0
                 val rearPsi = specs?.rearTirePressurePsi ?: 42.0
-                val frontBar = String.format("%.2f", frontPsi / 14.5038)
-                val rearBar = String.format("%.2f", rearPsi / 14.5038)
+                val frontBar = String.format(java.util.Locale.US, "%.2f", frontPsi / 14.5038)
+                val rearBar = String.format(java.util.Locale.US, "%.2f", rearPsi / 14.5038)
                 val rearAxle = specs?.rearAxleNutTorqueNm ?: 100.0
                 val frontAxle = specs?.frontAxleTorqueNm ?: 65.0
                 val pinch = specs?.frontPinchBoltsTorqueNm ?: 20.0
@@ -128,6 +128,17 @@ object MotorcycleTemplateCatalog {
                         "Procedure: 1. Check cold tire pressures before riding. " +
                         "2. Inspect tread depth (minimum 1.6 mm / 2.0 mm recommended) and check sidewalls for cracks or punctures. " +
                         "3. Verify axle nut ($rearAxle Nm) and front axle/pinch bolts ($frontAxle Nm / $pinch Nm) when servicing wheels."
+                }
+            }
+            taskName.contains("Timing", ignoreCase = true) || taskName.contains("Rozvod", ignoreCase = true) -> {
+                if (isSk) {
+                    "Špecifikácia: Kontrola / výmena rozvodového remeňa alebo reťaze vrátane vodnej pumpy a kladiek.\n" +
+                        "Postup: 1. Skontrolujte stav remeňa/napínaka a prípadné úniky z vodnej pumpy. " +
+                        "2. Pri výmene dodržte časovanie vačkových hriadeľov a dotiahnite kladky na predpísaný moment."
+                } else {
+                    "Specs: Inspect/replace timing belt or chain kit including tensioners, idlers, and water pump.\n" +
+                        "Procedure: 1. Check belt condition/tensioner play and inspect water pump weep hole. " +
+                        "2. Lock cam/crank timing marks and torque tensioner bolts to OEM spec."
                 }
             }
             category.equals("Drivetrain", ignoreCase = true) || taskName.contains("Chain", ignoreCase = true) || taskName.contains("Reťaz", ignoreCase = true) -> {
@@ -268,6 +279,68 @@ object MotorcycleTemplateCatalog {
                         "Procedure: 1. Visually and mechanically check critical chassis, suspension, engine mount, and handlebar fasteners. " +
                         "2. Use a calibrated torque wrench to verify specs: axles ($frontAxle Nm front / $rearAxle Nm rear), calipers ($frontCal Nm front / $rearCal Nm rear), and pinch bolts ($pinch Nm). " +
                         "3. Replace any damaged or corroded hardware and apply threadlocker where specified by service manual."
+                }
+            }
+            taskName.contains("Timing", ignoreCase = true) || taskName.contains("Rozvod", ignoreCase = true) -> {
+                if (isSk) {
+                    "Špecifikácia: Kontrola / výmena rozvodového remeňa alebo reťaze vrátane vodnej pumpy a kladiek.\n" +
+                        "Postup: 1. Skontrolujte stav remeňa/napínaka a prípadné úniky z vodnej pumpy. " +
+                        "2. Pri výmene dodržte časovanie vačkových hriadeľov a dotiahnite kladky na predpísaný moment."
+                } else {
+                    "Specs: Inspect/replace timing belt or chain kit including tensioners, idlers, and water pump.\n" +
+                        "Procedure: 1. Check belt condition/tensioner play and inspect water pump weep hole. " +
+                        "2. Lock cam/crank timing marks and torque tensioner bolts to OEM spec."
+                }
+            }
+            taskName.contains("Alignment", ignoreCase = true) || taskName.contains("Geometri", ignoreCase = true) -> {
+                if (isSk) {
+                    "Špecifikácia: 3D geometria prednej a zadnej nápravy (zbiehavosť, odklon, záklon).\n" +
+                        "Postup: 1. Skontrolujte vôle v čapoch riadenia a ramenách nápravy. " +
+                        "2. Nastavte zbiehavosť a odklon kolies podľa špecifikácie výrobcu po výmene pneumatík alebo dielov podvozku."
+                } else {
+                    "Specs: 4-wheel alignment (toe, camber, caster) and steering linkage inspection.\n" +
+                        "Procedure: 1. Check tie rods, ball joints, and bushings for play. " +
+                        "2. Adjust front/rear toe and camber to OEM specification."
+                }
+            }
+            taskName.contains("Cabin", ignoreCase = true) || taskName.contains("Kabín", ignoreCase = true) || taskName.contains("Peľov", ignoreCase = true) -> {
+                if (isSk) {
+                    "Špecifikácia: Kabínový (peľový) filter s aktívnym uhlím.\n" +
+                        "Postup: 1. Vyberte schránku pred spolujazdcom alebo kryt pod stieračmi. " +
+                        "2. Vyčistite puzdro a vložte nový filter so správnym smerom prúdenia vzduchu (AIR FLOW)."
+                } else {
+                    "Specs: Activated-carbon cabin pollen filter replacement.\n" +
+                        "Procedure: 1. Open filter housing behind glovebox or cowl. " +
+                        "2. Clean debris and fit new filter matching the AIR FLOW arrow."
+                }
+            }
+            taskName.contains("Fuel Filter", ignoreCase = true) || taskName.contains("Palivov", ignoreCase = true) -> {
+                if (isSk) {
+                    "Špecifikácia: Palivový filter (benzín / nafta).\n" +
+                        "Postup: 1. Znížte tlak v palivovom systéme a odpojte rýchlospojky. " +
+                        "2. Vymeňte filtračnú vložku/teleso a pri naftovom motore systém odvzdušnite."
+                } else {
+                    "Specs: Inline or cartridge fuel filter replacement.\n" +
+                        "Procedure: 1. Relieve fuel rail pressure safely and disconnect quick-release lines. " +
+                        "2. Install new filter respecting flow direction and prime system."
+                }
+            }
+            taskName.contains("STK", ignoreCase = true) || taskName.contains("Inspection", ignoreCase = true) -> {
+                if (isSk) {
+                    "Špecifikácia: Zákonná technická (STK) a emisná kontrola (EK).\n" +
+                        "Postup: Overte platnosť dokladov, povinnú výbavu, svetlá, brzdy, pneumatiky a hodnoty emisií."
+                } else {
+                    "Specs: Mandatory statutory roadworthiness and emissions inspection (STK / EK).\n" +
+                        "Procedure: Verify documents, mandatory safety kit, lights, brake balance, tires, and exhaust emissions."
+                }
+            }
+            taskName.contains("Vignette", ignoreCase = true) || taskName.contains("Diaľnič", ignoreCase = true) || taskName.contains("Toll", ignoreCase = true) -> {
+                if (isSk) {
+                    "Špecifikácia: Platnosť diaľničnej známky / mýtnych poplatkov.\n" +
+                        "Postup: Pred vyjazdením na diaľnicu overte dátum platnosti elektronickej známky pre EČV vozidla."
+                } else {
+                    "Specs: Highway vignette / road toll validity check.\n" +
+                        "Procedure: Verify e-vignette registration dates for the vehicle license plate before motorway travel."
                 }
             }
             else -> ""
@@ -649,12 +722,217 @@ object MotorcycleTemplateCatalog {
             baseOdometerKm = 0.0,
             accumulatedTrackedKm = 0.0,
             manualAdjustmentOffsetKm = 0.0,
-            isActive = true
+            isActive = true,
+            vehicleProfileType = "MOTO_ROAD",
+            tankCapacityLiters = 17.0
         ),
         technicalSpecs = universalSpecs,
         maintenanceSchedule = buildStandardMaintenanceTasks(universalSpecs),
         serviceLogs = emptyList()
     )
 
+    fun buildStandardCarMaintenanceTasks(specs: TechnicalSpecsDto?, langCode: String = "en"): List<MaintenanceTaskDto> {
+        val isSk = langCode.equals("sk", ignoreCase = true)
+        return listOf(
+            MaintenanceTaskDto(
+                taskId = "STD_ENGINE_OIL",
+                category = "Engine",
+                taskName = if (isSk) "Motorový olej a filter" else "Engine Oil & Filter",
+                actionType = if (isSk) "Vymeniť" else "Replace",
+                intervalKm = 15000.0,
+                intervalMonths = 12,
+                warningThresholdKm = 1000.0,
+                warningThresholdDays = 30,
+                notes = getProcedureGuideForTask("Engine Oil", "Engine", specs, langCode)
+            ),
+            MaintenanceTaskDto(
+                taskId = "STD_TIMING_BELT",
+                category = "Engine",
+                taskName = if (isSk) "Rozvody (remeň / reťaz)" else "Timing Belt / Chain Kit",
+                actionType = if (isSk) "Vymeniť" else "Replace",
+                intervalKm = 120000.0,
+                intervalMonths = 60,
+                warningThresholdKm = 5000.0,
+                warningThresholdDays = 60,
+                notes = getProcedureGuideForTask("Timing Belt", "Engine", specs, langCode)
+            ),
+            MaintenanceTaskDto(
+                taskId = "STD_WHEEL_ALIGNMENT",
+                category = "Chassis",
+                taskName = if (isSk) "Geometria náprav" else "Wheel Alignment & Geometry",
+                actionType = if (isSk) "Skontrolovať" else "Inspect",
+                intervalKm = 20000.0,
+                intervalMonths = 12,
+                warningThresholdKm = 1500.0,
+                warningThresholdDays = 30,
+                notes = getProcedureGuideForTask("Alignment", "Chassis", specs, langCode)
+            ),
+            MaintenanceTaskDto(
+                taskId = "STD_TIRES_AXLES",
+                category = "Tires",
+                taskName = if (isSk) "Rotácia a sezónne prezutie pneumatík" else "Tire Rotation & Seasonal Change",
+                actionType = if (isSk) "Vymeniť" else "Replace",
+                intervalKm = 10000.0,
+                intervalMonths = 6,
+                warningThresholdKm = 1000.0,
+                warningThresholdDays = 21,
+                notes = getProcedureGuideForTask("Tires", "Tires", specs, langCode)
+            ),
+            MaintenanceTaskDto(
+                taskId = "STD_CABIN_FILTER",
+                category = "Engine",
+                taskName = if (isSk) "Kabínový (peľový) filter" else "Cabin Pollen Filter",
+                actionType = if (isSk) "Vymeniť" else "Replace",
+                intervalKm = 15000.0,
+                intervalMonths = 12,
+                warningThresholdKm = 1000.0,
+                warningThresholdDays = 30,
+                notes = getProcedureGuideForTask("Cabin Filter", "Engine", specs, langCode)
+            ),
+            MaintenanceTaskDto(
+                taskId = "STD_FUEL_FILTER",
+                category = "Engine",
+                taskName = if (isSk) "Palivový filter" else "Fuel Filter",
+                actionType = if (isSk) "Vymeniť" else "Replace",
+                intervalKm = 30000.0,
+                intervalMonths = 24,
+                warningThresholdKm = 2000.0,
+                warningThresholdDays = 30,
+                notes = getProcedureGuideForTask("Fuel Filter", "Engine", specs, langCode)
+            ),
+            MaintenanceTaskDto(
+                taskId = "STD_BRAKE_FLUID",
+                category = "Brakes",
+                taskName = if (isSk) "Brzdová kvapalina" else "Brake Fluid Flush",
+                actionType = if (isSk) "Vymeniť" else "Replace",
+                intervalKm = 40000.0,
+                intervalMonths = 24,
+                warningThresholdKm = 2000.0,
+                warningThresholdDays = 30,
+                notes = getProcedureGuideForTask("Brake Fluid", "Brakes", specs, langCode)
+            ),
+            MaintenanceTaskDto(
+                taskId = "STD_STK_EK",
+                category = "Compliance",
+                taskName = if (isSk) "Technická a emisná kontrola (STK/EK)" else "Technical & Emissions Inspection (STK/EK)",
+                actionType = if (isSk) "Skontrolovať" else "Inspect",
+                intervalMonths = 24,
+                warningThresholdDays = 45,
+                notes = getProcedureGuideForTask("STK", "Compliance", specs, langCode)
+            ),
+            MaintenanceTaskDto(
+                taskId = "STD_HIGHWAY_VIGNETTE",
+                category = "Compliance",
+                taskName = if (isSk) "Diaľničná známka / poplatky" else "Highway Vignette & Road Tolls",
+                actionType = if (isSk) "Skontrolovať" else "Inspect",
+                intervalMonths = 12,
+                warningThresholdDays = 14,
+                notes = getProcedureGuideForTask("Vignette", "Compliance", specs, langCode)
+            )
+        )
+    }
+
+    private val offroadEnduroSpecs = TechnicalSpecsDto(
+        oilCapacityLiters = 1.6,
+        oilCapacityNoFilterLiters = 1.4,
+        oilViscosityAndSpec = "10W-50 Synthetic JASO MA2",
+        coolantCapacityLiters = 1.2,
+        coolantType = "Ethylene Glycol 50/50",
+        brakeFluidType = "DOT 4",
+        brakeFluidVolumeMl = 250,
+        forkOilCapacityPerLegMl = 540.0,
+        forkOilWeight = "SAE 5W",
+        valveClearanceIntakeMm = "0.10-0.15",
+        valveClearanceExhaustMm = "0.15-0.20",
+        sparkPlugModel = "NGK LMAR9AI-8",
+        sparkPlugGapMm = "0.8",
+        frontTireSize = "90/90-21",
+        rearTireSize = "140/80-18",
+        frontTirePressurePsi = 22.0,
+        rearTirePressurePsi = 20.0,
+        chainSlackMm = "45-55",
+        rearAxleNutTorqueNm = 80.0,
+        frontAxleTorqueNm = 35.0,
+        frontPinchBoltsTorqueNm = 15.0,
+        oilDrainPlugTorqueNm = 20.0,
+        oilFilterTorqueNm = 12.0,
+        frontCaliperBoltsTorqueNm = 25.0,
+        rearCaliperBoltsTorqueNm = 25.0,
+        brakeBleedNippleTorqueNm = 7.0,
+        sparkPlugTorqueNm = 12.0,
+        waterPumpDrainBoltTorqueNm = 10.0,
+        cylinderDrainBoltTorqueNm = 10.0
+    )
+
+    val offroadEnduro = MotorcycleBackupDto(
+        motorcycle = MotorcycleDto(
+            id = "template_offroad_enduro",
+            make = "Adventure / Enduro",
+            model = "TET / Offroad Dual-Sport",
+            year = 2024,
+            engineDisplacementCc = 690,
+            baseOdometerKm = 0.0,
+            accumulatedTrackedKm = 0.0,
+            manualAdjustmentOffsetKm = 0.0,
+            isActive = true,
+            type = "Enduro / Offroad",
+            vehicleProfileType = "MOTO_OFFROAD",
+            tankCapacityLiters = 13.5
+        ),
+        technicalSpecs = offroadEnduroSpecs,
+        maintenanceSchedule = buildStandardMaintenanceTasks(offroadEnduroSpecs),
+        serviceLogs = emptyList()
+    )
+
+    private val carUniversalSpecs = TechnicalSpecsDto(
+        oilCapacityLiters = 4.8,
+        oilCapacityNoFilterLiters = 4.5,
+        oilViscosityAndSpec = "5W-30 ACEA C3 Longlife",
+        coolantCapacityLiters = 6.5,
+        coolantType = "G12evo / G13 50/50",
+        brakeFluidType = "DOT 4 LV",
+        brakeFluidVolumeMl = 1000,
+        sparkPlugModel = "OEM Laser Iridium",
+        sparkPlugGapMm = "0.8",
+        frontTireSize = "225/45 R17",
+        rearTireSize = "225/45 R17",
+        frontTirePressurePsi = 35.0,
+        rearTirePressurePsi = 35.0,
+        rearAxleNutTorqueNm = 120.0,
+        frontAxleTorqueNm = 120.0,
+        frontPinchBoltsTorqueNm = 90.0,
+        oilDrainPlugTorqueNm = 30.0,
+        oilFilterTorqueNm = 20.0,
+        frontCaliperBoltsTorqueNm = 35.0,
+        rearCaliperBoltsTorqueNm = 35.0,
+        brakeBleedNippleTorqueNm = 10.0,
+        sparkPlugTorqueNm = 25.0,
+        waterPumpDrainBoltTorqueNm = 12.0,
+        cylinderDrainBoltTorqueNm = 15.0
+    )
+
+    val carUniversal = MotorcycleBackupDto(
+        motorcycle = MotorcycleDto(
+            id = "template_car_universal",
+            make = "Universal",
+            model = "Passenger Car / Touring",
+            year = 2024,
+            engineDisplacementCc = 1998,
+            baseOdometerKm = 0.0,
+            accumulatedTrackedKm = 0.0,
+            manualAdjustmentOffsetKm = 0.0,
+            isActive = true,
+            type = "Car / Automobile",
+            vehicleProfileType = "CAR",
+            tankCapacityLiters = 55.0
+        ),
+        technicalSpecs = carUniversalSpecs,
+        maintenanceSchedule = buildStandardCarMaintenanceTasks(carUniversalSpecs),
+        serviceLogs = emptyList()
+    )
+
     val allTemplates = listOf(mt09, cb650r, r1250gs, ktm890, z900, universal)
+    val offroadTemplates = listOf(offroadEnduro)
+    val carTemplates = listOf(carUniversal)
+    val allVehicleTemplates = allTemplates + offroadTemplates + carTemplates
 }

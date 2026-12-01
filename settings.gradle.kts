@@ -20,4 +20,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "MotoGeekTelemetry"
-include(":app")
+include(":app", ":car_common")

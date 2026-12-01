@@ -209,4 +209,27 @@ class MotoGeekRepository(val dao: MotoGeekDao) {
     suspend fun getTotalPartsCost(motorcycleId: String): Double? = dao.getTotalPartsCost(motorcycleId)
     suspend fun getTotalFuelCost(motorcycleId: String): Double? = dao.getTotalFuelCost(motorcycleId)
     fun getAvgFuelConsumption(motorcycleId: String): Flow<Double?> = dao.getAvgFuelConsumption(motorcycleId)
+
+    // --- Active Navigation State ---
+    suspend fun upsertActiveNavigationState(state: ActiveNavigationStateEntity) =
+        dao.upsertActiveNavigationState(state)
+    suspend fun getActiveNavigationState(): ActiveNavigationStateEntity? =
+        dao.getActiveNavigationState()
+    fun getActiveNavigationStateFlow(): Flow<ActiveNavigationStateEntity?> =
+        dao.getActiveNavigationStateFlow()
+    suspend fun clearActiveNavigationState() = dao.clearActiveNavigationState()
+
+    // --- Planned Routes & Saved Waypoints ---
+    suspend fun upsertPlannedRoute(route: PlannedRouteEntity) = dao.upsertPlannedRoute(route)
+    fun getActivePlannedRoutesFlow(): Flow<List<PlannedRouteEntity>> = dao.getActivePlannedRoutesFlow()
+    suspend fun getActivePlannedRoutesList(): List<PlannedRouteEntity> = dao.getActivePlannedRoutesList()
+    suspend fun getPlannedRouteById(routeId: String): PlannedRouteEntity? = dao.getPlannedRouteById(routeId)
+    suspend fun softDeletePlannedRoute(routeId: String, updatedAtMs: Long = System.currentTimeMillis()) =
+        dao.softDeletePlannedRoute(routeId, updatedAtMs)
+
+    suspend fun upsertSavedWaypoint(waypoint: SavedWaypointEntity) = dao.upsertSavedWaypoint(waypoint)
+    fun getActiveSavedWaypointsFlow(): Flow<List<SavedWaypointEntity>> = dao.getActiveSavedWaypointsFlow()
+    suspend fun getActiveSavedWaypointsList(): List<SavedWaypointEntity> = dao.getActiveSavedWaypointsList()
+    suspend fun softDeleteSavedWaypoint(waypointId: String, updatedAtMs: Long = System.currentTimeMillis()) =
+        dao.softDeleteSavedWaypoint(waypointId, updatedAtMs)
 }

@@ -27,6 +27,7 @@ import com.motogeek.telemetry.data.local.MotoGeekDatabase
 import com.motogeek.telemetry.data.local.MotoGeekRepository
 import com.motogeek.telemetry.data.local.RideSessionEntity
 import com.motogeek.telemetry.data.local.TelemetryTrackPointEntity
+import com.motogeek.telemetry.domain.dsp.CrashDetector
 import com.motogeek.telemetry.domain.dsp.MotorcycleSensorFusionEngine
 import com.motogeek.telemetry.domain.telemetry.GpxTelemetryCodec
 import kotlinx.coroutines.Dispatchers
@@ -52,6 +53,7 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
 
     private lateinit var repository: MotoGeekRepository
     private lateinit var fusionEngine: MotorcycleSensorFusionEngine
+    private val crashDetector = CrashDetector()
 
     private var accelerometer: Sensor? = null
     private var gyroscope: Sensor? = null
@@ -146,6 +148,10 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
             ACTION_RESET_PEAKS -> resetPeaksInternal()
             ACTION_CALIBRATE_ZERO -> calibrateZero()
             ACTION_SYNC_PREFS -> syncPrefs()
+            ACTION_DISMISS_CRASH -> {
+                crashDetector.reset()
+                _state.update { it.copy(crashDetectedEpochMs = null) }
+            }
         }
         return START_NOT_STICKY
     }
@@ -177,13 +183,13 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
 
     private fun startMonitoringStandby() {
         if (_state.value.isRiding || isMonitoringStandby) return
+        if (!startForegroundServiceWithNotification(isStandby = true)) return
         isMonitoringStandby = true
         val prefs = TelemetryPreferences(this)
         manualLeanOffsetDeg = prefs.manualLeanOffsetDeg
         fusionEngine.setManualLeanOffset(manualLeanOffsetDeg)
         _state.update { it.copy(isMonitoringStandby = true, manualLeanOffsetDeg = manualLeanOffsetDeg, autoStartAbove5Kmh = prefs.autoStartAbove5Kmh, startOnBoot = prefs.startOnBoot) }
-        
-        startForegroundServiceWithNotification(isStandby = true)
+
         acquireWakeLock()
         registerSensors()
         requestLocationUpdates()
@@ -230,6 +236,7 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
         lastLocation = null
 
         fusionEngine.reset()
+        crashDetector.reset()
         fusionEngine.setManualLeanOffset(manualLeanOffsetDeg)
 
         // Reset stats
@@ -254,9 +261,9 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
         // Persist initial Ride Session
         lifecycleScope.launch(Dispatchers.IO) {
             val validBike = if (motorcycleId.isNotBlank()) repository.getMotorcycleById(motorcycleId) else null
-            val resolvedBikeId = validBike?.id
-                ?: repository.getActiveMotorcycle()?.id
-                ?: repository.getAllMotorcycles().firstOrNull()?.firstOrNull()?.id
+            val resolvedBike = validBike
+                ?: repository.getActiveMotorcycle()
+                ?: repository.getAllMotorcycles().firstOrNull()?.firstOrNull()
                 ?: run {
                     val fallback = com.motogeek.telemetry.data.local.MotorcycleEntity(
                         id = java.util.UUID.randomUUID().toString(),
@@ -271,9 +278,13 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
                         isActive = true
                     )
                     repository.insertMotorcycle(fallback)
-                    fallback.id
+                    fallback
                 }
+            val resolvedBikeId = resolvedBike.id
             motorcycleId = resolvedBikeId
+            val resolvedProfile = resolvedBike.resolvedProfileType().code
+            fusionEngine.setVehicleProfile(resolvedBike.vehicleProfileType, resolvedBike.type)
+            _state.update { it.copy(vehicleProfileType = resolvedProfile) }
 
             val insertedRideId = repository.insertRideSession(
                 RideSessionEntity(
@@ -318,10 +329,13 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
             }
         }
 
+        if (!startForegroundServiceWithNotification(isStandby = false)) {
+            _state.update { it.copy(isRiding = false, isMonitoringStandby = false) }
+            return
+        }
+
         _state.update { it.copy(isRiding = true, isMonitoringStandby = false, calibrationStatus = if (manualLeanOffsetDeg != 0.0) "MANUAL 0° LOCKED" else "CALIBRATING POCKET MODE") }
 
-        startForegroundServiceWithNotification(isStandby = false)
-        
         if (!::wakeLock.isInitialized || !wakeLock.isHeld) acquireWakeLock()
         if (!::sensorThread.isInitialized || !sensorThread.isAlive) registerSensors()
         if (!::locationCallback.isInitialized) requestLocationUpdates()
@@ -331,49 +345,62 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
         if (uiUpdateJob == null || uiUpdateJob?.isActive != true) startUiUpdateLoop()
     }
 
-    private fun startForegroundServiceWithNotification(isStandby: Boolean = false) {
+    private fun startForegroundServiceWithNotification(isStandby: Boolean = false): Boolean {
         val hasFine = androidx.core.content.ContextCompat.checkSelfPermission(this, android.Manifest.permission.ACCESS_FINE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED
         val hasCoarse = androidx.core.content.ContextCompat.checkSelfPermission(this, android.Manifest.permission.ACCESS_COARSE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED
         if (!hasFine && !hasCoarse) {
             stopSelf()
-            return
+            return false
         }
 
         createNotificationChannel()
         val notification = buildNotification(isStandby)
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-            ServiceCompat.startForeground(this, NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
-        } else {
-            startForeground(NOTIF_ID, notification)
+        return try {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                ServiceCompat.startForeground(this, NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
+            } else {
+                startForeground(NOTIF_ID, notification)
+            }
+            true
+        } catch (_: SecurityException) {
+            stopSelf()
+            false
+        } catch (_: Exception) {
+            stopSelf()
+            false
         }
     }
 
     private fun buildNotification(isStandby: Boolean = false): Notification {
-        val isSk = TelemetryPreferences(this).appLanguageCode.equals("sk", ignoreCase = true)
+        val localizedCtx = com.motogeek.telemetry.ui.theme.AppLang
+            .fromCode(TelemetryPreferences(this).appLanguageCode)
+            .localizedContext(this)
         val pendingIntent = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-        val title = if (isSk) "MotoGeek Telemetria aktívna" else "MotoGeek Telemetry Active"
+        val title = localizedCtx.getString(R.string.telemetry_notif_title)
         val body = if (isStandby) {
-            if (isSk) "Pohotovosť: Auto-štart > 20 km/h • Auto-stop 5m ≤ 5 km/h" else "Standby: Auto-start > 20 km/h • Auto-stop 5m ≤ 5 km/h"
+            localizedCtx.getString(R.string.telemetry_notif_standby)
         } else {
-            if (isSk) "Zaznamenáva sa živá telemetria..." else "Recording live telemetry..."
+            localizedCtx.getString(R.string.telemetry_notif_recording)
         }
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle(title)
             .setContentText(body)
-            .setSmallIcon(R.mipmap.ic_launcher) // Adjust icon as needed
+            .setSmallIcon(R.mipmap.ic_launcher)
             .setContentIntent(pendingIntent)
             .setOngoing(true)
             .build()
     }
 
     private fun createNotificationChannel() {
-        val isSk = TelemetryPreferences(this).appLanguageCode.equals("sk", ignoreCase = true)
+        val localizedCtx = com.motogeek.telemetry.ui.theme.AppLang
+            .fromCode(TelemetryPreferences(this).appLanguageCode)
+            .localizedContext(this)
         val channel = NotificationChannel(
             CHANNEL_ID,
-            if (isSk) "Telemetrická služba" else "Telemetry Service",
+            localizedCtx.getString(R.string.telemetry_channel_name),
             NotificationManager.IMPORTANCE_LOW
         )
         val manager = getSystemService(NotificationManager::class.java)
@@ -417,6 +444,12 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
         }
 
         try {
+            fusedLocationClient.lastLocation.addOnSuccessListener { loc ->
+                if (lastLocation == null && loc != null && GpxTelemetryCodec.isValidCoordinate(loc.latitude, loc.longitude)) {
+                    lastLocation = loc
+                    _state.update { it.copy(latitude = loc.latitude, longitude = loc.longitude) }
+                }
+            }
             fusedLocationClient.requestLocationUpdates(
                 locationRequest,
                 locationCallback,
@@ -472,6 +505,13 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
                 smoothedGpsAltitudeMeters = nextSmoothed
                 updateElevationClimb(nextSmoothed, deadbandMeters = 6.0)
             }
+        }
+
+        if (lastLocation == null &&
+            GpxTelemetryCodec.isValidCoordinate(location.latitude, location.longitude) &&
+            (!location.hasAccuracy() || (location.accuracy.isFinite() && location.accuracy <= 250f))
+        ) {
+            _state.update { it.copy(latitude = location.latitude, longitude = location.longitude) }
         }
 
         if (isValidFix) {
@@ -533,6 +573,18 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
                     gyroZ = lastGyroZ,
                     wallClockMs = wallClockMs
                 )
+                if (_state.value.isRiding && TelemetryPreferences(this).crashDetectionEnabled) {
+                    val triggered = crashDetector.processSample(
+                        timestampMs = wallClockMs,
+                        accelX = lastAccelX,
+                        accelY = lastAccelY,
+                        accelZ = lastAccelZ,
+                        speedKmh = fusionEngine.currentSpeedKmh
+                    )
+                    if (triggered && _state.value.crashDetectedEpochMs == null) {
+                        _state.update { it.copy(crashDetectedEpochMs = wallClockMs) }
+                    }
+                }
             }
             Sensor.TYPE_GYROSCOPE -> {
                 lastGyroX = event.values[0].toDouble()
@@ -607,6 +659,7 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
 
         _state.update {
             it.copy(
+                vehicleProfileType = fusionEngine.profileType.code,
                 leanAngleDeg = lean,
                 peakLeanLeftDeg = maxLeanLeft,
                 peakLeanRightDeg = maxLeanRight,
@@ -622,7 +675,12 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
                 calibrationStatus = if (manualLeanOffsetDeg != 0.0) "MANUAL 0° LOCKED" else if (fusionEngine.calibrator.isCalibrated) "LOCKED" else "CALIBRATING POCKET MODE",
                 distanceKm = accumulatedDistanceKm,
                 durationSeconds = durationSec,
-                isPaused = isPaused || fusionEngine.isAutoPaused
+                isPaused = isPaused || fusionEngine.isAutoPaused,
+                latitude = lastLocation?.latitude?.takeIf { lat -> lat.isFinite() } ?: it.latitude,
+                longitude = lastLocation?.longitude?.takeIf { lon -> lon.isFinite() } ?: it.longitude,
+                altitudeMeters = (smoothedBaroAltitudeMeters ?: smoothedGpsAltitudeMeters ?: it.altitudeMeters).takeIf { alt -> alt.isFinite() } ?: 0.0,
+                bearingDeg = fusionEngine.currentBearingDeg.takeIf { b -> b.isFinite() } ?: 0.0,
+                pitchDeg = fusionEngine.currentPitchDeg.takeIf { p -> p.isFinite() } ?: 0.0
             )
         }
     }
@@ -665,7 +723,10 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
                 recordedCorners.map { it.cornerScore }.average().takeIf { it.isFinite() } ?: 0.0
             } else 0.0
             val trailBrakingPct = if (recordedCorners.isNotEmpty()) {
-                val countWithTrailBrake = recordedCorners.count { it.peakBrakingG <= -0.12 }
+                val countWithTrailBrake = recordedCorners.count {
+                    it.peakBrakingG < MotorcycleSensorFusionEngine.TRAIL_BRAKING_MAX_LONG_G &&
+                        it.apexLeanDeg > MotorcycleSensorFusionEngine.TRAIL_BRAKING_MIN_LEAN_DEG
+                }
                 ((countWithTrailBrake.toDouble() / recordedCorners.size) * 100.0).takeIf { it.isFinite() } ?: 0.0
             } else 0.0
             val finiteElevationGain = accumulatedElevationGainMeters.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
@@ -774,7 +835,10 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
                 recordedCorners.map { it.cornerScore }.average().takeIf { it.isFinite() } ?: 0.0
             } else 0.0
             val trailBrakingPct = if (recordedCorners.isNotEmpty()) {
-                val countWithTrailBrake = recordedCorners.count { it.peakBrakingG <= -0.12 }
+                val countWithTrailBrake = recordedCorners.count {
+                    it.peakBrakingG < MotorcycleSensorFusionEngine.TRAIL_BRAKING_MAX_LONG_G &&
+                        it.apexLeanDeg > MotorcycleSensorFusionEngine.TRAIL_BRAKING_MIN_LEAN_DEG
+                }
                 ((countWithTrailBrake.toDouble() / recordedCorners.size) * 100.0).takeIf { it.isFinite() } ?: 0.0
             } else 0.0
             val finalElevationGain = accumulatedElevationGainMeters.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
@@ -809,13 +873,32 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
                 )
             )
 
-            // Add distance to Motorcycle
+            // Add distance to Motorcycle & trigger maintenance evaluation worker
             if (accumulatedDistanceKm > 0.0) {
                 repository.addAccumulatedTrackedKm(motorcycleId, accumulatedDistanceKm)
             }
+            try {
+                val trackPoints = repository.getTelemetryTrackPointsListForRide(activeRideId)
+                val session = repository.getRideSessionById(activeRideId)
+                if (session != null && trackPoints.isNotEmpty()) {
+                    val bike = repository.getMotorcycleById(motorcycleId)
+                    val gpxXml = GpxTelemetryCodec.encodeRideToGpx(
+                        ride = session,
+                        trackPoints = trackPoints,
+                        cornerEvents = recordedCorners,
+                        bikeName = bike?.displayName
+                    )
+                    val gpxDir = java.io.File(filesDir, "gpx").apply { mkdirs() }
+                    java.io.File(gpxDir, "ride_${activeRideId}.gpx").writeText(gpxXml)
+                }
+                androidx.work.WorkManager.getInstance(applicationContext).enqueue(
+                    androidx.work.OneTimeWorkRequestBuilder<com.motogeek.telemetry.worker.MaintenanceCheckWorker>().build()
+                )
+            } catch (_: Exception) {
+            }
 
             val isSk = TelemetryPreferences(this@TelemetryForegroundService).appLanguageCode.equals("sk", ignoreCase = true)
-            val distFormatted = String.format("%.1f", accumulatedDistanceKm)
+            val distFormatted = String.format(java.util.Locale.US, "%.1f", accumulatedDistanceKm)
             val rideTitle = if (autoStopped) {
                 if (isSk) {
                     "Jazda automaticky ukončená ($distFormatted km • 5 min ≤ 5 km/h)"
@@ -867,6 +950,7 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
         const val ACTION_PAUSE_RIDE = "ACTION_PAUSE_RIDE"
         const val ACTION_RESUME_RIDE = "ACTION_RESUME_RIDE"
         const val ACTION_STOP_RIDE = "ACTION_STOP_RIDE"
+        const val ACTION_DISMISS_CRASH = "ACTION_DISMISS_CRASH"
         const val EXTRA_MOTORCYCLE_ID = "EXTRA_MOTORCYCLE_ID"
 
         const val AUTO_START_SPEED_THRESHOLD_KMH = 20.0

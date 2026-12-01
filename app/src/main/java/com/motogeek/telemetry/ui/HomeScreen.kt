@@ -18,6 +18,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
@@ -217,16 +219,21 @@ fun HomeScreen(viewModel: MainViewModel, navController: NavController) {
                 Spacer(modifier = Modifier.height(14.dp))
 
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Button(
                         onClick = { navController.navigate("cockpit") },
                         colors = ButtonDefaults.buttonColors(containerColor = RacingAmberPrimary),
                         shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         modifier = Modifier
-                            .weight(1f)
-                            .height(44.dp)
+                            .weight(1.45f)
+                            .fillMaxHeight()
+                            .defaultMinSize(minHeight = 48.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.PlayArrow,
@@ -239,7 +246,11 @@ fun HomeScreen(viewModel: MainViewModel, navController: NavController) {
                             text = tr("LAUNCH COCKPIT", "SPUSTIŤ KOKPIT"),
                             color = Color.White,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp
+                            fontSize = 13.sp,
+                            lineHeight = 16.sp,
+                            maxLines = 2,
+                            textAlign = TextAlign.Center,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
 
@@ -250,13 +261,21 @@ fun HomeScreen(viewModel: MainViewModel, navController: NavController) {
                         },
                         shape = RoundedCornerShape(8.dp),
                         border = BorderStroke(1.dp, TitaniumBorder),
-                        modifier = Modifier.height(44.dp)
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(0.85f)
+                            .fillMaxHeight()
+                            .defaultMinSize(minHeight = 48.dp)
                     ) {
                         Text(
-                            text = tr("SIMULATE", "DEMO JAZDA"),
+                            text = tr("SIMULATE", "DEMO"),
                             color = Color.LightGray,
                             fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
+                            lineHeight = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2,
+                            textAlign = TextAlign.Center,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -396,14 +415,16 @@ private fun QuickLogButton(
 ) {
     Surface(
         modifier = modifier
-            .height(44.dp)
+            .defaultMinSize(minHeight = 44.dp)
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(8.dp),
         color = TftSurfaceElevated,
         border = BorderStroke(1.dp, TitaniumBorder)
     ) {
         Row(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
         ) {
@@ -413,12 +434,14 @@ private fun QuickLogButton(
                 tint = RacingAmberPrimary,
                 modifier = Modifier.size(16.dp)
             )
-            Spacer(modifier = Modifier.width(6.dp))
+            Spacer(modifier = Modifier.width(4.dp))
             Text(
                 text = label,
                 color = Color.White,
                 fontWeight = FontWeight.Bold,
-                fontSize = 12.sp
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
@@ -435,7 +458,7 @@ private fun BentoGridCard(
 ) {
     Surface(
         modifier = modifier
-            .height(96.dp)
+            .defaultMinSize(minHeight = 96.dp)
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(10.dp),
         color = TftSurfaceDark,
@@ -443,7 +466,7 @@ private fun BentoGridCard(
     ) {
         Column(
             modifier = Modifier
-                .fillMaxSize()
+                .fillMaxWidth()
                 .padding(12.dp),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
@@ -465,19 +488,22 @@ private fun BentoGridCard(
                     modifier = Modifier.size(14.dp)
                 )
             }
+            Spacer(modifier = Modifier.height(10.dp))
             Column {
                 Text(
                     text = title,
                     color = Color.White,
                     fontWeight = FontWeight.Bold,
                     fontSize = 13.sp,
-                    maxLines = 1
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = subtitle,
                     color = Color.Gray,
                     fontSize = 11.sp,
-                    maxLines = 1
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }

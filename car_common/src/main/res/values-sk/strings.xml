@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="car_app_title">KurveCounter</string>
+    <string name="car_nav_channel_name">Android Auto Navigácia</string>
+    <string name="car_permission_needed">Na navigáciu je potrebné povolenie polohy v telefóne.</string>
+    <string name="car_sim_mode">Demo simulácia</string>
+    <string name="car_sim_mode_review">Demo simulácia (Review)</string>
+    <string name="car_stop_sim_mode">Zastaviť Demo simuláciu</string>
+    <string name="car_follow_route">Pokračujte po trase</string>
+    <string name="car_continue">Pokračujte</string>
+    <string name="car_destination">Cieľ</string>
+    <string name="car_poi_short">POI</string>
+    <string name="car_stop_nav">Ukončiť</string>
+    <string name="car_recenter">Vycentrovať</string>
+    <string name="car_saved_routes">Uložené trasy</string>
+    <string name="car_saved_routes_sub">Vybrať synchronizovanú trasu</string>
+    <string name="car_poi_search">POI popri trase</string>
+    <string name="car_poi_search_sub">Kaviarne, palivo, vyhliadky</string>
+    <string name="car_no_saved_routes">Žiadne uložené trasy</string>
+    <string name="car_no_poi">Žiadne POI v okolí</string>
+    <string name="car_voice_destination">Hlasový cieľ</string>
+</resources>

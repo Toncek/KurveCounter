@@ -1,0 +1,1746 @@
+package com.motogeek.telemetry.domain.routing
+
+import android.content.Context
+import btools.router.BrouterMessageBridge
+import btools.router.OsmNodeNamed
+import btools.router.OsmTrack
+import btools.router.RoutingContext
+import btools.router.RoutingEngine
+import com.motogeek.telemetry.service.NetworkCheckResult
+import com.motogeek.telemetry.service.NetworkPolicyGuard
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
+import java.io.FileOutputStream
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import kotlin.math.ceil
+import kotlin.math.floor
+
+data class Rd5DownloadState(
+    val filename: String,
+    val isDownloading: Boolean = false,
+    val progressFraction: Float = 0f,
+    val bytesDownloaded: Long = 0L,
+    val totalBytes: Long = 0L,
+    val error: String? = null
+)
+
+data class Rd5TileInfo(
+    val filename: String,
+    val southLat: Int,
+    val northLat: Int,
+    val westLon: Int,
+    val eastLon: Int,
+    val regionHintEn: String,
+    val regionHintSk: String
+) {
+    fun coordinateSpanLabel(): String {
+        val latS = if (southLat >= 0) "${southLat}°N" else "${-southLat}°S"
+        val latN = if (northLat >= 0) "${northLat}°N" else "${-northLat}°S"
+        val lonW = if (westLon >= 0) "${westLon}°E" else "${-westLon}°W"
+        val lonE = if (eastLon >= 0) "${eastLon}°E" else "${-eastLon}°W"
+        return "$latS–$latN, $lonW–$lonE"
+    }
+
+    fun formatSummary(isSk: Boolean): String {
+        val region = if (isSk) regionHintSk else regionHintEn
+        return if (region.isNotBlank()) {
+            "$region (${coordinateSpanLabel()})"
+        } else {
+            coordinateSpanLabel()
+        }
+    }
+}
+
+object BrouterAssetInstaller {
+    private const val ASSET_DIR = "brouter/profiles2"
+
+    fun baseDir(context: Context): File = File(context.filesDir, "brouter").apply { mkdirs() }
+    fun profilesDir(context: Context): File = File(baseDir(context), "profiles2").apply { mkdirs() }
+    fun segmentsDir(context: Context): File = File(baseDir(context), "segments4").apply { mkdirs() }
+
+    @Synchronized
+    fun ensureInstalled(context: Context) {
+        val profDir = profilesDir(context)
+        segmentsDir(context)
+        try {
+            val assetFiles = context.assets.list(ASSET_DIR).orEmpty()
+            for (name in assetFiles) {
+                val target = File(profDir, name)
+                if (!target.exists() || target.length() == 0L) {
+                    context.assets.open("$ASSET_DIR/$name").use { input ->
+                        FileOutputStream(target).use { output -> input.copyTo(output) }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+        writeKurveProfiles(profDir)
+    }
+
+    private const val PROFILE_MARKER = "# KURVE_PROFILE_V8"
+
+    private fun writeKurveProfiles(profDir: File) {
+        for ((filename, content) in ALL_KURVE_BRF_PROFILES) {
+            val file = File(profDir, filename)
+            if (!file.exists() || !file.readText().contains(PROFILE_MARKER)) {
+                file.writeText(content)
+            }
+        }
+    }
+
+    private fun buildStrictRoadBrf(
+        description: String,
+        avoidMotorways: Boolean,
+        maxSpeed: Int,
+        bikerPower: Int,
+        turnCost: Int,
+        motorwayCost: String,
+        trunkCost: String,
+        primaryCost: String,
+        secondaryCost: String,
+        tertiaryCost: String,
+        unclassifiedCost: String,
+        residentialCost: String,
+        serviceCost: String = "4.5"
+    ): String = """$PROFILE_MARKER
+# $description
+---context:global
+assign validForCars = true
+assign validForBikes = false
+assign avoid_borders = 0
+assign avoid_motorways = $avoidMotorways
+assign allow_ferries = true
+assign considerTurnRestrictions = true
+assign turnInstructionMode = 3
+assign turnInstructionRoundabouts = true
+assign correctMisplacedViaPoints = true
+assign correctMisplacedViaPointsDistance = 400
+assign maxSpeed = $maxSpeed
+assign totalMass = 290
+assign bikerPower = $bikerPower
+assign downhillcost = 0
+assign uphillcost = 0
+
+---context:way
+assign turncost = if junction=roundabout then 0 else $turnCost
+assign initialclassifier = if route=ferry then 1 else 0
+assign initialcost = if route=ferry then 5000 else 0
+
+assign isunpavedsurface =
+  or surface=mud|sand|rock|clay|stone|pebblestone|cobblestone|wood|grass_paver
+  or tracktype=grade2|grade3|grade4|grade5
+     highway=track|path|bridleway|cycleway|footway|pedestrian|steps
+
+assign defaultaccess =
+  if access= then not motorroad=yes
+  else if access=private|no|agricultural then false
+  else true
+
+assign motoaccess =
+  if motorcycle= then (
+    if motor_vehicle= then (
+      if vehicle= then defaultaccess
+      else not vehicle=private|no|agricultural
+    )
+    else not motor_vehicle=private|no|agricultural
+  )
+  else not motorcycle=private|no|agricultural
+
+assign accesspenalty = if motoaccess then 0 else 10000
+
+assign badoneway =
+  if reversedirection=yes then (
+    if oneway= then junction=roundabout else oneway=yes|true|1
+  )
+  else oneway=-1
+
+assign onewaypenalty = if badoneway then 10000 else 0
+
+assign costfactor
+  if and highway= not route=ferry then 10000
+  else if highway=proposed|abandoned|construction then 10000
+  else if surface=mud|sand|rock|clay then 10000
+  else if tracktype=grade4|grade5 then 10000
+  else if isunpavedsurface then 10000
+  else min 9999
+  add max onewaypenalty accesspenalty
+  add ( if surface=unpaved|gravel|fine_gravel|compacted|dirt|earth|ground|grass then 45.0 else 0 )
+  if highway=motorway|motorway_link then $motorwayCost
+  else if highway=trunk|trunk_link then $trunkCost
+  else if highway=primary|primary_link then $primaryCost
+  else if highway=secondary|secondary_link then $secondaryCost
+  else if highway=tertiary|tertiary_link then $tertiaryCost
+  else if highway=unclassified then $unclassifiedCost
+  else if highway=residential|living_street then $residentialCost
+  else if highway=service then $serviceCost
+  else if route=ferry then ( if allow_ferries then 5.0 else 10000 )
+  else 10.0
+
+assign priorityclassifier =
+  if highway=motorway|motorway_link then 30
+  else if highway=trunk|trunk_link then 28
+  else if highway=primary|primary_link then 26
+  else if highway=secondary|secondary_link then 24
+  else if highway=tertiary|tertiary_link then 22
+  else if highway=unclassified then 20
+  else 6
+
+assign isbadoneway = not equal onewaypenalty 0
+assign isgoodoneway = if reversedirection=yes then oneway=-1 else if oneway= then junction=roundabout else oneway=yes|true|1
+assign isroundabout = junction=roundabout
+assign islinktype = highway=motorway_link|trunk_link|primary_link|secondary_link|tertiary_link
+assign isgoodforcars = greater priorityclassifier 6
+assign classifiermask add isbadoneway add multiply isgoodoneway 2 add multiply isroundabout 4 add multiply islinktype 8 multiply isgoodforcars 16
+
+---context:node
+assign defaultaccess = if access= then true else not access=private|no
+assign motoaccess =
+  if motorcycle= then (
+    if motor_vehicle= then (
+      if vehicle= then defaultaccess
+      else not vehicle=private|no
+    )
+    else not motor_vehicle=private|no
+  )
+  else not motorcycle=private|no
+assign borderpenalty = if and avoid_borders barrier=border_control then 10000 else 0
+assign initialcost = if motoaccess then borderpenalty else 1000000
+"""
+
+    private fun buildAdventureOffroadBrf(
+        description: String,
+        maxSpeed: Int,
+        bikerPower: Int,
+        turnCost: Int,
+        trackGrade1To3Cost: String,
+        trackGrade4Cost: String,
+        trackGrade5Cost: String,
+        pathCost: String,
+        unclassifiedCost: String,
+        tertiaryCost: String,
+        secondaryCost: String,
+        primaryCost: String,
+        residentialCost: String,
+        hardTerrainOverrideCost: String? = null,
+        downhillCost: Int = 15,
+        uphillCost: Int = 10,
+        unpavedOverrideCost: String? = null
+    ): String = """$PROFILE_MARKER
+# $description
+---context:global
+assign validForCars = true
+assign validForBikes = false
+assign avoid_borders = 0
+assign avoid_unpaved = false
+assign consider_elevation = true
+assign allow_ferries = true
+assign considerTurnRestrictions = true
+assign turnInstructionMode = 3
+assign turnInstructionRoundabouts = true
+assign correctMisplacedViaPoints = true
+assign correctMisplacedViaPointsDistance = 400
+assign maxSpeed = $maxSpeed
+assign totalMass = 245
+assign bikerPower = $bikerPower
+assign downhillcost = $downhillCost
+assign downhillcutoff = 2.0
+assign uphillcost = $uphillCost
+assign uphillcutoff = 2.0
+
+---context:way
+assign turncost = if junction=roundabout then 0 else $turnCost
+assign initialclassifier = if route=ferry then 1 else 0
+assign initialcost = if route=ferry then 5000 else 0
+
+assign ishardoffroad =
+  or highway=path|bridleway
+  or tracktype=grade4|grade5
+  or surface=mud|sand|rock|clay|earth|grass
+     4wd_only=yes
+assign isunpaved =
+  or highway=track
+  or tracktype=grade2|grade3
+     surface=unpaved|gravel|fine_gravel|compacted|dirt|ground|stone|pebblestone
+assign isgravel = or ishardoffroad isunpaved
+
+assign defaultaccess =
+  if access= then not motorroad=yes
+  else if access=private|no then false
+  else true
+
+assign offroadaccess =
+  if motorcycle= then (
+    if motor_vehicle= then (
+      if vehicle= then defaultaccess
+      else not vehicle=private|no
+    )
+    else not motor_vehicle=private|no
+  )
+  else not motorcycle=private|no
+
+assign accesspenalty = if offroadaccess then 0 else 10000
+
+assign badoneway =
+  if reversedirection=yes then (
+    if oneway= then junction=roundabout else oneway=yes|true|1
+  )
+  else oneway=-1
+
+assign onewaypenalty = if badoneway then 10000 else 0
+
+assign costfactor
+  if and highway= not route=ferry then 10000
+  else if highway=proposed|abandoned|construction|steps|pedestrian|footway|cycleway then 10000
+  else if highway=motorway|motorway_link|trunk|trunk_link then 10000
+  else min 9999
+  add max onewaypenalty accesspenalty
+  ${if (hardTerrainOverrideCost != null) "if ishardoffroad then $hardTerrainOverrideCost\n  else " else ""}${if (unpavedOverrideCost != null) "if isunpaved then $unpavedOverrideCost\n  else " else ""}if highway=track then (
+    if tracktype=grade1|grade2|grade3 then $trackGrade1To3Cost
+    else if tracktype=grade4 then $trackGrade4Cost
+    else if tracktype=grade5 then $trackGrade5Cost
+    else $trackGrade1To3Cost
+  )
+  else if highway=path|bridleway then $pathCost
+  else if highway=unclassified then ( if isgravel then $trackGrade1To3Cost else $unclassifiedCost )
+  else if highway=tertiary|tertiary_link then $tertiaryCost
+  else if highway=secondary|secondary_link then $secondaryCost
+  else if highway=primary|primary_link then $primaryCost
+  else if highway=residential|living_street|service then $residentialCost
+  else if route=ferry then ( if allow_ferries then 5.0 else 10000 )
+  else 3.5
+
+assign priorityclassifier =
+  if highway=primary|primary_link then 26
+  else if highway=secondary|secondary_link then 24
+  else if highway=tertiary|tertiary_link then 22
+  else if highway=unclassified then 20
+  else if highway=track then 8
+  else 6
+
+assign isbadoneway = not equal onewaypenalty 0
+assign isgoodoneway = if reversedirection=yes then oneway=-1 else if oneway= then junction=roundabout else oneway=yes|true|1
+assign isroundabout = junction=roundabout
+assign islinktype = highway=motorway_link|trunk_link|primary_link|secondary_link|tertiary_link
+assign isgoodforcars = greater priorityclassifier 6
+assign classifiermask add isbadoneway add multiply isgoodoneway 2 add multiply isroundabout 4 add multiply islinktype 8 multiply isgoodforcars 16
+
+---context:node
+assign defaultaccess = if access= then true else not access=private|no
+assign offroadaccess =
+  if motorcycle= then (
+    if motor_vehicle= then (
+      if vehicle= then defaultaccess
+      else not vehicle=private|no
+    )
+    else not motor_vehicle=private|no
+  )
+  else not motorcycle=private|no
+assign borderpenalty = if and avoid_borders barrier=border_control then 10000 else 0
+assign initialcost = if offroadaccess then borderpenalty else 1000000
+"""
+
+    const val KURVE_TWISTY_BRF = """# KURVE_PROFILE_V8
+# KurveCounter Twisty Motorcycle Profile (avoid_motorways = true, vmax 85 km/h)
+---context:global
+assign validForCars = true
+assign validForBikes = false
+assign avoid_borders = 0
+assign avoid_motorways = true
+assign allow_ferries = true
+assign considerTurnRestrictions = true
+assign turnInstructionMode = 3
+assign turnInstructionRoundabouts = true
+assign correctMisplacedViaPoints = true
+assign correctMisplacedViaPointsDistance = 400
+assign maxSpeed = 85
+assign totalMass = 290
+assign bikerPower = 15000
+assign downhillcost = 0
+assign uphillcost = 0
+
+---context:way
+assign turncost = if junction=roundabout then 0 else 40
+assign initialclassifier = if route=ferry then 1 else 0
+assign initialcost = if route=ferry then 5000 else 0
+
+assign defaultaccess =
+  if access= then not motorroad=yes
+  else if access=private|no|agricultural then false
+  else true
+
+assign motoaccess =
+  if motorcycle= then (
+    if motor_vehicle= then (
+      if vehicle= then defaultaccess
+      else not vehicle=private|no|agricultural
+    )
+    else not motor_vehicle=private|no|agricultural
+  )
+  else not motorcycle=private|no|agricultural
+
+assign accesspenalty = if motoaccess then 0 else 10000
+
+assign badoneway =
+  if reversedirection=yes then (
+    if oneway= then junction=roundabout else oneway=yes|true|1
+  )
+  else oneway=-1
+
+assign onewaypenalty = if badoneway then 10000 else 0
+
+assign costfactor
+  if and highway= not route=ferry then 10000
+  else if highway=proposed|abandoned|construction then 10000
+  else min 9999
+  add max onewaypenalty accesspenalty
+  if highway=motorway|motorway_link then ( if avoid_motorways then 10000 else 1.2 )
+  else if highway=trunk|trunk_link then ( if avoid_motorways then 10.0 else 1.1 )
+  else if highway=primary|primary_link then 1.35
+  else if highway=secondary|secondary_link then 1.0
+  else if highway=tertiary|tertiary_link then 1.0
+  else if highway=unclassified then 1.15
+  else if highway=residential|living_street then 2.2
+  else if highway=service then 3.5
+  else if route=ferry then ( if allow_ferries then 5.0 else 10000 )
+  else if highway=cycleway|footway|pedestrian|steps|path|bridleway|track then 10000
+  else 10.0
+
+assign priorityclassifier =
+  if highway=motorway|motorway_link then 30
+  else if highway=trunk|trunk_link then 28
+  else if highway=primary|primary_link then 26
+  else if highway=secondary|secondary_link then 24
+  else if highway=tertiary|tertiary_link then 22
+  else if highway=unclassified then 20
+  else 6
+
+assign isbadoneway = not equal onewaypenalty 0
+assign isgoodoneway = if reversedirection=yes then oneway=-1 else if oneway= then junction=roundabout else oneway=yes|true|1
+assign isroundabout = junction=roundabout
+assign islinktype = highway=motorway_link|trunk_link|primary_link|secondary_link|tertiary_link
+assign isgoodforcars = greater priorityclassifier 6
+assign classifiermask add isbadoneway add multiply isgoodoneway 2 add multiply isroundabout 4 add multiply islinktype 8 multiply isgoodforcars 16
+
+---context:node
+assign defaultaccess = if access= then true else not access=private|no
+assign motoaccess =
+  if motorcycle= then (
+    if motor_vehicle= then (
+      if vehicle= then defaultaccess
+      else not vehicle=private|no
+    )
+    else not motor_vehicle=private|no
+  )
+  else not motorcycle=private|no
+assign borderpenalty = if and avoid_borders barrier=border_control then 10000 else 0
+assign initialcost = if motoaccess then borderpenalty else 1000000
+"""
+
+    const val KURVE_OFFROAD_BRF = """# KURVE_PROFILE_V8
+# KurveCounter Offroad / Enduro / Gravel Profile (avoid_unpaved = false, SRTM elevation)
+---context:global
+assign validForCars = true
+assign validForBikes = false
+assign avoid_borders = 0
+assign avoid_unpaved = false
+assign consider_elevation = true
+assign allow_ferries = true
+assign considerTurnRestrictions = true
+assign turnInstructionMode = 3
+assign turnInstructionRoundabouts = true
+assign correctMisplacedViaPoints = true
+assign correctMisplacedViaPointsDistance = 400
+assign maxSpeed = 55
+assign totalMass = 250
+assign bikerPower = 12000
+assign downhillcost = 15
+assign downhillcutoff = 2.0
+assign uphillcost = 10
+assign uphillcutoff = 2.0
+
+---context:way
+assign turncost = if junction=roundabout then 0 else 50
+assign initialclassifier = if route=ferry then 1 else 0
+assign initialcost = if route=ferry then 5000 else 0
+
+assign ispaved = or surface=paved|asphalt|concrete|paving_stones|sett smoothness=excellent|good
+assign isgravel = or surface=unpaved|gravel|dirt|ground highway=track
+
+assign defaultaccess =
+  if access= then not motorroad=yes
+  else if access=private|no then false
+  else true
+
+assign offroadaccess =
+  if motorcycle= then (
+    if motor_vehicle= then (
+      if vehicle= then defaultaccess
+      else not vehicle=private|no
+    )
+    else not motor_vehicle=private|no
+  )
+  else not motorcycle=private|no
+
+assign accesspenalty = if offroadaccess then 0 else 10000
+
+assign badoneway =
+  if reversedirection=yes then (
+    if oneway= then junction=roundabout else oneway=yes|true|1
+  )
+  else oneway=-1
+
+assign onewaypenalty = if badoneway then 10000 else 0
+
+assign costfactor
+  if and highway= not route=ferry then 10000
+  else if highway=proposed|abandoned|construction|steps|pedestrian|footway|cycleway then 10000
+  else min 9999
+  add max onewaypenalty accesspenalty
+  if highway=motorway|motorway_link|trunk|trunk_link then 10000
+  else if highway=track then (
+    if tracktype=grade1|grade2|grade3 then 1.0
+    else if tracktype=grade4|grade5 then 1.15
+    else 1.0
+  )
+  else if highway=path|bridleway then 1.15
+  else if highway=unclassified then ( if isgravel then 1.0 else 2.6 )
+  else if highway=tertiary|tertiary_link then ( if isgravel then 1.1 else 4.5 )
+  else if highway=secondary|secondary_link then 6.5
+  else if highway=primary|primary_link then 10.0
+  else if highway=residential|living_street|service then 3.0
+  else if route=ferry then ( if allow_ferries then 5.0 else 10000 )
+  else if avoid_unpaved then 5.0
+  else 3.0
+
+assign priorityclassifier =
+  if highway=primary|primary_link then 26
+  else if highway=secondary|secondary_link then 24
+  else if highway=tertiary|tertiary_link then 22
+  else if highway=unclassified then 20
+  else if highway=track then 8
+  else 6
+
+assign isbadoneway = not equal onewaypenalty 0
+assign isgoodoneway = if reversedirection=yes then oneway=-1 else if oneway= then junction=roundabout else oneway=yes|true|1
+assign isroundabout = junction=roundabout
+assign islinktype = highway=motorway_link|trunk_link|primary_link|secondary_link|tertiary_link
+assign isgoodforcars = greater priorityclassifier 6
+assign classifiermask add isbadoneway add multiply isgoodoneway 2 add multiply isroundabout 4 add multiply islinktype 8 multiply isgoodforcars 16
+
+---context:node
+assign defaultaccess = if access= then true else not access=private|no
+assign offroadaccess =
+  if motorcycle= then (
+    if motor_vehicle= then (
+      if vehicle= then defaultaccess
+      else not vehicle=private|no
+    )
+    else not motor_vehicle=private|no
+  )
+  else not motorcycle=private|no
+assign borderpenalty = if and avoid_borders barrier=border_control then 10000 else 0
+assign initialcost = if offroadaccess then borderpenalty else 1000000
+"""
+
+    const val KURVE_MOTO_FAST_BRF = """# KURVE_PROFILE_V8
+# KurveCounter Fast Motorcycle Touring Profile (avoid_motorways = false, vmax 120 km/h)
+---context:global
+assign validForCars = true
+assign validForBikes = false
+assign avoid_borders = 0
+assign avoid_motorways = false
+assign allow_ferries = true
+assign considerTurnRestrictions = true
+assign turnInstructionMode = 3
+assign turnInstructionRoundabouts = true
+assign correctMisplacedViaPoints = true
+assign correctMisplacedViaPointsDistance = 400
+assign maxSpeed = 120
+assign totalMass = 290
+assign bikerPower = 35000
+assign downhillcost = 0
+assign uphillcost = 0
+
+---context:way
+assign turncost = if junction=roundabout then 0 else 30
+assign initialclassifier = if route=ferry then 1 else 0
+assign initialcost = if route=ferry then 5000 else 0
+
+assign defaultaccess =
+  if access= then true
+  else if access=private|no|agricultural then false
+  else true
+
+assign motoaccess =
+  if motorcycle= then (
+    if motor_vehicle= then (
+      if vehicle= then defaultaccess
+      else not vehicle=private|no|agricultural
+    )
+    else not motor_vehicle=private|no|agricultural
+  )
+  else not motorcycle=private|no|agricultural
+
+assign accesspenalty = if motoaccess then 0 else 10000
+
+assign badoneway =
+  if reversedirection=yes then (
+    if oneway= then junction=roundabout else oneway=yes|true|1
+  )
+  else oneway=-1
+
+assign onewaypenalty = if badoneway then 10000 else 0
+
+assign costfactor
+  if and highway= not route=ferry then 10000
+  else if highway=proposed|abandoned|construction then 10000
+  else if highway=track|path|bridleway|cycleway|footway|pedestrian|steps then 10000
+  else min 9999
+  add max onewaypenalty accesspenalty
+  if highway=motorway|motorway_link then 1.0
+  else if highway=trunk|trunk_link then 1.0
+  else if highway=primary|primary_link then 1.05
+  else if highway=secondary|secondary_link then 1.2
+  else if highway=tertiary|tertiary_link then 1.45
+  else if highway=unclassified then 1.8
+  else if highway=residential|living_street then 2.8
+  else if highway=service then 4.5
+  else if route=ferry then ( if allow_ferries then 5.0 else 10000 )
+  else 10.0
+
+assign priorityclassifier =
+  if highway=motorway|motorway_link then 30
+  else if highway=trunk|trunk_link then 28
+  else if highway=primary|primary_link then 26
+  else if highway=secondary|secondary_link then 24
+  else if highway=tertiary|tertiary_link then 22
+  else if highway=unclassified then 20
+  else 6
+
+assign isbadoneway = not equal onewaypenalty 0
+assign isgoodoneway = if reversedirection=yes then oneway=-1 else if oneway= then junction=roundabout else oneway=yes|true|1
+assign isroundabout = junction=roundabout
+assign islinktype = highway=motorway_link|trunk_link|primary_link|secondary_link|tertiary_link
+assign isgoodforcars = greater priorityclassifier 6
+assign classifiermask add isbadoneway add multiply isgoodoneway 2 add multiply isroundabout 4 add multiply islinktype 8 multiply isgoodforcars 16
+
+---context:node
+assign defaultaccess = if access= then true else not access=private|no
+assign motoaccess =
+  if motorcycle= then (
+    if motor_vehicle= then (
+      if vehicle= then defaultaccess
+      else not vehicle=private|no
+    )
+    else not motor_vehicle=private|no
+  )
+  else not motorcycle=private|no
+assign borderpenalty = if and avoid_borders barrier=border_control then 10000 else 0
+assign initialcost = if motoaccess then borderpenalty else 1000000
+"""
+
+    const val KURVE_NO_ENDURO_BRF = """# KURVE_PROFILE_V8
+# KurveCounter Strictly Paved Motorcycle Profile (zero gravel/offroad)
+---context:global
+assign validForCars = true
+assign validForBikes = false
+assign avoid_borders = 0
+assign avoid_motorways = false
+assign allow_ferries = true
+assign considerTurnRestrictions = true
+assign turnInstructionMode = 3
+assign turnInstructionRoundabouts = true
+assign correctMisplacedViaPoints = true
+assign correctMisplacedViaPointsDistance = 400
+assign maxSpeed = 95
+assign totalMass = 290
+assign bikerPower = 20000
+assign downhillcost = 0
+assign uphillcost = 0
+
+---context:way
+assign turncost = if junction=roundabout then 0 else 35
+assign initialclassifier = if route=ferry then 1 else 0
+assign initialcost = if route=ferry then 5000 else 0
+
+assign isunpavedsurface =
+  or surface=unpaved|gravel|dirt|sand|mud|grass|ground|earth|rock|stone|cobblestone
+     tracktype=grade2|grade3|grade4|grade5
+
+assign defaultaccess =
+  if access= then not motorroad=yes
+  else if access=private|no|agricultural then false
+  else true
+
+assign motoaccess =
+  if motorcycle= then (
+    if motor_vehicle= then (
+      if vehicle= then defaultaccess
+      else not vehicle=private|no|agricultural
+    )
+    else not motor_vehicle=private|no|agricultural
+  )
+  else not motorcycle=private|no|agricultural
+
+assign accesspenalty = if motoaccess then 0 else 10000
+
+assign badoneway =
+  if reversedirection=yes then (
+    if oneway= then junction=roundabout else oneway=yes|true|1
+  )
+  else oneway=-1
+
+assign onewaypenalty = if badoneway then 10000 else 0
+
+assign costfactor
+  if and highway= not route=ferry then 10000
+  else if highway=proposed|abandoned|construction then 10000
+  else if highway=track|path|bridleway|cycleway|footway|pedestrian|steps then 10000
+  else if isunpavedsurface then 10000
+  else min 9999
+  add max onewaypenalty accesspenalty
+  if highway=secondary|secondary_link then 1.0
+  else if highway=primary|primary_link then 1.05
+  else if highway=trunk|trunk_link then 1.1
+  else if highway=tertiary|tertiary_link then 1.15
+  else if highway=motorway|motorway_link then 1.3
+  else if highway=unclassified then 1.35
+  else if highway=residential|living_street then 2.3
+  else if highway=service then 3.5
+  else if route=ferry then ( if allow_ferries then 5.0 else 10000 )
+  else 10.0
+
+assign priorityclassifier =
+  if highway=motorway|motorway_link then 30
+  else if highway=trunk|trunk_link then 28
+  else if highway=primary|primary_link then 26
+  else if highway=secondary|secondary_link then 24
+  else if highway=tertiary|tertiary_link then 22
+  else if highway=unclassified then 20
+  else 6
+
+assign isbadoneway = not equal onewaypenalty 0
+assign isgoodoneway = if reversedirection=yes then oneway=-1 else if oneway= then junction=roundabout else oneway=yes|true|1
+assign isroundabout = junction=roundabout
+assign islinktype = highway=motorway_link|trunk_link|primary_link|secondary_link|tertiary_link
+assign isgoodforcars = greater priorityclassifier 6
+assign classifiermask add isbadoneway add multiply isgoodoneway 2 add multiply isroundabout 4 add multiply islinktype 8 multiply isgoodforcars 16
+
+---context:node
+assign defaultaccess = if access= then true else not access=private|no
+assign motoaccess =
+  if motorcycle= then (
+    if motor_vehicle= then (
+      if vehicle= then defaultaccess
+      else not vehicle=private|no
+    )
+    else not motor_vehicle=private|no
+  )
+  else not motorcycle=private|no
+assign borderpenalty = if and avoid_borders barrier=border_control then 10000 else 0
+assign initialcost = if motoaccess then borderpenalty else 1000000
+"""
+
+    const val KURVE_MOSTLY_ENDURO_BRF = """# KURVE_PROFILE_V8
+# KurveCounter Mostly OffRoad Profile (aggressively prefers gravel/tracks/trails, avoids highways/asphalt)
+---context:global
+assign validForCars = true
+assign validForBikes = false
+assign avoid_borders = 0
+assign avoid_unpaved = false
+assign consider_elevation = true
+assign allow_ferries = true
+assign considerTurnRestrictions = true
+assign turnInstructionMode = 3
+assign turnInstructionRoundabouts = true
+assign correctMisplacedViaPoints = true
+assign correctMisplacedViaPointsDistance = 400
+assign maxSpeed = 50
+assign totalMass = 240
+assign bikerPower = 12000
+assign downhillcost = 0
+assign downhillcutoff = 2.0
+assign uphillcost = 0
+assign uphillcutoff = 2.0
+
+---context:way
+assign turncost = if junction=roundabout then 0 else 50
+assign initialclassifier = if route=ferry then 1 else 0
+assign initialcost = if route=ferry then 5000 else 0
+
+assign ishardoffroad =
+  or highway=path|bridleway
+  or tracktype=grade4|grade5
+  or surface=mud|sand|rock|clay|earth|grass
+     4wd_only=yes
+assign isunpaved =
+  or highway=track
+  or tracktype=grade2|grade3
+     surface=unpaved|gravel|fine_gravel|compacted|dirt|ground|stone|pebblestone
+
+assign defaultaccess =
+  if access= then not motorroad=yes
+  else if access=private|no then false
+  else true
+
+assign offroadaccess =
+  if motorcycle= then (
+    if motor_vehicle= then (
+      if vehicle= then defaultaccess
+      else not vehicle=private|no
+    )
+    else not motor_vehicle=private|no
+  )
+  else not motorcycle=private|no
+
+assign accesspenalty = if offroadaccess then 0 else 10000
+
+assign badoneway =
+  if reversedirection=yes then (
+    if oneway= then junction=roundabout else oneway=yes|true|1
+  )
+  else oneway=-1
+
+assign onewaypenalty = if badoneway then 10000 else 0
+
+assign costfactor
+  if and highway= not route=ferry then 10000
+  else if highway=proposed|abandoned|construction|steps|pedestrian|footway|cycleway then 10000
+  else if highway=motorway|motorway_link|trunk|trunk_link then 10000
+  else min 9999
+  add max onewaypenalty accesspenalty
+  if ishardoffroad then 1.05
+  else if isunpaved then 1.0
+  else if highway=unclassified then 3.2
+  else if highway=tertiary|tertiary_link then 5.5
+  else if highway=secondary|secondary_link then 8.0
+  else if highway=primary|primary_link then 12.0
+  else if highway=residential|living_street|service then 3.5
+  else if route=ferry then ( if allow_ferries then 5.0 else 10000 )
+  else 3.5
+
+assign priorityclassifier =
+  if highway=primary|primary_link then 26
+  else if highway=secondary|secondary_link then 24
+  else if highway=tertiary|tertiary_link then 22
+  else if highway=unclassified then 20
+  else if highway=track then 8
+  else 6
+
+assign isbadoneway = not equal onewaypenalty 0
+assign isgoodoneway = if reversedirection=yes then oneway=-1 else if oneway= then junction=roundabout else oneway=yes|true|1
+assign isroundabout = junction=roundabout
+assign islinktype = highway=motorway_link|trunk_link|primary_link|secondary_link|tertiary_link
+assign isgoodforcars = greater priorityclassifier 6
+assign classifiermask add isbadoneway add multiply isgoodoneway 2 add multiply isroundabout 4 add multiply islinktype 8 multiply isgoodforcars 16
+
+---context:node
+assign defaultaccess = if access= then true else not access=private|no
+assign offroadaccess =
+  if motorcycle= then (
+    if motor_vehicle= then (
+      if vehicle= then defaultaccess
+      else not vehicle=private|no
+    )
+    else not motor_vehicle=private|no
+  )
+  else not motorcycle=private|no
+assign borderpenalty = if and avoid_borders barrier=border_control then 10000 else 0
+assign initialcost = if offroadaccess then borderpenalty else 1000000
+"""
+
+    const val KURVE_SCENIC_BRF = """# KURVE_PROFILE_V8
+# KurveCounter Scenic Motorcycle Profile (avoid_motorways = true, scenic backroads)
+---context:global
+assign validForCars = true
+assign validForBikes = false
+assign avoid_borders = 0
+assign avoid_motorways = true
+assign allow_ferries = true
+assign considerTurnRestrictions = true
+assign turnInstructionMode = 3
+assign turnInstructionRoundabouts = true
+assign correctMisplacedViaPoints = true
+assign correctMisplacedViaPointsDistance = 400
+assign maxSpeed = 85
+assign totalMass = 290
+assign bikerPower = 15000
+assign downhillcost = 0
+assign uphillcost = 0
+
+---context:way
+assign turncost = if junction=roundabout then 0 else 40
+assign initialclassifier = if route=ferry then 1 else 0
+assign initialcost = if route=ferry then 5000 else 0
+
+assign defaultaccess =
+  if access= then not motorroad=yes
+  else if access=private|no|agricultural then false
+  else true
+
+assign motoaccess =
+  if motorcycle= then (
+    if motor_vehicle= then (
+      if vehicle= then defaultaccess
+      else not vehicle=private|no|agricultural
+    )
+    else not motor_vehicle=private|no|agricultural
+  )
+  else not motorcycle=private|no|agricultural
+
+assign accesspenalty = if motoaccess then 0 else 10000
+
+assign badoneway =
+  if reversedirection=yes then (
+    if oneway= then junction=roundabout else oneway=yes|true|1
+  )
+  else oneway=-1
+
+assign onewaypenalty = if badoneway then 10000 else 0
+
+assign costfactor
+  if and highway= not route=ferry then 10000
+  else if highway=proposed|abandoned|construction then 10000
+  else if highway=cycleway|footway|pedestrian|steps|path|bridleway|track then 10000
+  else min 9999
+  add max onewaypenalty accesspenalty
+  if highway=motorway|motorway_link then 10000
+  else if highway=trunk|trunk_link then 8.5
+  else if highway=primary|primary_link then 1.6
+  else if highway=secondary|secondary_link then 1.0
+  else if highway=tertiary|tertiary_link then 1.0
+  else if highway=unclassified then 1.0
+  else if highway=residential|living_street then 3.2
+  else if highway=service then 4.2
+  else if route=ferry then ( if allow_ferries then 5.0 else 10000 )
+  else 10.0
+
+assign priorityclassifier =
+  if highway=motorway|motorway_link then 30
+  else if highway=trunk|trunk_link then 28
+  else if highway=primary|primary_link then 26
+  else if highway=secondary|secondary_link then 24
+  else if highway=tertiary|tertiary_link then 22
+  else if highway=unclassified then 20
+  else 6
+
+assign isbadoneway = not equal onewaypenalty 0
+assign isgoodoneway = if reversedirection=yes then oneway=-1 else if oneway= then junction=roundabout else oneway=yes|true|1
+assign isroundabout = junction=roundabout
+assign islinktype = highway=motorway_link|trunk_link|primary_link|secondary_link|tertiary_link
+assign isgoodforcars = greater priorityclassifier 6
+assign classifiermask add isbadoneway add multiply isgoodoneway 2 add multiply isroundabout 4 add multiply islinktype 8 multiply isgoodforcars 16
+
+---context:node
+assign defaultaccess = if access= then true else not access=private|no
+assign motoaccess =
+  if motorcycle= then (
+    if motor_vehicle= then (
+      if vehicle= then defaultaccess
+      else not vehicle=private|no
+    )
+    else not motor_vehicle=private|no
+  )
+  else not motorcycle=private|no
+assign borderpenalty = if and avoid_borders barrier=border_control then 10000 else 0
+assign initialcost = if motoaccess then borderpenalty else 1000000
+"""
+
+    val KURVE_ROAD_FAST_BRF: String = buildStrictRoadBrf(
+        description = "KurveCounter Strictly Paved Fast Road Profile (vmax 125 km/h)",
+        avoidMotorways = false,
+        maxSpeed = 125,
+        bikerPower = 35000,
+        turnCost = 20,
+        motorwayCost = "1.0",
+        trunkCost = "1.1",
+        primaryCost = "1.3",
+        secondaryCost = "1.8",
+        tertiaryCost = "2.45",
+        unclassifiedCost = "3.55",
+        residentialCost = "5.0"
+    )
+
+    val KURVE_ROAD_TOURING_BRF: String = buildStrictRoadBrf(
+        description = "KurveCounter Strictly Paved Touring Flow Profile",
+        avoidMotorways = true,
+        maxSpeed = 105,
+        bikerPower = 26000,
+        turnCost = 25,
+        motorwayCost = "4.8",
+        trunkCost = "1.15",
+        primaryCost = "1.0",
+        secondaryCost = "1.1",
+        tertiaryCost = "1.9",
+        unclassifiedCost = "2.75",
+        residentialCost = "4.8"
+    )
+
+    val KURVE_ROAD_CURVY_BRF: String = buildStrictRoadBrf(
+        description = "KurveCounter Strictly Paved Curvy Road Profile",
+        avoidMotorways = true,
+        maxSpeed = 90,
+        bikerPower = 18000,
+        turnCost = 25,
+        motorwayCost = "10000",
+        trunkCost = "8.9",
+        primaryCost = "1.95",
+        secondaryCost = "1.05",
+        tertiaryCost = "1.0",
+        unclassifiedCost = "1.3",
+        residentialCost = "3.55"
+    )
+
+    val KURVE_ROAD_EXTRA_CURVY_BRF: String = buildStrictRoadBrf(
+        description = "KurveCounter Strictly Paved Extra Curvy (Longer) Profile",
+        avoidMotorways = true,
+        maxSpeed = 85,
+        bikerPower = 15000,
+        turnCost = 10,
+        motorwayCost = "10000",
+        trunkCost = "10000",
+        primaryCost = "6.0",
+        secondaryCost = "1.9",
+        tertiaryCost = "1.06",
+        unclassifiedCost = "1.0",
+        residentialCost = "5.6"
+    )
+
+    val KURVE_ROAD_SCENIC_BRF: String = buildStrictRoadBrf(
+        description = "KurveCounter Strictly Paved Scenic Backroads Profile",
+        avoidMotorways = true,
+        maxSpeed = 85,
+        bikerPower = 15000,
+        turnCost = 20,
+        motorwayCost = "10000",
+        trunkCost = "9.8",
+        primaryCost = "2.6",
+        secondaryCost = "1.1",
+        tertiaryCost = "1.0",
+        unclassifiedCost = "1.15",
+        residentialCost = "4.35"
+    )
+
+    val KURVE_ROAD_SCOOTER_BRF: String = buildStrictRoadBrf(
+        description = "KurveCounter Strictly Paved Scooter / Urban Profile (vmax 65 km/h)",
+        avoidMotorways = true,
+        maxSpeed = 65,
+        bikerPower = 8500,
+        turnCost = 25,
+        motorwayCost = "10000",
+        trunkCost = "10000",
+        primaryCost = "1.35",
+        secondaryCost = "1.05",
+        tertiaryCost = "1.0",
+        unclassifiedCost = "1.15",
+        residentialCost = "1.35",
+        serviceCost = "2.5"
+    )
+
+    val KURVE_ADVENTURE_MIX_BRF: String = buildAdventureOffroadBrf(
+        description = "KurveCounter Adventure Mix Profile (paved backroads + grade1-3 gravel)",
+        maxSpeed = 70,
+        bikerPower = 16000,
+        turnCost = 40,
+        trackGrade1To3Cost = "1.0",
+        trackGrade4Cost = "2.2",
+        trackGrade5Cost = "2.4",
+        pathCost = "3.2",
+        unclassifiedCost = "1.15",
+        tertiaryCost = "1.20",
+        secondaryCost = "1.40",
+        primaryCost = "2.6",
+        residentialCost = "2.2"
+    )
+
+    val KURVE_GRAVEL_EXPLORER_BRF: String = buildAdventureOffroadBrf(
+        description = "KurveCounter Gravel Explorer Profile (strongly prefers gravel/unpaved tracks)",
+        maxSpeed = 60,
+        bikerPower = 13500,
+        turnCost = 45,
+        trackGrade1To3Cost = "1.0",
+        trackGrade4Cost = "1.35",
+        trackGrade5Cost = "1.55",
+        pathCost = "2.0",
+        unclassifiedCost = "2.0",
+        tertiaryCost = "3.2",
+        secondaryCost = "4.5",
+        primaryCost = "7.0",
+        residentialCost = "2.6"
+    )
+
+    val KURVE_HARD_ENDURO_BRF: String = buildAdventureOffroadBrf(
+        description = "KurveCounter Hard OffRoad Profile (trails/paths/mud/rock/grade4-5/4wd_only)",
+        maxSpeed = 45,
+        bikerPower = 11000,
+        turnCost = 50,
+        trackGrade1To3Cost = "1.30",
+        trackGrade4Cost = "1.0",
+        trackGrade5Cost = "1.0",
+        pathCost = "1.0",
+        unclassifiedCost = "5.5",
+        tertiaryCost = "9.0",
+        secondaryCost = "13.0",
+        primaryCost = "18.0",
+        residentialCost = "5.5",
+        hardTerrainOverrideCost = "1.0",
+        downhillCost = 0,
+        uphillCost = 0,
+        unpavedOverrideCost = "1.30"
+    )
+
+    val ALL_KURVE_BRF_PROFILES: Map<String, String> = linkedMapOf(
+        "kurve-twisty.brf" to KURVE_TWISTY_BRF,
+        "kurve-offroad.brf" to KURVE_OFFROAD_BRF,
+        "kurve-moto-fast.brf" to KURVE_MOTO_FAST_BRF,
+        "kurve-no-enduro.brf" to KURVE_NO_ENDURO_BRF,
+        "kurve-mostly-enduro.brf" to KURVE_MOSTLY_ENDURO_BRF,
+        "kurve-scenic.brf" to KURVE_SCENIC_BRF,
+        "kurve-road-fast.brf" to KURVE_ROAD_FAST_BRF,
+        "kurve-road-touring.brf" to KURVE_ROAD_TOURING_BRF,
+        "kurve-road-curvy.brf" to KURVE_ROAD_CURVY_BRF,
+        "kurve-road-extra-curvy.brf" to KURVE_ROAD_EXTRA_CURVY_BRF,
+        "kurve-road-scenic.brf" to KURVE_ROAD_SCENIC_BRF,
+        "kurve-road-scooter.brf" to KURVE_ROAD_SCOOTER_BRF,
+        "kurve-adventure-mix.brf" to KURVE_ADVENTURE_MIX_BRF,
+        "kurve-gravel-explorer.brf" to KURVE_GRAVEL_EXPLORER_BRF,
+        "kurve-hard-enduro.brf" to KURVE_HARD_ENDURO_BRF
+    )
+}
+
+object BrouterSegmentManager {
+    private const val BASE_URL = "https://brouter.de/brouter/segments4/"
+    private const val LOOKUPS_URL = "https://brouter.de/brouter/profiles2/lookups.dat"
+    private val httpClient = OkHttpClient.Builder()
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .build()
+
+    private val _downloads = MutableStateFlow<Map<String, Rd5DownloadState>>(emptyMap())
+    val downloads: StateFlow<Map<String, Rd5DownloadState>> = _downloads.asStateFlow()
+
+    private val _routingStatus = MutableStateFlow<String?>(null)
+    val routingStatus: StateFlow<String?> = _routingStatus.asStateFlow()
+
+    private val autoBootstrappedSegments = ConcurrentHashMap.newKeySet<String>()
+    private val segmentEnsureMutex = Mutex()
+
+    /**
+     * BRouter 5x5 degree segment naming across all 4 hemispheres:
+     * e.g. Slovakia (48.1, 17.1) -> E15_N45.rd5, Thailand (13.7, 100.5) -> E100_N10.rd5,
+     * Egypt (30.0, 31.2) -> E30_N30.rd5, New York (40.7, -74.0) -> W75_N40.rd5,
+     * Sydney (-33.8, 151.2) -> E150_S35.rd5.
+     */
+    fun rd5FilenameFor(lat: Double, lon: Double): String {
+        val safeLat = if (lat.isFinite()) lat.coerceIn(-85.0, 84.999) else 0.0
+        val safeLon = if (lon.isFinite()) lon.coerceIn(-180.0, 179.999) else 0.0
+        val lonBase = floor(safeLon / 5.0).toInt() * 5
+        val latBase = floor(safeLat / 5.0).toInt() * 5
+        val lonPrefix = if (lonBase >= 0) "E${lonBase}" else "W${-lonBase}"
+        val latPrefix = if (latBase >= 0) "N${latBase}" else "S${-latBase}"
+        return "${lonPrefix}_${latPrefix}.rd5"
+    }
+
+    /**
+     * Parses a BRouter 5°×5° segment filename (e.g. `E100_N10.rd5`, `E95_N5.rd5`, `W75_N40.rd5`, `E150_S35.rd5`)
+     * into its exact geographic 5°×5° bounding box and human-readable region hint.
+     */
+    fun parseRd5TileInfo(filename: String): Rd5TileInfo? {
+        val match = Regex("""^([EW])(\d+)_([NS])(\d+)\.rd5$""", RegexOption.IGNORE_CASE)
+            .matchEntire(filename.trim()) ?: return null
+        val lonDir = match.groupValues[1].uppercase()
+        val lonNum = match.groupValues[2].toIntOrNull() ?: return null
+        val latDir = match.groupValues[3].uppercase()
+        val latNum = match.groupValues[4].toIntOrNull() ?: return null
+        val westLon = if (lonDir == "E") lonNum else -lonNum
+        val southLat = if (latDir == "N") latNum else -latNum
+        val eastLon = westLon + 5
+        val northLat = southLat + 5
+        val (hintEn, hintSk) = when (filename.uppercase()) {
+            "E15_N45.RD5" -> "Slovakia / Austria / Hungary / N. Balkans" to "Slovensko / Rakúsko / Maďarsko"
+            "E20_N45.RD5" -> "Eastern Slovakia / Romania / E. Hungary" to "Východné Slovensko / Rumunsko"
+            "E10_N45.RD5" -> "Alps / W. Austria / N. Italy / S. Germany" to "Alpy / Z. Rakúsko / S. Taliansko"
+            "E15_N50.RD5" -> "Poland / N. Czechia / E. Germany" to "Poľsko / S. Česko / V. Nemecko"
+            "E100_N10.RD5" -> "Central Thailand / Bangkok / Gulf of Thailand" to "Stredné Thajsko / Bangkok"
+            "E95_N5.RD5" -> "Southern Thailand / Phuket / Andaman Coast" to "Južné Thajsko / Phuket / Andamanské pobrežie"
+            "E95_N15.RD5" -> "Northern Thailand / Chiang Mai / Mae Hong Son" to "Severné Thajsko / Chiang Mai"
+            "E100_N15.RD5" -> "NE Thailand / Isan / Laos border" to "SV Thajsko / Isan / hranica s Laosom"
+            "E30_N30.RD5" -> "Northern Egypt / Cairo / Nile Delta / Sinai" to "Severný Egypt / Káhira / Sinaj"
+            "E30_N25.RD5" -> "Central & Upper Egypt / Luxor / Red Sea" to "Stredný a Horný Egypt / Luxor / Červené more"
+            "E25_N30.RD5" -> "Western Egypt / Alexandria / Marsa Matruh" to "Západný Egypt / Alexandria"
+            "W75_N40.RD5" -> "US Northeast / New York / New England" to "SV USA / New York"
+            "E150_S35.RD5" -> "SE Australia / Sydney / Canberra" to "JV Austrália / Sydney"
+            else -> {
+                val hemiEn = "${if (southLat >= 0) "Northern" else "Southern"} ${if (westLon >= 0) "Eastern" else "Western"} grid"
+                val hemiSk = "5°×5° sieť (${if (southLat >= 0) "S" else "J"}, ${if (westLon >= 0) "V" else "Z"})"
+                hemiEn to hemiSk
+            }
+        }
+        return Rd5TileInfo(
+            filename = filename,
+            southLat = southLat,
+            northLat = northLat,
+            westLon = westLon,
+            eastLon = eastLon,
+            regionHintEn = hintEn,
+            regionHintSk = hintSk
+        )
+    }
+
+    fun describeRd5Tile(filename: String, isSk: Boolean = false): String {
+        val info = parseRd5TileInfo(filename) ?: return filename
+        return info.formatSummary(isSk)
+    }
+
+    fun requiredRd5FilesForWaypoints(waypoints: List<RouteWaypoint>): List<String> {
+        val valid = waypoints.filter { it.latitude.isFinite() && it.longitude.isFinite() }
+        if (valid.isEmpty()) return emptyList()
+        val files = linkedSetOf<String>()
+        val minLat = valid.minOf { it.latitude.coerceIn(-85.0, 84.999) }
+        val maxLat = valid.maxOf { it.latitude.coerceIn(-85.0, 84.999) }
+        val minLon = valid.minOf { it.longitude.coerceIn(-180.0, 179.999) }
+        val maxLon = valid.maxOf { it.longitude.coerceIn(-180.0, 179.999) }
+        val latStart = floor(minLat / 5.0).toInt() * 5
+        val latEnd = floor(maxLat / 5.0).toInt() * 5
+        val lonStart = floor(minLon / 5.0).toInt() * 5
+        val lonEnd = floor(maxLon / 5.0).toInt() * 5
+        for (la in latStart..latEnd step 5) {
+            for (lo in lonStart..lonEnd step 5) {
+                files.add(rd5FilenameFor(la + 0.1, lo + 0.1))
+                if (files.size >= 16) return files.toList()
+            }
+        }
+        return files.toList()
+    }
+
+    /**
+     * Automatically prepares local BRouter data (lookups.dat + current 5x5° .rd5 segment)
+     * in the background when the user has a GPS fix or opens navigation.
+     */
+    suspend fun ensureLocalDataForPoint(context: Context, lat: Double, lon: Double) {
+        if (!lat.isFinite() || !lon.isFinite() || (lat == 0.0 && lon == 0.0)) return
+        BrouterAssetInstaller.ensureInstalled(context)
+        val lookups = File(BrouterAssetInstaller.profilesDir(context), "lookups.dat")
+        if (!lookups.exists() || lookups.length() == 0L) {
+            downloadLookupsDat(context)
+        }
+        val segName = rd5FilenameFor(lat, lon)
+        val segFile = File(BrouterAssetInstaller.segmentsDir(context), segName)
+        if (segFile.exists() && segFile.length() > 0L) return
+        if (!autoBootstrappedSegments.add(segName)) return
+        try {
+            _routingStatus.value = "Downloading local routing data ($segName)…"
+            downloadSegment(context, segName)
+        } finally {
+            _routingStatus.value = null
+        }
+    }
+
+    /**
+     * Ensures all required .rd5 segments for [waypoints] are downloaded locally before routing.
+     */
+    suspend fun ensureSegmentsForWaypoints(
+        context: Context,
+        waypoints: List<RouteWaypoint>
+    ): Result<List<File>> = segmentEnsureMutex.withLock {
+        BrouterAssetInstaller.ensureInstalled(context)
+        val lookups = File(BrouterAssetInstaller.profilesDir(context), "lookups.dat")
+        if (!lookups.exists() || lookups.length() == 0L) {
+            _routingStatus.value = "Downloading BRouter lookups.dat…"
+            downloadLookupsDat(context)
+        }
+        val segDir = BrouterAssetInstaller.segmentsDir(context)
+        val required = requiredRd5FilesForWaypoints(waypoints)
+        val missing = required.filter { !File(segDir, it).exists() || File(segDir, it).length() == 0L }
+        if (missing.isEmpty()) {
+            return@withLock Result.success(required.map { File(segDir, it) })
+        }
+        return@withLock try {
+            for ((idx, segName) in missing.withIndex()) {
+                _routingStatus.value = "Downloading local routing data (${idx + 1}/${missing.size}): $segName…"
+                val res = downloadSegment(context, segName)
+                if (res.isFailure) {
+                    return@withLock Result.failure(res.exceptionOrNull() ?: IllegalStateException("Failed to download $segName"))
+                }
+            }
+            Result.success(required.map { File(segDir, it) })
+        } finally {
+            _routingStatus.value = null
+        }
+    }
+
+    fun listDownloadedSegments(context: Context): List<File> =
+        BrouterAssetInstaller.segmentsDir(context)
+            .listFiles { f -> f.isFile && f.name.endsWith(".rd5", ignoreCase = true) && f.length() > 0L }
+            ?.sortedBy { it.name }
+            ?: emptyList()
+
+    fun deleteSegment(context: Context, filename: String): Boolean {
+        val f = File(BrouterAssetInstaller.segmentsDir(context), filename)
+        return if (f.exists()) f.delete() else false
+    }
+
+    suspend fun downloadSegment(context: Context, filename: String): Result<File> = withContext(Dispatchers.IO) {
+        val policy = NetworkPolicyGuard.checkDownloadAllowed(context)
+        if (policy != NetworkCheckResult.ALLOWED) {
+            val msg = NetworkPolicyGuard.blockMessage(policy, false)
+            updateState(filename, Rd5DownloadState(filename, isDownloading = false, error = msg))
+            return@withContext Result.failure(IllegalStateException(msg))
+        }
+        BrouterAssetInstaller.ensureInstalled(context)
+        val segDir = BrouterAssetInstaller.segmentsDir(context)
+        val outFile = File(segDir, filename)
+        val tmpFile = File(segDir, "$filename.part")
+        updateState(filename, Rd5DownloadState(filename, isDownloading = true))
+        try {
+            val req = Request.Builder().url("$BASE_URL$filename").build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    val err = "HTTP ${resp.code} downloading $filename"
+                    updateState(filename, Rd5DownloadState(filename, isDownloading = false, error = err))
+                    return@withContext Result.failure(IllegalStateException(err))
+                }
+                val body = resp.body ?: throw IllegalStateException("Empty response body")
+                val total = body.contentLength()
+                var downloaded = 0L
+                body.byteStream().use { input ->
+                    FileOutputStream(tmpFile).use { output ->
+                        val buf = ByteArray(32 * 1024)
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read <= 0) break
+                            output.write(buf, 0, read)
+                            downloaded += read
+                            val frac = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+                            updateState(
+                                filename,
+                                Rd5DownloadState(
+                                    filename = filename,
+                                    isDownloading = true,
+                                    progressFraction = frac,
+                                    bytesDownloaded = downloaded,
+                                    totalBytes = total
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+            if (outFile.exists()) outFile.delete()
+            tmpFile.renameTo(outFile)
+            updateState(
+                filename,
+                Rd5DownloadState(
+                    filename = filename,
+                    isDownloading = false,
+                    progressFraction = 1f,
+                    bytesDownloaded = outFile.length(),
+                    totalBytes = outFile.length()
+                )
+            )
+            Result.success(outFile)
+        } catch (e: Exception) {
+            tmpFile.delete()
+            updateState(filename, Rd5DownloadState(filename, isDownloading = false, error = e.message))
+            Result.failure(e)
+        }
+    }
+
+    suspend fun downloadLookupsDat(context: Context): Result<File> = withContext(Dispatchers.IO) {
+        val policy = NetworkPolicyGuard.checkDownloadAllowed(context)
+        if (policy != NetworkCheckResult.ALLOWED) {
+            val msg = NetworkPolicyGuard.blockMessage(policy, false)
+            updateState("lookups.dat", Rd5DownloadState("lookups.dat", isDownloading = false, error = msg))
+            return@withContext Result.failure(IllegalStateException(msg))
+        }
+        BrouterAssetInstaller.ensureInstalled(context)
+        val outFile = File(BrouterAssetInstaller.profilesDir(context), "lookups.dat")
+        val tmpFile = File(BrouterAssetInstaller.profilesDir(context), "lookups.dat.part")
+        updateState("lookups.dat", Rd5DownloadState("lookups.dat", isDownloading = true))
+        try {
+            val req = Request.Builder().url(LOOKUPS_URL).build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    val err = "HTTP ${resp.code} downloading lookups.dat"
+                    updateState("lookups.dat", Rd5DownloadState("lookups.dat", isDownloading = false, error = err))
+                    return@withContext Result.failure(IllegalStateException(err))
+                }
+                val body = resp.body ?: throw IllegalStateException("Empty lookups.dat response")
+                body.byteStream().use { input ->
+                    FileOutputStream(tmpFile).use { output -> input.copyTo(output) }
+                }
+            }
+            if (outFile.exists()) outFile.delete()
+            tmpFile.renameTo(outFile)
+            updateState(
+                "lookups.dat",
+                Rd5DownloadState("lookups.dat", isDownloading = false, progressFraction = 1f, bytesDownloaded = outFile.length(), totalBytes = outFile.length())
+            )
+            Result.success(outFile)
+        } catch (e: Exception) {
+            tmpFile.delete()
+            updateState("lookups.dat", Rd5DownloadState("lookups.dat", isDownloading = false, error = e.message))
+            Result.failure(e)
+        }
+    }
+
+    private fun updateState(filename: String, state: Rd5DownloadState) {
+        _downloads.value = _downloads.value + (filename to state)
+    }
+}
+
+class BrouterRoutingEngine(private val context: Context) {
+
+    suspend fun computeRoute(
+        waypoints: List<RouteWaypoint>,
+        profile: RoutingProfile,
+        routeName: String = "BRouter Route",
+        alternativeIdx: Int = 0,
+        brfOverrideName: String? = null,
+        avoidBorders: Boolean = false,
+        nogoZones: List<NogoZone> = emptyList()
+    ): Result<ComputedRoute> = withContext(Dispatchers.Default) {
+        if (waypoints.size < 2) {
+            return@withContext Result.failure(IllegalArgumentException("At least 2 waypoints are required"))
+        }
+        BrouterAssetInstaller.ensureInstalled(context)
+        val segDir = BrouterAssetInstaller.segmentsDir(context)
+        val ensureRes = BrouterSegmentManager.ensureSegmentsForWaypoints(context, waypoints)
+        if (ensureRes.isFailure) {
+            return@withContext Result.failure(
+                ensureRes.exceptionOrNull()
+                    ?: IllegalStateException("Missing offline BRouter .rd5 segments")
+            )
+        }
+
+        val profFile = resolveProfileFile(profile, brfOverrideName)
+        if (!profFile.exists()) {
+            return@withContext Result.failure(IllegalStateException("Missing .brf profile: ${profFile.name}"))
+        }
+
+        val chunkedWaypoints = splitLongLegWaypoints(waypoints, MAX_CHUNK_AIR_KM)
+        val combinedPoints = mutableListOf<RoutePoint>()
+        val combinedInstructions = mutableListOf<RouteInstruction>()
+        val combinedTerrainSegments = mutableListOf<RouteTerrainSegment>()
+        var totalDistMeters = 0.0
+        var totalDurationSec = 0L
+        var totalAscendMeters = 0.0
+
+        // Route sequentially per chunk (each leg <= 120 km air distance)
+        for (i in 0 until chunkedWaypoints.size - 1) {
+            val fromWp = chunkedWaypoints[i]
+            val toWp = chunkedWaypoints[i + 1]
+            val chunkRes = routingConcurrencySemaphore.withPermit {
+                routeSinglePair(
+                    fromWp = fromWp,
+                    toWp = toWp,
+                    profileFile = profFile,
+                    segDir = segDir,
+                    alternativeIdx = alternativeIdx,
+                    avoidBorders = avoidBorders,
+                    nogoZones = nogoZones
+                )
+            }
+            if (chunkRes.isFailure) {
+                return@withContext Result.failure(chunkRes.exceptionOrNull()!!)
+            }
+            val track = chunkRes.getOrThrow()
+            val (pts, nodeTags) = extractPointsAndWayKeyValues(track)
+            val (chunkSegs, _) = if (nodeTags.any { !it.isNullOrBlank() }) {
+                RouteTerrainClassifier.classifyFromNodeWayKeyValues(pts, nodeTags, profile)
+            } else {
+                val msgs = runCatching { track.aggregateMessages().orEmpty() }.getOrDefault(emptyList())
+                RouteTerrainClassifier.classifyFromBrouterMessages(pts, msgs, profile)
+            }
+            if (pts.isNotEmpty()) {
+                val baseOffset: Int
+                if (combinedPoints.isNotEmpty()) {
+                    val last = combinedPoints.last()
+                    val first = pts.first()
+                    if (GeoUtils.distanceMeters(last.latitude, last.longitude, first.latitude, first.longitude) < 5.0) {
+                        baseOffset = combinedPoints.lastIndex
+                        combinedPoints.addAll(pts.drop(1))
+                    } else {
+                        baseOffset = combinedPoints.size
+                        combinedPoints.addAll(pts)
+                    }
+                } else {
+                    baseOffset = 0
+                    combinedPoints.addAll(pts)
+                }
+                val maxIdx = combinedPoints.lastIndex
+                chunkSegs.forEach { seg ->
+                    val s = (baseOffset + seg.startPointIndex).coerceIn(0, maxIdx)
+                    val e = (baseOffset + seg.endPointIndex).coerceIn(0, maxIdx)
+                    if (e > s) {
+                        combinedTerrainSegments.add(seg.copy(startPointIndex = s, endPointIndex = e))
+                    }
+                }
+            }
+            totalDistMeters += track.distance.toDouble().coerceAtLeast(0.0)
+            totalDurationSec += track.totalSeconds.toLong().coerceAtLeast(0L)
+            totalAscendMeters += track.plainAscend.toDouble().coerceAtLeast(0.0)
+        }
+
+        if (combinedPoints.isEmpty()) {
+            return@withContext Result.failure(IllegalStateException("BRouter returned empty track"))
+        }
+
+        val mergedTerrain = RouteTerrainClassifier.mergeAdjacentSegments(combinedTerrainSegments)
+        val (finalTerrainSegs, finalBreakdown) = if (mergedTerrain.isNotEmpty()) {
+            mergedTerrain to RouteTerrainClassifier.summarizeBreakdown(mergedTerrain)
+        } else {
+            RouteTerrainClassifier.buildFallbackSegments(combinedPoints, profile)
+        }
+
+        combinedInstructions.addAll(buildGeometryInstructions(combinedPoints))
+        val encoded = PolylineCodec.encode(combinedPoints)
+        val curves = RouteDurationEstimator.countCurves(combinedPoints)
+        val estimatedDurationSec = RouteDurationEstimator.estimateDurationSeconds(
+            distanceMeters = totalDistMeters,
+            terrainBreakdown = finalBreakdown,
+            elevationGainMeters = totalAscendMeters,
+            curveCount = curves,
+            profile = profile,
+            rawDurationSeconds = totalDurationSec
+        )
+
+        Result.success(
+            ComputedRoute(
+                routeId = UUID.randomUUID().toString(),
+                name = routeName,
+                profileCode = profile.code,
+                waypoints = waypoints,
+                points = combinedPoints,
+                instructions = combinedInstructions,
+                distanceMeters = totalDistMeters,
+                durationSeconds = estimatedDurationSec.coerceAtLeast(1L),
+                elevationGainMeters = totalAscendMeters,
+                encodedPolyline = encoded,
+                terrainSegments = finalTerrainSegs,
+                terrainBreakdown = finalBreakdown,
+                optionLabelEn = profile.labelEn,
+                optionLabelSk = profile.labelSk,
+                curveCount = curves
+            )
+        )
+    }
+
+    private fun resolveProfileFile(profile: RoutingProfile, brfOverrideName: String? = null): File {
+        val dir = BrouterAssetInstaller.profilesDir(context)
+        if (!brfOverrideName.isNullOrBlank()) {
+            val cleanName = brfOverrideName.removeSuffix(".brf")
+            val overrideFile = File(dir, "$cleanName.brf")
+            if (overrideFile.exists()) return overrideFile
+        }
+        val primary = File(dir, "${profile.brfName}.brf")
+        if (primary.exists()) return primary
+        return File(dir, "trekking.brf")
+    }
+
+    private fun routeSinglePair(
+        fromWp: RouteWaypoint,
+        toWp: RouteWaypoint,
+        profileFile: File,
+        segDir: File,
+        alternativeIdx: Int = 0,
+        avoidBorders: Boolean = false,
+        nogoZones: List<NogoZone> = emptyList()
+    ): Result<OsmTrack> {
+        return try {
+            val ctx = RoutingContext().apply {
+                localFunction = profileFile.absolutePath
+                turnInstructionMode = 3 // BRouter OSM-style voice hints
+                correctMisplacedViaPoints = true
+                if (alternativeIdx > 0) {
+                    setAlternativeIdx(alternativeIdx.coerceIn(0, 3))
+                }
+                if (avoidBorders) {
+                    keyValues = hashMapOf("avoid_borders" to "1")
+                }
+                if (nogoZones.isNotEmpty()) {
+                    val nodes = nogoZones.mapIndexed { idx, zone ->
+                        OsmNodeNamed().apply {
+                            ilat = ((zone.latitude + 90.0) * 1_000_000.0).toInt()
+                            ilon = ((zone.longitude + 180.0) * 1_000_000.0).toInt()
+                            radius = zone.radiusMeters
+                            isNogo = true
+                            nogoWeight = Double.NaN
+                            name = "nogo_border_$idx"
+                        }
+                    }
+                    RoutingContext.prepareNogoPoints(nodes)
+                    // prepareNogoPoints defaults non-"nogo<int>" names to 20m, so restore exact radiusMeters
+                    nodes.forEachIndexed { idx, node ->
+                        node.radius = nogoZones[idx].radiusMeters
+                    }
+                    nogopoints = nodes
+                }
+            }
+            val n1 = toOsmNode(fromWp.latitude, fromWp.longitude, fromWp.name.ifBlank { "Start" })
+            val n2 = toOsmNode(toWp.latitude, toWp.longitude, toWp.name.ifBlank { "Via" })
+            val engine = RoutingEngine(null, null, segDir, listOf(n1, n2), ctx, RoutingEngine.BROUTER_ENGINEMODE_ROUTING)
+            engine.quite = true
+            engine.doRun(60_000L)
+            val err = engine.errorMessage
+            val track = engine.foundTrack
+            if (track != null && !track.nodes.isNullOrEmpty()) {
+                Result.success(track)
+            } else {
+                Result.failure(IllegalStateException(err ?: "BRouter failed to find route"))
+            }
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
+
+    private fun toOsmNode(lat: Double, lon: Double, label: String): OsmNodeNamed {
+        return OsmNodeNamed().apply {
+            name = label
+            ilat = ((lat + 90.0) * 1_000_000.0).toInt()
+            ilon = ((lon + 180.0) * 1_000_000.0).toInt()
+        }
+    }
+
+    private fun extractPointsAndWayKeyValues(track: OsmTrack): Pair<List<RoutePoint>, List<String?>> {
+        val nodes = track.nodes ?: return emptyList<RoutePoint>() to emptyList()
+        val rawTags = runCatching { BrouterMessageBridge.extractWayKeyValuesPerNode(track) }
+            .getOrDefault(emptyList())
+        val pts = ArrayList<RoutePoint>(nodes.size)
+        val tags = ArrayList<String?>(nodes.size)
+        nodes.forEachIndexed { idx, node ->
+            val lat = (node.iLat / 1_000_000.0) - 90.0
+            val lon = (node.iLon / 1_000_000.0) - 180.0
+            val elev = (node.sElev / 4.0).takeIf { it.isFinite() } ?: 0.0
+            if (lat in -90.0..90.0 && lon in -180.0..180.0) {
+                pts.add(RoutePoint(lat, lon, elev))
+                tags.add(rawTags.getOrNull(idx))
+            }
+        }
+        return pts to tags
+    }
+
+    companion object {
+        const val MAX_CHUNK_AIR_KM = 120.0
+        private val routingConcurrencySemaphore = Semaphore(2)
+
+        /**
+         * Splits any waypoint leg whose great-circle air distance exceeds [maxAirKm] (default 120 km)
+         * into a chain of intermediate waypoints, avoiding BRouter's O(N^2) slowdown beyond ~150 km.
+         */
+        fun splitLongLegWaypoints(
+            waypoints: List<RouteWaypoint>,
+            maxAirKm: Double = MAX_CHUNK_AIR_KM
+        ): List<RouteWaypoint> {
+            if (waypoints.size < 2) return waypoints
+            val safeMaxMeters = maxAirKm.coerceAtLeast(10.0) * 1000.0
+            val result = mutableListOf(waypoints.first())
+            for (i in 0 until waypoints.size - 1) {
+                val a = waypoints[i]
+                val b = waypoints[i + 1]
+                val distM = GeoUtils.distanceMeters(a.latitude, a.longitude, b.latitude, b.longitude)
+                if (distM > safeMaxMeters) {
+                    val chunks = ceil(distM / safeMaxMeters).toInt().coerceAtLeast(2)
+                    for (step in 1 until chunks) {
+                        val frac = step.toDouble() / chunks.toDouble()
+                        result.add(
+                            RouteWaypoint(
+                                id = "${a.id}_chunk_${i}_$step",
+                                latitude = a.latitude + (b.latitude - a.latitude) * frac,
+                                longitude = a.longitude + (b.longitude - a.longitude) * frac,
+                                name = "Via Chunk $step",
+                                isShapingPoint = true,
+                                legProfileCode = b.legProfileCode
+                            )
+                        )
+                    }
+                }
+                result.add(b)
+            }
+            return result
+        }
+
+        fun buildGeometryInstructions(points: List<RoutePoint>): List<RouteInstruction> {
+            if (points.size < 2) return emptyList()
+            val out = mutableListOf<RouteInstruction>()
+            out.add(
+                RouteInstruction(
+                    index = 0,
+                    latitude = points.first().latitude,
+                    longitude = points.first().longitude,
+                    text = "Head out on route",
+                    turnType = "DEPART",
+                    distanceFromStartMeters = 0.0
+                )
+            )
+            var accMeters = 0.0
+            var lastTurnDistMeters = 0.0
+            for (i in 1 until points.size - 1) {
+                val prev = points[i - 1]
+                val curr = points[i]
+                val next = points[i + 1]
+                accMeters += GeoUtils.distanceMeters(prev.latitude, prev.longitude, curr.latitude, curr.longitude)
+                val b1 = GeoUtils.bearingDeg(prev.latitude, prev.longitude, curr.latitude, curr.longitude)
+                val b2 = GeoUtils.bearingDeg(curr.latitude, curr.longitude, next.latitude, next.longitude)
+                val delta = GeoUtils.angleDiffDeg(b1, b2)
+                if (kotlin.math.abs(delta) >= 35.0 && (accMeters - lastTurnDistMeters) >= 80.0) {
+                    val turnType = when {
+                        delta <= -100.0 -> "SHARP_LEFT"
+                        delta <= -35.0 -> "LEFT"
+                        delta >= 100.0 -> "SHARP_RIGHT"
+                        else -> "RIGHT"
+                    }
+                    val text = when (turnType) {
+                        "SHARP_LEFT" -> "Sharp turn left"
+                        "LEFT" -> "Turn left"
+                        "SHARP_RIGHT" -> "Sharp turn right"
+                        else -> "Turn right"
+                    }
+                    out.add(
+                        RouteInstruction(
+                            index = out.size,
+                            latitude = curr.latitude,
+                            longitude = curr.longitude,
+                            text = text,
+                            turnType = turnType,
+                            distanceFromStartMeters = accMeters
+                        )
+                    )
+                    lastTurnDistMeters = accMeters
+                }
+            }
+            val totalLen = accMeters + GeoUtils.distanceMeters(
+                points[points.size - 2].latitude, points[points.size - 2].longitude,
+                points.last().latitude, points.last().longitude
+            )
+            out.add(
+                RouteInstruction(
+                    index = out.size,
+                    latitude = points.last().latitude,
+                    longitude = points.last().longitude,
+                    text = "Arrive at destination",
+                    turnType = "ARRIVE",
+                    distanceFromStartMeters = totalLen
+                )
+            )
+            for (k in 0 until out.size - 1) {
+                out[k] = out[k].copy(
+                    distanceToNextMeters = (out[k + 1].distanceFromStartMeters - out[k].distanceFromStartMeters).coerceAtLeast(0.0)
+                )
+            }
+            return out
+        }
+    }
+}

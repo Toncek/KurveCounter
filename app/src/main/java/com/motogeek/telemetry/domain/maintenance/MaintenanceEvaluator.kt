@@ -44,6 +44,47 @@ class MaintenanceEvaluator {
             }
             return fallback
         }
+
+        private const val KM_PER_DAY_EQUIVALENT = 25.0
+
+        /**
+         * Sorts maintenance tasks deterministically by what should be done soonest:
+         * 1. Urgency bucket: OVERDUE -> DUE_SOON -> OK
+         * 2. Scheduled tasks before unscheduled tasks
+         * 3. Soonest due metric (smallest remaining km or day-equivalent first; most negative overdue first)
+         * 4. Highest progressFraction descending, then remainingKm, remainingDays, and taskName.
+         */
+        fun sortBySoonestDue(statuses: List<MaintenanceTaskStatus>): List<MaintenanceTaskStatus> {
+            return statuses.sortedWith(
+                compareBy<MaintenanceTaskStatus> { status ->
+                    when (status.status) {
+                        TaskStatus.OVERDUE -> 0
+                        TaskStatus.DUE_SOON -> 1
+                        TaskStatus.OK -> 2
+                    }
+                }.thenBy { status ->
+                    val km = status.remainingKm?.takeIf { it.isFinite() }
+                    if (km != null || status.remainingDays != null) 0 else 1
+                }.thenBy { status ->
+                    val km = status.remainingKm?.takeIf { it.isFinite() }
+                    val dayEquiv = status.remainingDays?.toDouble()?.times(KM_PER_DAY_EQUIVALENT)
+                    when {
+                        km != null && dayEquiv != null -> minOf(km, dayEquiv)
+                        km != null -> km
+                        dayEquiv != null -> dayEquiv
+                        else -> Double.MAX_VALUE
+                    }
+                }.thenByDescending { status ->
+                    status.progressFraction.takeIf { it.isFinite() } ?: 0f
+                }.thenBy { status ->
+                    status.remainingKm?.takeIf { it.isFinite() } ?: Double.MAX_VALUE
+                }.thenBy { status ->
+                    status.remainingDays ?: Long.MAX_VALUE
+                }.thenBy { status ->
+                    status.task.taskName.lowercase()
+                }
+            )
+        }
     }
 
     fun evaluate(

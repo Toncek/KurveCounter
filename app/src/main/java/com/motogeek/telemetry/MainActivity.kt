@@ -2,30 +2,50 @@ package com.motogeek.telemetry
 
 import android.Manifest
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.TwoWheeler
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.navigation.NavDestination.Companion.hierarchy
@@ -34,15 +54,22 @@ import androidx.navigation.NavType
 import androidx.navigation.compose.*
 import androidx.navigation.navArgument
 import com.motogeek.telemetry.domain.onboarding.TutorialStage
+import com.motogeek.telemetry.service.OrientationLockMode
 import com.motogeek.telemetry.service.TelemetryForegroundService
 import com.motogeek.telemetry.ui.*
 import com.motogeek.telemetry.ui.components.AddMotorcycleTutorialDialog
 import com.motogeek.telemetry.ui.components.MaintenanceHistoryReviewDialog
 import com.motogeek.telemetry.ui.theme.AppLang
+import com.motogeek.telemetry.ui.theme.CarbonObsidianBg
+import com.motogeek.telemetry.ui.theme.CrimsonHeaderRed
 import com.motogeek.telemetry.ui.theme.LocalAppLang
 import com.motogeek.telemetry.ui.theme.MotoGeekTelemetryTheme
-import com.motogeek.telemetry.ui.theme.CrimsonHeaderRed
+import com.motogeek.telemetry.ui.theme.RacingAmberPrimary
+import com.motogeek.telemetry.ui.theme.TelemetryIceCyan
+import com.motogeek.telemetry.ui.theme.TftSurfaceDark
+import com.motogeek.telemetry.ui.theme.TitaniumBorder
 import com.motogeek.telemetry.ui.theme.tr
+import com.motogeek.telemetry.ui.theme.trRes
 import com.motogeek.telemetry.service.TelemetryPreferences
 import com.motogeek.telemetry.ui.components.MotoGeekDrawerSheet
 import kotlinx.coroutines.launch
@@ -50,6 +77,44 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
 
     private val viewModel: MainViewModel by viewModels()
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (event != null && keyCode != KeyEvent.KEYCODE_BACK && keyCode != KeyEvent.KEYCODE_HOME) {
+            val handled = viewModel.dispatchHardwareKeyEvent(
+                keyCode = keyCode,
+                action = event.action,
+                repeatCount = event.repeatCount,
+                eventTimeMs = event.eventTime
+            )
+            if (handled) return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
+        if (event != null && keyCode != KeyEvent.KEYCODE_BACK && keyCode != KeyEvent.KEYCODE_HOME) {
+            val handled = viewModel.dispatchHardwareKeyEvent(
+                keyCode = keyCode,
+                action = event.action,
+                repeatCount = event.repeatCount,
+                eventTimeMs = event.eventTime
+            )
+            if (handled) return true
+        }
+        return super.onKeyUp(keyCode, event)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleLaunchIntent(intent)
+    }
+
+    private fun handleLaunchIntent(intent: Intent?) {
+        val startBikeId = intent?.getStringExtra(EXTRA_START_RIDE_VEHICLE_ID)
+        if (!startBikeId.isNullOrBlank()) {
+            startRideService(startBikeId)
+        }
+    }
 
     private val requestPermissionsLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -72,23 +137,50 @@ class MainActivity : ComponentActivity() {
 
         requestRequiredPermissions()
         checkAndStartMonitoring()
+        handleLaunchIntent(intent)
 
         setContent {
             val appLang by viewModel.appLanguage.collectAsState()
+            val settings by viewModel.settingsSnapshot.collectAsState()
+            LaunchedEffect(settings.orientationLock) {
+                requestedOrientation = when (settings.orientationLock) {
+                    OrientationLockMode.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                    OrientationLockMode.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                    OrientationLockMode.AUTO -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                }
+            }
             CompositionLocalProvider(LocalAppLang provides appLang) {
                 MotoGeekTelemetryTheme {
                     com.motogeek.telemetry.ui.components.DriveSyncAuthorizationPrompt()
                     val navController = rememberNavController()
+                    val needsInitialLanguageChoice by viewModel.needsInitialLanguageChoice.collectAsState()
                     val showOnboarding by viewModel.showOnboarding.collectAsState()
                     val tutorialDraft by viewModel.tutorialDraft.collectAsState()
                     val tutorialStatusMessage by viewModel.tutorialStatusMessage.collectAsState()
                     val activeBike by viewModel.activeMotorcycle.collectAsState(initial = null)
                     val allBikes by viewModel.repository.getAllMotorcycles().collectAsState(initial = emptyList())
+                    val activeNavState by viewModel.navigationController.state.collectAsState()
+                    var didAutoRestoreNavScreen by remember { mutableStateOf(false) }
+
+                    LaunchedEffect(activeNavState.isNavigating) {
+                        if (activeNavState.isNavigating && !didAutoRestoreNavScreen) {
+                            didAutoRestoreNavScreen = true
+                            if (navController.currentDestination?.route != "map") {
+                                navController.navigate("map") {
+                                    launchSingleTop = true
+                                }
+                            }
+                        }
+                    }
 
                     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
                     val scope = rememberCoroutineScope()
 
-                    if (showOnboarding) {
+                    if (needsInitialLanguageChoice) {
+                        InitialLanguagePickerDialog(
+                            onConfirm = { lang -> viewModel.confirmInitialLanguage(lang) }
+                        )
+                    } else if (showOnboarding) {
                         AlertDialog(
                             onDismissRequest = { viewModel.dismissOnboarding() },
                             title = { Text(tr("Welcome to MotoGeek Telemetry", "Vitajte v MotoGeek Telemetry")) },
@@ -125,6 +217,7 @@ class MainActivity : ComponentActivity() {
                     Box(modifier = Modifier.fillMaxSize()) {
                         ModalNavigationDrawer(
                         drawerState = drawerState,
+                        gesturesEnabled = drawerState.isOpen || (currentRoute != "map" && currentRoute != "planner"),
                         drawerContent = {
                             MotoGeekDrawerSheet(
                                 activeBike = activeBike,
@@ -196,7 +289,7 @@ class MainActivity : ComponentActivity() {
                                         actions = {
                                             TextButton(onClick = { viewModel.toggleAppLanguage() }) {
                                                 Text(
-                                                    text = if (appLang == AppLang.EN) "EN ▸ SK" else "SK ▸ EN",
+                                                    text = "${appLang.flagEmoji} ${appLang.shortLabel}",
                                                     color = com.motogeek.telemetry.ui.theme.TelemetryIceCyan,
                                                     fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
                                                     fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
@@ -211,43 +304,46 @@ class MainActivity : ComponentActivity() {
                                 }
                             },
                             bottomBar = {
-                                val bottomNavRoutes = listOf(
-                                    Triple("home", tr("Home", "Domov"), Icons.Default.Home),
-                                    Triple("cockpit", tr("Cockpit", "Kokpit"), Icons.Default.Speed),
-                                    Triple("maintenance", tr("Service", "Servis"), Icons.Default.Build),
-                                    Triple("bike_info", tr("Bike/Specs", "Motorka"), Icons.Default.TwoWheeler),
-                                    Triple("dashboard", tr("Analytics", "Analýza"), Icons.Default.Analytics)
-                                )
-                            NavigationBar(
-                                containerColor = com.motogeek.telemetry.ui.theme.TftSurfaceDark,
-                                contentColor = Color.White
-                            ) {
-                                bottomNavRoutes.forEach { (route, label, icon) ->
-                                    val selected = currentRoute == route || (route == "bike_info" && currentRoute == "garage")
-                                    NavigationBarItem(
-                                        selected = selected,
-                                        onClick = {
-                                            navController.navigate(route) {
-                                                popUpTo(navController.graph.findStartDestination().id) {
-                                                    saveState = true
-                                                }
-                                                launchSingleTop = true
-                                                restoreState = true
-                                            }
-                                        },
-                                        icon = { Icon(icon, contentDescription = label) },
-                                        label = { Text(label, fontSize = 10.sp) },
-                                        colors = NavigationBarItemDefaults.colors(
-                                            selectedIconColor = com.motogeek.telemetry.ui.theme.RacingAmberPrimary,
-                                            selectedTextColor = com.motogeek.telemetry.ui.theme.RacingAmberPrimary,
-                                            indicatorColor = com.motogeek.telemetry.ui.theme.RacingAmberPrimary.copy(alpha = 0.15f),
-                                            unselectedIconColor = Color.Gray,
-                                            unselectedTextColor = Color.Gray
-                                        )
+                                val hideBottomBar = currentRoute == "map" && activeNavState.isNavigating
+                                if (!hideBottomBar) {
+                                    val bottomNavRoutes = listOf(
+                                        Triple("home", trRes(R.string.nav_home), Icons.Default.Home),
+                                        Triple("map", trRes(R.string.nav_map), Icons.Default.Map),
+                                        Triple("cockpit", trRes(R.string.nav_cockpit), Icons.Default.Speed),
+                                        Triple("maintenance", trRes(R.string.nav_service), Icons.Default.Build),
+                                        Triple("bike_info", trRes(R.string.nav_vehicle), Icons.Default.TwoWheeler)
                                     )
+                                    NavigationBar(
+                                        containerColor = com.motogeek.telemetry.ui.theme.TftSurfaceDark,
+                                        contentColor = Color.White
+                                    ) {
+                                        bottomNavRoutes.forEach { (route, label, icon) ->
+                                            val selected = currentRoute == route || (route == "bike_info" && currentRoute == "garage")
+                                            NavigationBarItem(
+                                                selected = selected,
+                                                onClick = {
+                                                    navController.navigate(route) {
+                                                        popUpTo(navController.graph.findStartDestination().id) {
+                                                            saveState = true
+                                                        }
+                                                        launchSingleTop = true
+                                                        restoreState = true
+                                                    }
+                                                },
+                                                icon = { Icon(icon, contentDescription = label) },
+                                                label = { Text(label, fontSize = 10.sp) },
+                                                colors = NavigationBarItemDefaults.colors(
+                                                    selectedIconColor = com.motogeek.telemetry.ui.theme.RacingAmberPrimary,
+                                                    selectedTextColor = com.motogeek.telemetry.ui.theme.RacingAmberPrimary,
+                                                    indicatorColor = com.motogeek.telemetry.ui.theme.RacingAmberPrimary.copy(alpha = 0.15f),
+                                                    unselectedIconColor = Color.Gray,
+                                                    unselectedTextColor = Color.Gray
+                                                )
+                                            )
+                                        }
+                                    }
                                 }
                             }
-                        }
                     ) { innerPadding ->
                         NavHost(navController, startDestination = "home", Modifier.padding(innerPadding)) {
                             composable("home") { HomeScreen(viewModel, navController) }
@@ -280,7 +376,11 @@ class MainActivity : ComponentActivity() {
                             }
                             composable("maintenance") { MaintenanceServiceScreen(viewModel, navController) }
                             composable("garage") { BikeInfoScreen(viewModel, navController) }
-                            composable("settings") { BikeInfoScreen(viewModel, navController) }
+                            composable("settings") { SettingsScreen(viewModel, navController) }
+                            composable("controller_mapping") { ControllerMappingScreen(viewModel, navController) }
+                            composable("map") { NavigationMapScreen(viewModel, navController) }
+                            composable("planner") { RoutePlannerScreen(viewModel, navController) }
+                            composable("offline_maps") { OfflineMapManagerScreen(viewModel, navController) }
                             composable("dashboard") { DashboardScreen(viewModel, navController) }
                             composable("export") { BikeDataExportScreen(viewModel, navController) }
                             composable("about") { AboutAndDiagnosticsScreen(viewModel, navController) }
@@ -303,7 +403,7 @@ class MainActivity : ComponentActivity() {
                                         draft = activeTutorialDraft,
                                         statusMessage = tutorialStatusMessage,
                                         onDraftChanged = { viewModel.updateTutorialDraft(it) },
-                                        onBuildPrompt = { draft -> viewModel.buildTutorialAiPrompt(draft, appLang.code) },
+                                        onBuildPrompt = { draft, langCode -> viewModel.buildTutorialAiPrompt(draft, langCode) },
                                         onApplyLlmJson = { rawJson -> viewModel.applyTutorialLlmJson(rawJson) },
                                         onProceedToMaintenanceReview = { viewModel.proceedToMaintenanceReview() },
                                         onSaveBikeOnly = { viewModel.saveTutorialBikeOnly() },
@@ -390,5 +490,136 @@ class MainActivity : ComponentActivity() {
         try {
             startService(intent)
         } catch (_: Exception) {}
+    }
+
+    companion object {
+        const val EXTRA_START_RIDE_VEHICLE_ID = "EXTRA_START_RIDE_VEHICLE_ID"
+    }
+}
+
+@Composable
+private fun InitialLanguagePickerDialog(
+    onConfirm: (AppLang) -> Unit
+) {
+    val context = LocalContext.current
+    var selectedLang by remember { mutableStateOf(AppLang.defaultForSystemLocale()) }
+    val previewCtx = remember(context, selectedLang) { selectedLang.localizedContext(context) }
+
+    Dialog(
+        onDismissRequest = {},
+        properties = DialogProperties(
+            dismissOnBackPress = false,
+            dismissOnClickOutside = false
+        )
+    ) {
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = TftSurfaceDark,
+            border = BorderStroke(1.dp, TitaniumBorder),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(20.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Language,
+                        contentDescription = null,
+                        tint = TelemetryIceCyan,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Text(
+                        text = "Choose Language • เลือกภาษา • Vyberte jazyk",
+                        color = Color.White,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                Text(
+                    text = previewCtx.getString(R.string.lang_picker_subtitle),
+                    color = Color.LightGray,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp
+                )
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AppLang.entries.forEach { lang ->
+                        val isSelected = selectedLang == lang
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isSelected) RacingAmberPrimary.copy(alpha = 0.14f) else CarbonObsidianBg,
+                            border = BorderStroke(
+                                width = if (isSelected) 1.5.dp else 1.dp,
+                                color = if (isSelected) RacingAmberPrimary else TitaniumBorder
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { selectedLang = lang }
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Text(
+                                    text = lang.flagEmoji,
+                                    fontSize = 24.sp
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = lang.nativeName,
+                                        color = Color.White,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = lang.englishName,
+                                        color = if (isSelected) TelemetryIceCyan else Color.Gray,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Default.CheckCircle,
+                                        contentDescription = null,
+                                        tint = RacingAmberPrimary,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Text(
+                    text = previewCtx.getString(R.string.lang_picker_change_later),
+                    color = Color.Gray,
+                    fontSize = 12.sp
+                )
+
+                Button(
+                    onClick = { onConfirm(selectedLang) },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = RacingAmberPrimary)
+                ) {
+                    Text(
+                        text = previewCtx.getString(R.string.lang_picker_continue),
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp
+                    )
+                }
+            }
+        }
     }
 }

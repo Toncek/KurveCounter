@@ -68,7 +68,9 @@ data class MotorcycleDto(
     val type: String = "MotorCycle",
     val startDateIso: String = "2025-01-01",
     val buyingPrice: Double = 0.0,
-    val currencySymbol: String = "€"
+    val currencySymbol: String = "€",
+    val vehicleProfileType: String = "MOTO_ROAD",
+    val tankCapacityLiters: Double? = null
 )
 
 @Serializable

@@ -1,0 +1,1663 @@
+package com.motogeek.telemetry.ui
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.navigation.NavController
+import com.motogeek.telemetry.R
+import com.motogeek.telemetry.domain.maps.CountryMapSpec
+import com.motogeek.telemetry.domain.maps.MapDownloadVersion
+import com.motogeek.telemetry.domain.maps.MapsforgeMapAnalysisResult
+import com.motogeek.telemetry.domain.maps.OfflineMapFileEntry
+import com.motogeek.telemetry.domain.maps.OfflineMapManager
+import com.motogeek.telemetry.domain.maps.RemoteMapVersionInfo
+import com.motogeek.telemetry.domain.maps.UnsupportedMbtilesException
+import com.motogeek.telemetry.domain.poi.OsmPoiCategory
+import com.motogeek.telemetry.domain.poi.PoiAreaDownloadSummary
+import com.motogeek.telemetry.domain.poi.PoiCategoryCacheStat
+import com.motogeek.telemetry.domain.poi.PoiDiskCacheStats
+import com.motogeek.telemetry.domain.routing.BrouterSegmentManager
+import com.motogeek.telemetry.service.BackgroundDownloadService
+import com.motogeek.telemetry.service.NetworkPolicyGuard
+import com.motogeek.telemetry.service.TelemetryPreferences
+import com.motogeek.telemetry.ui.components.MapPinCategory
+import com.motogeek.telemetry.ui.theme.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.Locale
+import kotlin.math.roundToInt
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun OfflineMapManagerScreen(viewModel: MainViewModel, navController: NavController) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val appLang = LocalAppLang.current
+    val isSk = appLang == AppLang.SK
+    val settings by viewModel.settingsSnapshot.collectAsState()
+    val bgDownloads by BackgroundDownloadService.summary.collectAsState()
+
+    var localFiles by remember { mutableStateOf(viewModel.offlineMapManager.listLocalMapEntries()) }
+    var downloadedSegments by remember { mutableStateOf(BrouterSegmentManager.listDownloadedSegments(context)) }
+    val worldwideCatalog by OfflineMapManager.worldwideCatalog.collectAsState()
+    val fileDownloads by OfflineMapManager.pmtilesDownloads.collectAsState()
+    val nativePacks by OfflineMapManager.nativePacks.collectAsState()
+    val nativePackError by OfflineMapManager.nativePackError.collectAsState()
+    val rd5Downloads by BrouterSegmentManager.downloads.collectAsState()
+
+    var poiCacheStats by remember {
+        mutableStateOf(
+            PoiDiskCacheStats(
+                usedBytes = 0L,
+                maxBytes = settings.poiCacheMaxMb.toLong() * 1024L * 1024L,
+                tileCount = 0,
+                cachedPoiCount = 0
+            )
+        )
+    }
+    var perCategoryPoiStats by remember { mutableStateOf<List<PoiCategoryCacheStat>>(emptyList()) }
+    var poiBreakdownExpanded by remember { mutableStateOf(true) }
+
+    var selectedPoiCategories by remember {
+        mutableStateOf(
+            setOf(
+                OsmPoiCategory.FUEL,
+                OsmPoiCategory.RESTAURANT,
+                OsmPoiCategory.CAFE,
+                OsmPoiCategory.VIEWPOINT
+            )
+        )
+    }
+    var isAnalyzingMap by remember { mutableStateOf(false) }
+    var mapAnalysisProgress by remember { mutableStateOf(0f) }
+    var mapAnalysisStatus by remember { mutableStateOf<String?>(null) }
+    var mapAnalysisResult by remember { mutableStateOf<MapsforgeMapAnalysisResult?>(null) }
+    var poiDownloadSummary by remember { mutableStateOf<PoiAreaDownloadSummary?>(null) }
+    var lastShownBgMsg by remember { mutableStateOf("") }
+
+    var showMbtilesUnsupportedDialog by remember { mutableStateOf(false) }
+    var customMapUrl by remember { mutableStateOf("") }
+    var customRd5Name by remember { mutableStateOf("E15_N45.rd5") }
+    var isRefreshingCatalog by remember { mutableStateOf(false) }
+
+    // Country + Continent + Version selection state
+    var countrySearch by remember { mutableStateOf("") }
+    var selectedContinent by remember { mutableStateOf("All") }
+    var selectedCountry by remember { mutableStateOf<CountryMapSpec>(OfflineMapManager.COUNTRY_CATALOG.first()) }
+    var selectedVersion by remember { mutableStateOf(MapDownloadVersion.MAPSFORGE_V5) }
+    var remoteInfo by remember { mutableStateOf<RemoteMapVersionInfo?>(null) }
+    var checkingRemoteInfo by remember { mutableStateOf(false) }
+
+    val filteredCountries = remember(countrySearch, selectedContinent, worldwideCatalog) {
+        val byContinent = if (selectedContinent == "All") worldwideCatalog
+        else worldwideCatalog.filter { it.region.equals(selectedContinent, ignoreCase = true) }
+        OfflineMapManager.findCountries(countrySearch, byContinent)
+    }
+
+    suspend fun refreshStorageAndPoiStats() {
+        val entries = withContext(Dispatchers.IO) { viewModel.offlineMapManager.listLocalMapEntries() }
+        val segs = withContext(Dispatchers.IO) { BrouterSegmentManager.listDownloadedSegments(context) }
+        val diskStats = withContext(Dispatchers.IO) { viewModel.osmFreeSearchClient.getDiskCacheStats() }
+        val catStats = withContext(Dispatchers.IO) { viewModel.osmFreeSearchClient.getPerCategoryCacheStats() }
+        localFiles = entries
+        downloadedSegments = segs
+        poiCacheStats = diskStats
+        perCategoryPoiStats = catStats
+        viewModel.offlineMapManager.refreshNativeOfflinePacks()
+    }
+
+    fun enqueueBackgroundDownload(
+        taskId: String,
+        title: String,
+        block: suspend (updateProgress: (Float, String) -> Unit) -> Unit
+    ) {
+        val started = BackgroundDownloadService.enqueue(context, taskId, title, block)
+        if (!started) {
+            val blockMsg = BackgroundDownloadService.summary.value.lastMessage.ifBlank {
+                NetworkPolicyGuard.blockMessage(NetworkPolicyGuard.checkDownloadAllowed(context), isSk)
+            }
+            lastShownBgMsg = blockMsg
+            scope.launch { snackbarHostState.showSnackbar(blockMsg) }
+        }
+    }
+
+    fun analyzeAndCacheMapFile(file: File) {
+        if (isAnalyzingMap || selectedPoiCategories.isEmpty()) return
+        isAnalyzingMap = true
+        mapAnalysisProgress = 0f
+        mapAnalysisStatus = appLang.pick("Analyzing ${file.name}…", "Analyzujem ${file.name}…")
+        scope.launch {
+            val res = viewModel.offlineMapManager.poiExtractor.analyzeAndExtractPois(
+                file = file,
+                categories = selectedPoiCategories,
+                onProgress = { tilesScanned, totalTiles, foundSoFar ->
+                    withContext(Dispatchers.Main.immediate) {
+                        mapAnalysisProgress = if (totalTiles > 0) {
+                            (tilesScanned.toFloat() / totalTiles.toFloat()).coerceIn(0f, 1f)
+                        } else 0f
+                        mapAnalysisStatus = appLang.pick(
+                            "Scanning ${file.name}: $tilesScanned/$totalTiles blocks ($foundSoFar POIs)",
+                            "Skenujem ${file.name}: $tilesScanned/$totalTiles blokov ($foundSoFar POI)"
+                        )
+                    }
+                }
+            )
+            res.fold(
+                onSuccess = { analysis ->
+                    val summary = withContext(Dispatchers.IO) {
+                        viewModel.osmFreeSearchClient.importPoisToCache(
+                            poisByCategory = analysis.poisByCategory,
+                            centerLat = analysis.centerLat,
+                            centerLon = analysis.centerLon,
+                            radiusMeters = analysis.radiusMeters
+                        )
+                    }
+                    refreshStorageAndPoiStats()
+                    mapAnalysisResult = analysis
+                    mapAnalysisProgress = 1f
+                    val msg = appLang.pick(
+                        "Saved ${summary.totalPoisCached} POIs from ${analysis.fileName} to cache",
+                        "Uložených ${summary.totalPoisCached} POI z ${analysis.fileName} do cache"
+                    )
+                    mapAnalysisStatus = msg
+                    snackbarHostState.showSnackbar(msg)
+                },
+                onFailure = { err ->
+                    val errMsg = err.message ?: appLang.pick("Analysis failed", "Analýza zlyhala")
+                    mapAnalysisStatus = errMsg
+                    snackbarHostState.showSnackbar(errMsg)
+                }
+            )
+            isAnalyzingMap = false
+        }
+    }
+
+    fun updatePoiCacheLimitMb(mb: Int) {
+        val clamped = TelemetryPreferences.sanitizePoiCacheMaxMb(mb)
+        viewModel.updateSettings { it.poiCacheMaxMb = clamped }
+        scope.launch(Dispatchers.IO) {
+            viewModel.osmFreeSearchClient.setMaxCacheSizeMb(clamped)
+            val diskStats = viewModel.osmFreeSearchClient.getDiskCacheStats()
+            val catStats = viewModel.osmFreeSearchClient.getPerCategoryCacheStats()
+            withContext(Dispatchers.Main) {
+                poiCacheStats = diskStats
+                perCategoryPoiStats = catStats
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        refreshStorageAndPoiStats()
+        isRefreshingCatalog = true
+        viewModel.offlineMapManager.refreshWorldwideCatalog()
+        isRefreshingCatalog = false
+    }
+    LaunchedEffect(bgDownloads.activeCount, bgDownloads.lastMessage) {
+        if (bgDownloads.activeCount == 0) {
+            refreshStorageAndPoiStats()
+            viewModel.reloadPassiveOverlays()
+        }
+        val msg = bgDownloads.lastMessage
+        if (msg.isNotBlank() && msg != lastShownBgMsg) {
+            lastShownBgMsg = msg
+            snackbarHostState.showSnackbar(msg)
+        }
+    }
+    LaunchedEffect(nativePackError) {
+        nativePackError?.let { snackbarHostState.showSnackbar("MapLibre Offline: $it") }
+    }
+    // Auto-select first matching country when user types a specific search (e.g. "Thailand" or "Egypt")
+    LaunchedEffect(filteredCountries) {
+        if (countrySearch.isNotBlank() && filteredCountries.isNotEmpty() && filteredCountries.none { it.code == selectedCountry.code }) {
+            selectedCountry = filteredCountries.first()
+            if (selectedVersion == MapDownloadVersion.OPENANDROMAPS_V5 && selectedCountry.openAndroMapsV5Url == null) {
+                selectedVersion = MapDownloadVersion.MAPSFORGE_V5
+            } else if (selectedVersion == MapDownloadVersion.OPENANDROMAPS_V4 && selectedCountry.openAndroMapsV4Url == null) {
+                selectedVersion = MapDownloadVersion.MAPSFORGE_V5
+            }
+        }
+    }
+    LaunchedEffect(selectedCountry, selectedVersion) {
+        val url = viewModel.offlineMapManager.resolveDownloadUrl(selectedCountry, selectedVersion)
+        if (url != null && selectedVersion != MapDownloadVersion.OPENTOPOMAP_TOPO && selectedVersion != MapDownloadVersion.OPENFREEMAP_VECTOR) {
+            checkingRemoteInfo = true
+            remoteInfo = viewModel.offlineMapManager.fetchRemoteVersionInfo(url)
+            checkingRemoteInfo = false
+        } else {
+            checkingRemoteInfo = false
+            remoteInfo = null
+        }
+    }
+
+    val importDocumentLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val res = viewModel.offlineMapManager.importDocumentUri(uri)
+                if (res.isSuccess) {
+                    localFiles = viewModel.offlineMapManager.listLocalMapEntries()
+                    viewModel.reloadPassiveOverlays()
+                    val entry = res.getOrThrow()
+                    when (entry.kind) {
+                        "MAPSFORGE_MAP" -> viewModel.updateSettings { it.selectedMapSourceId = "OFFLINE_MAPSFORGE:${entry.name}" }
+                        "PMTILES" -> viewModel.updateSettings { it.selectedMapSourceId = "OFFLINE_PMTILES:${entry.name}" }
+                        "STYLE_JSON" -> viewModel.updateSettings { it.selectedMapSourceId = "CUSTOM_STYLE:${entry.name}" }
+                        "MAPSFORGE_THEME_XML" -> viewModel.updateSettings { it.mapsforgeRenderTheme = "CUSTOM:${entry.name}" }
+                    }
+                    snackbarHostState.showSnackbar(
+                        appLang.pick(
+                            "Imported & activated ${entry.name}",
+                            "Importované a aktivované ${entry.name}"
+                        )
+                    )
+                } else if (res.exceptionOrNull() is UnsupportedMbtilesException) {
+                    showMbtilesUnsupportedDialog = true
+                } else {
+                    snackbarHostState.showSnackbar(res.exceptionOrNull()?.message ?: "Import failed")
+                }
+            }
+        }
+    }
+
+    Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        topBar = {
+            TopAppBar(
+                title = {
+                    Text(
+                        text = trRes(R.string.nav_offline_maps),
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp
+                    )
+                },
+                navigationIcon = {
+                    IconButton(onClick = {
+                        if (!navController.popBackStack()) navController.navigate("home")
+                    }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = trRes(R.string.action_back), tint = RacingAmberPrimary)
+                    }
+                },
+                actions = {
+                    TextButton(onClick = { navController.navigate("map") }) {
+                        Text(tr("Open Map", "Otvoriť mapu"), color = ApexEmeraldGreen, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = CarbonObsidianBg)
+            )
+        },
+        containerColor = CarbonObsidianBg
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .padding(innerPadding)
+                .fillMaxSize()
+                .padding(horizontal = 16.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Spacer(modifier = Modifier.height(4.dp))
+
+            // 0. LIVE BACKGROUND DOWNLOAD BANNER
+            if (bgDownloads.activeCount > 0) {
+                Surface(
+                    color = ApexEmeraldGreen.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, ApexEmeraldGreen),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = tr(
+                                        "Background Downloads (${bgDownloads.activeCount})",
+                                        "Sťahovanie na pozadí (${bgDownloads.activeCount})"
+                                    ),
+                                    color = ApexEmeraldGreen,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp
+                                )
+                                if (bgDownloads.statusText.isNotBlank()) {
+                                    Text(
+                                        text = bgDownloads.statusText,
+                                        color = TelemetryIceCyan,
+                                        fontSize = 11.sp,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                }
+                            }
+                            TextButton(onClick = { BackgroundDownloadService.cancelAll(context) }) {
+                                Text(trRes(R.string.action_cancel), color = RedlineCrimson, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                            }
+                        }
+                        if (bgDownloads.progressFraction > 0f) {
+                            LinearProgressIndicator(
+                                progress = { bgDownloads.progressFraction },
+                                modifier = Modifier.fillMaxWidth(),
+                                color = ApexEmeraldGreen
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                modifier = Modifier.fillMaxWidth(),
+                                color = ApexEmeraldGreen
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 0b. STORAGE STATS & MANAGEMENT CARD
+            val mapsStorageBytes = localFiles.sumOf { it.sizeBytes }
+            val vectorPacksBytes = nativePacks.sumOf { it.completedBytes }
+            val rd5StorageBytes = downloadedSegments.sumOf { it.length() }
+            val poiCacheBytes = poiCacheStats.usedBytes
+            val totalStorageBytes = mapsStorageBytes + vectorPacksBytes + rd5StorageBytes + poiCacheBytes
+            val storageSegments = listOf(
+                Triple(tr("Maps", "Mapy"), mapsStorageBytes, TelemetryIceCyan),
+                Triple(tr("Vector Packs", "Vektorové"), vectorPacksBytes, ApexEmeraldGreen),
+                Triple(tr("Routing .rd5", "Trasy .rd5"), rd5StorageBytes, RacingAmberPrimary),
+                Triple(tr("POI Cache", "POI Cache"), poiCacheBytes, WarningGold)
+            )
+            Card(
+                colors = CardDefaults.cardColors(containerColor = TftSurfaceDark),
+                border = BorderStroke(1.dp, WarningGold.copy(alpha = 0.6f)),
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = tr("STORAGE STATS & MANAGEMENT", "ŠTATISTIKY ÚLOŽISKA A SPRÁVA"),
+                            color = WarningGold,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Text(
+                            text = formatStorageBytes(totalStorageBytes),
+                            color = Color.White,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 13.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+
+                    // Horizontal proportional colored storage bar
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(10.dp)
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(TftSurfaceElevated)
+                    ) {
+                        if (totalStorageBytes > 0L) {
+                            storageSegments.forEach { (_, bytes, color) ->
+                                if (bytes > 0L) {
+                                    Box(
+                                        modifier = Modifier
+                                            .weight((bytes.toFloat() / totalStorageBytes.toFloat()).coerceAtLeast(0.02f))
+                                            .fillMaxHeight()
+                                            .background(color)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // 4 compact metric pills
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        storageSegments.forEach { (label, bytes, color) ->
+                            Surface(
+                                color = color.copy(alpha = 0.12f),
+                                border = BorderStroke(1.dp, color.copy(alpha = 0.6f)),
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(color)
+                                    )
+                                    Text(
+                                        text = "$label: ${formatStorageBytes(bytes)}",
+                                        color = Color.White,
+                                        fontSize = 10.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = TitaniumBorder)
+
+                    // Per-category POI Cache Breakdown
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(
+                            onClick = { poiBreakdownExpanded = !poiBreakdownExpanded },
+                            contentPadding = PaddingValues(0.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (poiBreakdownExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                contentDescription = null,
+                                tint = TelemetryIceCyan,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = tr(
+                                    "POI Cache Breakdown (${perCategoryPoiStats.size})",
+                                    "Rozpis POI Cache (${perCategoryPoiStats.size})"
+                                ),
+                                color = TelemetryIceCyan,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        if (poiCacheStats.cachedPoiCount > 0 || poiCacheStats.usedBytes > 0L || perCategoryPoiStats.isNotEmpty()) {
+                            TextButton(
+                                onClick = {
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) {
+                                            viewModel.osmFreeSearchClient.clearDiskCache()
+                                        }
+                                        refreshStorageAndPoiStats()
+                                        snackbarHostState.showSnackbar(
+                                            appLang.pick("Cleared all cached POIs", "Všetky POI z cache vymazané")
+                                        )
+                                    }
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = tr("Clear All POIs", "Vymazať všetky POI"),
+                                    color = RedlineCrimson,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+
+                    if (poiBreakdownExpanded) {
+                        if (perCategoryPoiStats.isEmpty()) {
+                            Text(
+                                text = tr(
+                                    "No cached POIs yet. Analyze a local .map or download POIs below.",
+                                    "Zatiaľ žiadne uložené POI. Analyzujte .map alebo stiahnite POI nižšie."
+                                ),
+                                color = Color.Gray,
+                                fontSize = 11.sp
+                            )
+                        } else {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                perCategoryPoiStats.forEach { stat ->
+                                    val pinCat = MapPinCategory.fromOsmCategory(stat.category)
+                                    val catColor = parsePinColor(pinCat.badgeColorHex)
+                                    Surface(
+                                        color = TftSurfaceElevated,
+                                        border = BorderStroke(1.dp, TitaniumBorder),
+                                        shape = RoundedCornerShape(8.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 5.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                Surface(
+                                                    color = catColor.copy(alpha = 0.2f),
+                                                    border = BorderStroke(1.dp, catColor),
+                                                    shape = CircleShape,
+                                                    modifier = Modifier.size(26.dp)
+                                                ) {
+                                                    Box(contentAlignment = Alignment.Center) {
+                                                        Icon(
+                                                            imageVector = pinCat.composeIcon(),
+                                                            contentDescription = null,
+                                                            tint = catColor,
+                                                            modifier = Modifier.size(14.dp)
+                                                        )
+                                                    }
+                                                }
+                                                Column {
+                                                    Text(
+                                                        text = stat.category.label(isSk),
+                                                        color = Color.White,
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                    Text(
+                                                        text = "${stat.poiCount} POIs • ${formatStorageBytes(stat.approxBytes)}",
+                                                        color = TelemetryIceCyan,
+                                                        fontSize = 10.sp,
+                                                        fontFamily = FontFamily.Monospace
+                                                    )
+                                                }
+                                            }
+                                            IconButton(
+                                                onClick = {
+                                                    scope.launch {
+                                                        withContext(Dispatchers.IO) {
+                                                            viewModel.osmFreeSearchClient.clearCategoryFromDiskCache(stat.category)
+                                                        }
+                                                        refreshStorageAndPoiStats()
+                                                    }
+                                                },
+                                                modifier = Modifier.size(32.dp)
+                                            ) {
+                                                Icon(
+                                                    Icons.Default.Delete,
+                                                    contentDescription = tr("Delete category", "Vymazať kategóriu"),
+                                                    tint = RedlineCrimson,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 1. MY DOWNLOADED & IMPORTED MAPS (Top card for instant activation!)
+            Card(
+                colors = CardDefaults.cardColors(containerColor = TftSurfaceDark),
+                border = BorderStroke(1.dp, TelemetryIceCyan.copy(alpha = 0.6f)),
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = tr("MY DOWNLOADED & IMPORTED MAPS (${localFiles.size})", "MOJE STIAHNUTÉ A IMPORTOVANÉ MAPY (${localFiles.size})"),
+                            color = TelemetryIceCyan,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        OutlinedButton(
+                            onClick = { importDocumentLauncher.launch(arrayOf("*/*")) },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.height(32.dp)
+                        ) {
+                            Icon(Icons.Default.FileOpen, contentDescription = null, tint = RacingAmberPrimary, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(tr("Import File", "Import"), color = RacingAmberPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    if (localFiles.isEmpty()) {
+                        Text(
+                            text = tr(
+                                "No offline maps yet. Search any country below (e.g. Thailand, Egypt, Slovakia) or tap Import File to load osm.map, .zip, .pmtiles, .xml theme, .json, or .gpx.",
+                                "Zatiaľ nemáte offline mapy. Vyhľadajte ľubovoľnú krajinu nižšie (napr. Thajsko, Egypt, Slovensko) alebo importujte osm.map, .pmtiles, .gpx."
+                            ),
+                            color = Color.Gray,
+                            fontSize = 11.sp
+                        )
+                    } else {
+                        localFiles.forEach { entry: OfflineMapFileEntry ->
+                            val sourceIdForEntry = when (entry.kind) {
+                                "MAPSFORGE_MAP" -> "OFFLINE_MAPSFORGE:${entry.name}"
+                                "PMTILES", "SRTM_PMTILES" -> "OFFLINE_PMTILES:${entry.name}"
+                                "TILEPACK" -> "OFFLINE_TILEPACK:${entry.name}"
+                                "STYLE_JSON" -> "CUSTOM_STYLE:${entry.name}"
+                                else -> null
+                            }
+                            val isActive = sourceIdForEntry != null && settings.selectedMapSourceId == sourceIdForEntry
+                            val sizeLabel = formatStorageBytes(entry.sizeBytes)
+                            Surface(
+                                color = if (isActive) ApexEmeraldGreen.copy(alpha = 0.14f) else TftSurfaceElevated,
+                                border = BorderStroke(1.dp, if (isActive) ApexEmeraldGreen else TitaniumBorder),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(entry.name, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                        Text("${entry.kind} • $sizeLabel", color = TelemetryIceCyan, fontSize = 10.sp)
+                                    }
+                                    if (entry.kind == "MAPSFORGE_MAP") {
+                                        TextButton(
+                                            onClick = { analyzeAndCacheMapFile(entry.file) },
+                                            enabled = !isAnalyzingMap && selectedPoiCategories.isNotEmpty(),
+                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                                        ) {
+                                            Text(
+                                                text = tr("Analyze POIs", "POI analýza"),
+                                                color = TelemetryIceCyan,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                    if (sourceIdForEntry != null) {
+                                        TextButton(
+                                            onClick = {
+                                                if (isActive) {
+                                                    viewModel.updateSettings { it.selectedMapSourceId = "" }
+                                                    if (entry.kind == "MAPSFORGE_MAP") viewModel.offlineMapManager.setActiveMapsforgeMapName(null)
+                                                } else {
+                                                    if (entry.kind == "MAPSFORGE_MAP") viewModel.offlineMapManager.setActiveMapsforgeMapName(entry.name)
+                                                    if (entry.kind == "STYLE_JSON") viewModel.offlineMapManager.setActiveCustomStyleName(entry.name)
+                                                    viewModel.updateSettings { it.selectedMapSourceId = sourceIdForEntry }
+                                                }
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                                        ) {
+                                            Text(
+                                                if (isActive) tr("✓ Active", "✓ Aktívna") else tr("Activate", "Aktivovať"),
+                                                color = if (isActive) ApexEmeraldGreen else WarningGold,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                    IconButton(onClick = {
+                                        viewModel.offlineMapManager.deleteLocalMapEntry(entry)
+                                        if (isActive) viewModel.updateSettings { it.selectedMapSourceId = "" }
+                                        localFiles = viewModel.offlineMapManager.listLocalMapEntries()
+                                        viewModel.reloadPassiveOverlays()
+                                    }) {
+                                        Icon(Icons.Default.Delete, contentDescription = null, tint = RedlineCrimson, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 1b. ANALYZE MAPS & SAVE / DOWNLOAD POIs OF CHOICE
+            val localMapsforgeEntries = remember(localFiles) {
+                localFiles.filter { it.kind == "MAPSFORGE_MAP" }
+            }
+            val selectedCountryLabel = if (isSk) selectedCountry.nameSk else selectedCountry.nameEn
+            Card(
+                colors = CardDefaults.cardColors(containerColor = TftSurfaceDark),
+                border = BorderStroke(1.dp, ApexEmeraldGreen.copy(alpha = 0.6f)),
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = tr("ANALYZE MAPS & SAVE / DOWNLOAD POIs OF CHOICE", "ANALÝZA MÁP A ULOŽENIE / STIAHNUTIE POI"),
+                        color = ApexEmeraldGreen,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        OsmPoiCategory.entries.forEach { cat ->
+                            val selected = cat in selectedPoiCategories
+                            val pinCat = MapPinCategory.fromOsmCategory(cat)
+                            val catColor = parsePinColor(pinCat.badgeColorHex)
+                            FilterChip(
+                                selected = selected,
+                                onClick = {
+                                    selectedPoiCategories = if (selected) {
+                                        selectedPoiCategories - cat
+                                    } else {
+                                        selectedPoiCategories + cat
+                                    }
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = pinCat.composeIcon(),
+                                        contentDescription = null,
+                                        tint = catColor,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                },
+                                label = { Text(cat.label(isSk), fontSize = 11.sp) }
+                            )
+                        }
+                    }
+
+                    // Offline POI Cache Distance (5–200 km)
+                    val poiRadiusKm = settings.poiOfflineDownloadRadiusKm
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = trRes(R.string.nav_offline_poi_distance).uppercase(Locale.US),
+                            color = RacingAmberPrimary,
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "$poiRadiusKm km",
+                            color = TelemetryIceCyan,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(5, 10, 25, 50, 100, 200).forEach { km ->
+                            FilterChip(
+                                selected = poiRadiusKm == km,
+                                onClick = {
+                                    viewModel.updateSettings { it.poiOfflineDownloadRadiusKm = km }
+                                },
+                                label = { Text("$km km", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                            )
+                        }
+                    }
+                    Text(
+                        text = trRes(R.string.nav_offline_poi_sources_hint),
+                        color = Color.LightGray,
+                        fontSize = 10.sp
+                    )
+
+                    if (isAnalyzingMap) {
+                        LinearProgressIndicator(
+                            progress = { mapAnalysisProgress },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = TelemetryIceCyan
+                        )
+                    }
+                    mapAnalysisStatus?.let { status ->
+                        Text(
+                            text = status,
+                            color = TelemetryIceCyan,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                    poiDownloadSummary?.let { summary ->
+                        val sourcesText = summary.sourcesUsed.joinToString(", ").ifBlank { tr("Local cache", "Lokálna cache") }
+                        Surface(
+                            color = ApexEmeraldGreen.copy(alpha = 0.12f),
+                            border = BorderStroke(1.dp, ApexEmeraldGreen.copy(alpha = 0.55f)),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = tr(
+                                        "${summary.totalPoisCached} unique POIs • ${summary.duplicatesRemovedCount} duplicates merged",
+                                        "${summary.totalPoisCached} unikátnych POI • ${summary.duplicatesRemovedCount} zlúčených duplicít"
+                                    ),
+                                    color = ApexEmeraldGreen,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                                Text(
+                                    text = tr("Sources: $sourcesText", "Zdroje: $sourcesText"),
+                                    color = TelemetryIceCyan,
+                                    fontSize = 10.sp,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            }
+                        }
+                    }
+                    mapAnalysisResult?.let { analysis ->
+                        if (analysis.countsByCategory.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                analysis.countsByCategory.forEach { (cat, count) ->
+                                    val pinCat = MapPinCategory.fromOsmCategory(cat)
+                                    val catColor = parsePinColor(pinCat.badgeColorHex)
+                                    Surface(
+                                        color = catColor.copy(alpha = 0.14f),
+                                        border = BorderStroke(1.dp, catColor.copy(alpha = 0.6f)),
+                                        shape = RoundedCornerShape(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "${cat.label(isSk)}: $count",
+                                            color = Color.White,
+                                            fontSize = 10.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    val activeMapEntry = remember(localMapsforgeEntries, settings.selectedMapSourceId) {
+                        val activeName = settings.selectedMapSourceId.removePrefix("OFFLINE_MAPSFORGE:")
+                        localMapsforgeEntries.firstOrNull { it.name == activeName }
+                            ?: localMapsforgeEntries.firstOrNull()
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { activeMapEntry?.let { analyzeAndCacheMapFile(it.file) } },
+                            enabled = activeMapEntry != null && !isAnalyzingMap && selectedPoiCategories.isNotEmpty(),
+                            modifier = Modifier.weight(1f),
+                            border = BorderStroke(1.dp, TelemetryIceCyan)
+                        ) {
+                            Icon(Icons.Default.Analytics, contentDescription = null, tint = TelemetryIceCyan, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = tr("Analyze Local .map & Save POIs", "Analyzovať .map a uložiť POI"),
+                                color = TelemetryIceCyan,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                val centerLat = (selectedCountry.north + selectedCountry.south) / 2.0
+                                val centerLon = (selectedCountry.east + selectedCountry.west) / 2.0
+                                val radiusMeters = settings.poiOfflineDownloadRadiusKm * 1000
+                                val cats = selectedPoiCategories.toList()
+                                poiDownloadSummary = null
+                                enqueueBackgroundDownload(
+                                    taskId = "poi_${selectedCountry.code}",
+                                    title = "POIs: $selectedCountryLabel"
+                                ) { updateProgress ->
+                                    val res = viewModel.osmFreeSearchClient.downloadPoisForMapArea(
+                                        centerLat = centerLat,
+                                        centerLon = centerLon,
+                                        radiusMeters = radiusMeters,
+                                        categories = cats,
+                                        onProgress = { _, status ->
+                                            updateProgress(0.5f, status)
+                                        }
+                                    )
+                                    val summary = res.getOrElse { err ->
+                                        throw err
+                                    }
+                                    val sourcesText = summary.sourcesUsed.joinToString(", ")
+                                        .ifBlank { if (isSk) "Lokálna cache" else "Local cache" }
+                                    val doneText = if (isSk) {
+                                        "${summary.totalPoisCached} unikátnych POI (${summary.duplicatesRemovedCount} zlúčených duplicít) • $sourcesText"
+                                    } else {
+                                        "${summary.totalPoisCached} unique POIs (${summary.duplicatesRemovedCount} duplicates merged) • $sourcesText"
+                                    }
+                                    updateProgress(1f, doneText)
+                                    withContext(Dispatchers.Main) {
+                                        poiDownloadSummary = summary
+                                        mapAnalysisStatus = doneText
+                                    }
+                                    scope.launch { snackbarHostState.showSnackbar(doneText) }
+                                }
+                            },
+                            enabled = selectedPoiCategories.isNotEmpty(),
+                            colors = ButtonDefaults.buttonColors(containerColor = ApexEmeraldGreen),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.DownloadForOffline, contentDescription = null, tint = Color.Black, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = tr("Download POIs for $selectedCountryLabel", "Stiahnuť POI: $selectedCountryLabel"),
+                                color = Color.Black,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Black
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(color = TitaniumBorder)
+
+                    // POI Cache Size Limit (16 MB – 4 GB)
+                    val maxMb = settings.poiCacheMaxMb
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = tr("POI CACHE SIZE LIMIT (16 MB – 4 GB)", "LIMIT POI CACHE (16 MB – 4 GB)"),
+                            color = RacingAmberPrimary,
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (maxMb >= 1024) {
+                                String.format(Locale.US, "%.2f GB (%d MB)", maxMb / 1024.0, maxMb)
+                            } else {
+                                "$maxMb MB"
+                            },
+                            color = TelemetryIceCyan,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(
+                            64 to "64 MB",
+                            256 to "256 MB",
+                            512 to "512 MB",
+                            1024 to "1 GB",
+                            2048 to "2 GB",
+                            4096 to "4 GB"
+                        ).forEach { (presetMb, label) ->
+                            FilterChip(
+                                selected = maxMb == presetMb,
+                                onClick = { updatePoiCacheLimitMb(presetMb) },
+                                label = { Text(label, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                            )
+                        }
+                    }
+                    Slider(
+                        value = maxMb.toFloat().coerceIn(16f, 4096f),
+                        onValueChange = { v -> updatePoiCacheLimitMb(v.roundToInt()) },
+                        valueRange = 16f..4096f,
+                        colors = SliderDefaults.colors(thumbColor = RacingAmberPrimary, activeTrackColor = RacingAmberPrimary)
+                    )
+                }
+            }
+
+            // 2. DOWNLOAD MAP OF ANY COUNTRY WORLDWIDE & VERSION
+            Card(
+                colors = CardDefaults.cardColors(containerColor = TftSurfaceDark),
+                border = BorderStroke(1.dp, ApexEmeraldGreen.copy(alpha = 0.7f)),
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = tr("DOWNLOAD ANY COUNTRY (${worldwideCatalog.size})", "STIAHNUŤ ĽUBOVOĽNÚ KRAJINU (${worldwideCatalog.size})"),
+                            color = ApexEmeraldGreen,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        if (isRefreshingCatalog) {
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = ApexEmeraldGreen)
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = countrySearch,
+                        onValueChange = { countrySearch = it },
+                        label = { Text(tr("Search country (Thailand, Egypt, Slovakia…)", "Hľadať krajinu (Thajsko, Egypt, Slovensko…)")) },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = TelemetryIceCyan) },
+                        trailingIcon = {
+                            if (countrySearch.isNotEmpty()) {
+                                IconButton(onClick = { countrySearch = "" }) {
+                                    Icon(Icons.Default.Close, contentDescription = null, tint = Color.Gray)
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    // Continent filter chips
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        OfflineMapManager.CONTINENT_FILTERS.forEach { cont ->
+                            FilterChip(
+                                selected = selectedContinent == cont,
+                                onClick = { selectedContinent = cont },
+                                label = { Text(cont, fontSize = 11.sp) }
+                            )
+                        }
+                    }
+
+                    // Country chips
+                    if (filteredCountries.isEmpty()) {
+                        Text(tr("No matching country found.", "Krajina nebola nájdená."), color = Color.Gray, fontSize = 12.sp)
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            filteredCountries.take(40).forEach { country ->
+                                val isSelected = country.code == selectedCountry.code
+                                FilterChip(
+                                    selected = isSelected,
+                                    onClick = {
+                                        selectedCountry = country
+                                        if (selectedVersion == MapDownloadVersion.OPENANDROMAPS_V5 && country.openAndroMapsV5Url == null) {
+                                            selectedVersion = MapDownloadVersion.MAPSFORGE_V5
+                                        } else if (selectedVersion == MapDownloadVersion.OPENANDROMAPS_V4 && country.openAndroMapsV4Url == null) {
+                                            selectedVersion = MapDownloadVersion.MAPSFORGE_V5
+                                        }
+                                    },
+                                    label = {
+                                        Text(
+                                            text = if (appLang == AppLang.SK) country.nameSk else country.nameEn,
+                                            fontSize = 11.sp,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                        )
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    // Version / Edition selector
+                    Text(
+                        text = tr("MAP VERSION / EDITION", "VERZIA / EDÍCIA MAPY"),
+                        color = Color.LightGray,
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        MapDownloadVersion.entries.forEach { ver ->
+                            val available = when (ver) {
+                                MapDownloadVersion.OPENANDROMAPS_V5 -> selectedCountry.openAndroMapsV5Url != null
+                                MapDownloadVersion.OPENANDROMAPS_V4 -> selectedCountry.openAndroMapsV4Url != null
+                                else -> true
+                            }
+                            FilterChip(
+                                selected = selectedVersion == ver,
+                                enabled = available,
+                                onClick = { selectedVersion = ver },
+                                label = {
+                                    Text(
+                                        text = if (appLang == AppLang.SK) ver.labelSk else ver.labelEn,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                            )
+                        }
+                    }
+
+                    // Selected country + version card
+                    Surface(
+                        color = TftSurfaceElevated,
+                        border = BorderStroke(1.dp, TitaniumBorder),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            val countryLabel = if (appLang == AppLang.SK) selectedCountry.nameSk else selectedCountry.nameEn
+                            val versionLabel = if (appLang == AppLang.SK) selectedVersion.labelSk else selectedVersion.labelEn
+                            val versionSub = if (appLang == AppLang.SK) selectedVersion.subtitleSk else selectedVersion.subtitleEn
+                            Text("$countryLabel (${selectedCountry.region}) • $versionLabel", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            Text(versionSub, color = Color.Gray, fontSize = 11.sp)
+
+                            if (checkingRemoteInfo) {
+                                Text(tr("Checking server version & size…", "Kontrolujem verziu a veľkosť…"), color = TelemetryIceCyan, fontSize = 11.sp)
+                            } else {
+                                remoteInfo?.let { info ->
+                                    if (info.isAvailable) {
+                                        val sizeMb = if (info.contentLengthBytes > 0L) {
+                                            String.format(Locale.US, "%.1f MB", info.contentLengthBytes / (1024.0 * 1024.0))
+                                        } else tr("Unknown size", "Neznáma veľkosť")
+                                        val dateStr = info.lastModified ?: tr("Latest release", "Najnovšia verzia")
+                                        Text(
+                                            text = "${tr("Version", "Verzia")}: $dateStr • $sizeMb",
+                                            color = TelemetryIceCyan,
+                                            fontSize = 11.sp,
+                                            fontFamily = FontFamily.Monospace
+                                        )
+                                    } else {
+                                        Text(
+                                            text = tr("Server unreachable — check internet connection", "Server nedostupný — skontrolujte pripojenie"),
+                                            color = WarningGold,
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                }
+                            }
+
+                            val dlKey = "${selectedCountry.code}_${selectedVersion.code}"
+                            val dlState = fileDownloads[dlKey]
+                            if (dlState?.isDownloading == true) {
+                                val mbDone = dlState.bytesDownloaded / (1024.0 * 1024.0)
+                                val mbTotal = dlState.totalBytes / (1024.0 * 1024.0)
+                                val pct = (dlState.progressFraction * 100).toInt()
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = if (dlState.totalBytes > 0L) {
+                                            String.format(Locale.US, "%d%% (%.1f / %.1f MB)", pct, mbDone, mbTotal)
+                                        } else {
+                                            String.format(Locale.US, "%.1f MB", mbDone)
+                                        },
+                                        color = TelemetryIceCyan,
+                                        fontSize = 11.sp,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                    TextButton(onClick = { viewModel.offlineMapManager.cancelDownload(dlKey) }) {
+                                        Text(trRes(R.string.action_cancel), color = RedlineCrimson, fontSize = 11.sp)
+                                    }
+                                }
+                                LinearProgressIndicator(
+                                    progress = { dlState.progressFraction },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            } else if (dlState?.error != null) {
+                                Text(dlState.error, color = RedlineCrimson, fontSize = 11.sp)
+                            }
+
+                            Button(
+                                onClick = {
+                                    enqueueBackgroundDownload(
+                                        taskId = dlKey,
+                                        title = "$countryLabel ($versionLabel)"
+                                    ) { updateProgress ->
+                                        coroutineScope {
+                                            val progressJob = launch {
+                                                OfflineMapManager.pmtilesDownloads.collect { map ->
+                                                    map[dlKey]?.let { st ->
+                                                        val pct = (st.progressFraction * 100f).toInt()
+                                                        updateProgress(
+                                                            st.progressFraction,
+                                                            "$countryLabel: $pct%"
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            try {
+                                                val res = viewModel.offlineMapManager.downloadCountryMap(selectedCountry, selectedVersion)
+                                                if (res.isFailure) {
+                                                    throw res.exceptionOrNull() ?: IllegalStateException("Download failed")
+                                                }
+                                                val entry = res.getOrNull()
+                                                if (entry != null && entry.kind == "MAPSFORGE_MAP") {
+                                                    viewModel.updateSettings { it.selectedMapSourceId = "OFFLINE_MAPSFORGE:${entry.name}" }
+                                                }
+                                                updateProgress(1f, "$countryLabel: 100%")
+                                            } catch (ce: CancellationException) {
+                                                viewModel.offlineMapManager.cancelDownload(dlKey)
+                                                throw ce
+                                            } finally {
+                                                progressJob.cancel()
+                                            }
+                                        }
+                                    }
+                                },
+                                enabled = dlState?.isDownloading != true,
+                                colors = ButtonDefaults.buttonColors(containerColor = ApexEmeraldGreen),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.Download, contentDescription = null, tint = Color.Black)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = tr("Download $countryLabel", "Stiahnuť $countryLabel"),
+                                    color = Color.Black,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+
+                            if (selectedCountry.brouterSegments.isNotEmpty()) {
+                                Text(
+                                    text = tr("Offline routing grid tiles (.rd5) for $countryLabel:", "Offline segmenty trasy (.rd5) — 5°×5° sieť:"),
+                                    color = Color.Gray,
+                                    fontSize = 10.sp
+                                )
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    selectedCountry.brouterSegments.forEach { seg ->
+                                        val isInstalled = downloadedSegments.any { it.name.equals(seg, true) }
+                                        val desc = BrouterSegmentManager.describeRd5Tile(seg, appLang == AppLang.SK)
+                                        Surface(
+                                            color = CarbonObsidianBg.copy(alpha = 0.7f),
+                                            border = BorderStroke(1.dp, if (isInstalled) ApexEmeraldGreen.copy(alpha = 0.7f) else TitaniumBorder),
+                                            shape = RoundedCornerShape(8.dp),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp).fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = if (isInstalled) "✓ $seg" else seg,
+                                                        color = if (isInstalled) ApexEmeraldGreen else Color.White,
+                                                        fontWeight = FontWeight.Bold,
+                                                        fontSize = 11.sp,
+                                                        fontFamily = FontFamily.Monospace
+                                                    )
+                                                    Text(desc, color = TelemetryIceCyan, fontSize = 10.sp)
+                                                }
+                                                TextButton(
+                                                    onClick = {
+                                                        enqueueBackgroundDownload(
+                                                            taskId = "rd5_$seg",
+                                                            title = seg
+                                                        ) { updateProgress ->
+                                                            coroutineScope {
+                                                                val progressJob = launch {
+                                                                    BrouterSegmentManager.downloads.collect { map ->
+                                                                        map[seg]?.let { st ->
+                                                                            val pct = (st.progressFraction * 100f).toInt()
+                                                                            updateProgress(st.progressFraction, "$seg: $pct%")
+                                                                        }
+                                                                    }
+                                                                }
+                                                                try {
+                                                                    val res = BrouterSegmentManager.downloadSegment(context, seg)
+                                                                    if (res.isFailure) {
+                                                                        throw res.exceptionOrNull() ?: IllegalStateException("Download error")
+                                                                    }
+                                                                    updateProgress(1f, "$seg: 100%")
+                                                                } finally {
+                                                                    progressJob.cancel()
+                                                                }
+                                                            }
+                                                        }
+                                                    },
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                                ) {
+                                                    Text(
+                                                        text = if (isInstalled) tr("Update", "Obnoviť") else tr("Get", "Stiahnuť"),
+                                                        color = RacingAmberPrimary,
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. Custom Direct URL & MapLibre Offline Packs
+            Card(
+                colors = CardDefaults.cardColors(containerColor = TftSurfaceDark),
+                border = BorderStroke(1.dp, TitaniumBorder),
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = tr("CUSTOM URL & MAPLIBRE OFFLINE PACKS", "VLASTNÁ URL A MAPLIBRE OFFLINE BALÍKY"),
+                        color = TelemetryIceCyan,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = customMapUrl,
+                            onValueChange = { customMapUrl = it },
+                            label = { Text(tr("Direct .map / .zip / .pmtiles URL", "Priama .map / .zip / .pmtiles URL")) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            onClick = {
+                                val trimmed = customMapUrl.trim()
+                                if (trimmed.isNotBlank()) {
+                                    val customId = "custom_${System.currentTimeMillis()}"
+                                    val isPmtiles = trimmed.lowercase().contains(".pmtiles")
+                                    val targetName = if (isPmtiles) {
+                                        trimmed.substringAfterLast('/').ifBlank { "custom_map.pmtiles" }
+                                    } else {
+                                        trimmed.substringAfterLast('/').substringBefore('?')
+                                            .removeSuffix(".zip").ifBlank { "custom_osm.map" }
+                                    }
+                                    enqueueBackgroundDownload(
+                                        taskId = customId,
+                                        title = targetName
+                                    ) { updateProgress ->
+                                        coroutineScope {
+                                            val progressJob = launch {
+                                                OfflineMapManager.pmtilesDownloads.collect { map ->
+                                                    map[customId]?.let { st ->
+                                                        val pct = (st.progressFraction * 100f).toInt()
+                                                        updateProgress(st.progressFraction, "$targetName: $pct%")
+                                                    }
+                                                }
+                                            }
+                                            try {
+                                                val res = if (isPmtiles) {
+                                                    viewModel.offlineMapManager.downloadPmtilesFromUrl(
+                                                        customId,
+                                                        targetName,
+                                                        trimmed
+                                                    )
+                                                } else {
+                                                    viewModel.offlineMapManager.downloadMapsforgeFromUrl(
+                                                        customId,
+                                                        targetName,
+                                                        trimmed
+                                                    )
+                                                }
+                                                if (res.isFailure) {
+                                                    throw res.exceptionOrNull() ?: IllegalStateException("Download failed")
+                                                }
+                                                val entry = res.getOrThrow()
+                                                if (entry.kind == "MAPSFORGE_MAP") {
+                                                    viewModel.updateSettings { it.selectedMapSourceId = "OFFLINE_MAPSFORGE:${entry.name}" }
+                                                }
+                                                updateProgress(1f, "${entry.name}: 100%")
+                                            } catch (ce: CancellationException) {
+                                                viewModel.offlineMapManager.cancelDownload(customId)
+                                                throw ce
+                                            } finally {
+                                                progressJob.cancel()
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        ) {
+                            Icon(Icons.Default.Download, contentDescription = null)
+                        }
+                    }
+
+                    fileDownloads.values.filter { it.id.startsWith("custom_") && (it.isDownloading || it.error != null) }.forEach { dl ->
+                        if (dl.isDownloading) {
+                            Text("${dl.filename}: ${(dl.progressFraction * 100).toInt()}%", color = TelemetryIceCyan, fontSize = 11.sp)
+                            LinearProgressIndicator(progress = { dl.progressFraction }, modifier = Modifier.fillMaxWidth())
+                        } else if (dl.error != null) {
+                            Text("${dl.filename}: ${dl.error}", color = RedlineCrimson, fontSize = 11.sp)
+                        }
+                    }
+
+                    if (nativePacks.isNotEmpty()) {
+                        HorizontalDivider(color = TitaniumBorder)
+                        Text(tr("Active MapLibre Offline Packs", "Aktívne offline MapLibre balíky"), color = Color.LightGray, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        nativePacks.forEach { pack ->
+                            val packSourceId = "OFFLINE_NATIVE_PACK:${pack.regionId}"
+                            val isPackActive = settings.selectedMapSourceId == packSourceId
+                            val packSizeLabel = String.format(Locale.US, "%.1f MB", pack.completedBytes / (1024.0 * 1024.0))
+                            Surface(
+                                color = if (isPackActive) ApexEmeraldGreen.copy(alpha = 0.14f) else TftSurfaceElevated,
+                                border = BorderStroke(1.dp, if (isPackActive) ApexEmeraldGreen else TitaniumBorder),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp)) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(pack.name, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                            Text(
+                                                text = "$packSizeLabel • ${pack.completedResources}/${pack.requiredResources} tiles",
+                                                color = TelemetryIceCyan,
+                                                fontSize = 10.sp,
+                                                fontFamily = FontFamily.Monospace
+                                            )
+                                        }
+                                        Text(
+                                            text = if (pack.isComplete) tr("✓ Ready", "✓ Pripravený") else "${(pack.progressFraction * 100).toInt()}%",
+                                            color = if (pack.isComplete) ApexEmeraldGreen else WarningGold,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            fontFamily = FontFamily.Monospace
+                                        )
+                                    }
+                                    LinearProgressIndicator(progress = { pack.progressFraction }, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        TextButton(
+                                            onClick = {
+                                                viewModel.updateSettings {
+                                                    it.selectedMapSourceId = if (isPackActive) "" else packSourceId
+                                                }
+                                            }
+                                        ) {
+                                            Text(
+                                                text = if (isPackActive) tr("✓ Active", "✓ Aktívna") else tr("Activate", "Aktivovať"),
+                                                color = if (isPackActive) ApexEmeraldGreen else WarningGold,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                        TextButton(onClick = { viewModel.offlineMapManager.setNativePackPaused(pack.regionId, pack.isActive) }) {
+                                            Text(if (pack.isActive) tr("Pause", "Pozastaviť") else tr("Resume", "Pokračovať"))
+                                        }
+                                        TextButton(onClick = { viewModel.offlineMapManager.deleteNativePack(pack.regionId) }) {
+                                            Text(trRes(R.string.action_delete), color = RedlineCrimson)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 4. BRouter 5x5 .rd5 Routing Segments (auto-downloaded on route, or manual manage)
+            Card(
+                colors = CardDefaults.cardColors(containerColor = TftSurfaceDark),
+                border = BorderStroke(1.dp, TitaniumBorder),
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = tr("BROUTER OFFLINE ROUTING DATA (.RD5)", "BROUTER OFFLINE DÁTA TRÁS (.RD5)"),
+                        color = RacingAmberPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    Surface(
+                        color = TftSurfaceElevated,
+                        border = BorderStroke(1.dp, TelemetryIceCyan.copy(alpha = 0.5f)),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = tr("What do .rd5 filenames mean?", "Čo znamenajú názvy .rd5 súborov?"),
+                                color = TelemetryIceCyan,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp
+                            )
+                            Text(
+                                text = tr(
+                                    "Each .rd5 file is a 5°×5° (~550×550 km) offline road-graph square named by its south-west corner (E/W longitude + N/S latitude). Larger countries span multiple squares:",
+                                    "Každý .rd5 súbor je 5°×5° (~550×550 km) štvorec offline cestnej siete pomenovaný podľa juhozápadného rohu (E/W dĺžka + N/S šírka). Väčšie krajiny pokrýva viac štvorcov:"
+                                ),
+                                color = Color.LightGray,
+                                fontSize = 11.sp
+                            )
+                            Text(
+                                text = tr(
+                                    "• E100_N10.rd5 → 100°E–105°E, 10°N–15°N (Central Thailand / Bangkok)\n• E95_N5.rd5 → 95°E–100°E, 5°N–10°N (Southern Thailand / Phuket)\n• E15_N45.rd5 → 15°E–20°E, 45°N–50°N (Slovakia / Austria / Hungary)",
+                                    "• E100_N10.rd5 → 100°E–105°E, 10°N–15°N (Stredné Thajsko / Bangkok)\n• E95_N5.rd5 → 95°E–100°E, 5°N–10°N (Južné Thajsko / Phuket)\n• E15_N45.rd5 → 15°E–20°E, 45°N–50°N (Slovensko / Rakúsko / Maďarsko)"
+                                ),
+                                color = WarningGold,
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                            Text(
+                                text = tr(
+                                    "Missing tiles for your route are downloaded automatically before navigation.",
+                                    "Chýbajúce štvorce pre vašu trasu sa stiahnu automaticky pred navigáciou."
+                                ),
+                                color = Color.Gray,
+                                fontSize = 10.sp
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = customRd5Name,
+                            onValueChange = { customRd5Name = it.trim() },
+                            label = { Text(tr("Segment (.rd5)", "Segment (.rd5)")) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            onClick = {
+                                val segName = customRd5Name.trim()
+                                if (segName.isNotBlank()) {
+                                    enqueueBackgroundDownload(
+                                        taskId = "rd5_$segName",
+                                        title = segName
+                                    ) { updateProgress ->
+                                        coroutineScope {
+                                            val progressJob = launch {
+                                                BrouterSegmentManager.downloads.collect { map ->
+                                                    map[segName]?.let { st ->
+                                                        val pct = (st.progressFraction * 100f).toInt()
+                                                        updateProgress(st.progressFraction, "$segName: $pct%")
+                                                    }
+                                                }
+                                            }
+                                            try {
+                                                val res = BrouterSegmentManager.downloadSegment(context, segName)
+                                                if (res.isFailure) {
+                                                    throw res.exceptionOrNull() ?: IllegalStateException("Download error")
+                                                }
+                                                updateProgress(1f, "$segName: 100%")
+                                            } finally {
+                                                progressJob.cancel()
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = RacingAmberPrimary)
+                        ) {
+                            Text(tr("Download", "Stiahnuť"), color = Color.White)
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                val res = BrouterSegmentManager.downloadLookupsDat(context)
+                                snackbarHostState.showSnackbar(
+                                    if (res.isSuccess) appLang.pick("Updated lookups.dat", "lookups.dat aktualizovaný")
+                                    else res.exceptionOrNull()?.message ?: "lookups.dat error"
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(tr("Update BRouter lookups.dat", "Aktualizovať BRouter lookups.dat"), color = TelemetryIceCyan, fontSize = 11.sp)
+                    }
+                    rd5Downloads.values.filter { it.isDownloading }.forEach { dl ->
+                        Text("${dl.filename}: ${(dl.progressFraction * 100).toInt()}%", color = TelemetryIceCyan, fontSize = 11.sp)
+                        LinearProgressIndicator(progress = { dl.progressFraction }, modifier = Modifier.fillMaxWidth())
+                    }
+                    downloadedSegments.forEach { seg ->
+                        val desc = BrouterSegmentManager.describeRd5Tile(seg.name, appLang == AppLang.SK)
+                        val segSizeLabel = String.format(Locale.US, "%.1f MB", seg.length() / (1024.0 * 1024.0))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("${seg.name} ($segSizeLabel)", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                                Text(desc, color = TelemetryIceCyan, fontSize = 10.sp)
+                            }
+                            IconButton(onClick = {
+                                BrouterSegmentManager.deleteSegment(context, seg.name)
+                                downloadedSegments = BrouterSegmentManager.listDownloadedSegments(context)
+                            }) {
+                                Icon(Icons.Default.Delete, contentDescription = null, tint = RedlineCrimson)
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(24.dp))
+        }
+    }
+
+    if (showMbtilesUnsupportedDialog) {
+        AlertDialog(
+            onDismissRequest = { showMbtilesUnsupportedDialog = false },
+            containerColor = TftSurfaceDark,
+            title = { Text(".mbtiles", color = WarningGold, fontWeight = FontWeight.Bold) },
+            text = { Text(trRes(R.string.maps_mbtiles_unsupported), color = Color.White) },
+            confirmButton = {
+                TextButton(onClick = { showMbtilesUnsupportedDialog = false }) {
+                    Text("OK", color = RacingAmberPrimary)
+                }
+            }
+        )
+    }
+}
+
+private fun formatStorageBytes(bytes: Long): String {
+    val safe = bytes.coerceAtLeast(0L)
+    return when {
+        safe >= 1024L * 1024L * 1024L -> String.format(Locale.US, "%.2f GB", safe / (1024.0 * 1024.0 * 1024.0))
+        safe >= 1024L * 1024L -> String.format(Locale.US, "%.1f MB", safe / (1024.0 * 1024.0))
+        else -> "${safe / 1024L} KB"
+    }
+}
+
+private fun parsePinColor(hex: String): Color = try {
+    Color(android.graphics.Color.parseColor(hex))
+} catch (_: Exception) {
+    TelemetryIceCyan
+}

@@ -23,6 +23,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
 import com.motogeek.telemetry.data.local.RideSessionEntity
+import com.motogeek.telemetry.data.local.VehicleProfileType
+import com.motogeek.telemetry.service.UnitFormatter
 import com.motogeek.telemetry.ui.components.ActiveBikeDropdownCard
 import com.motogeek.telemetry.ui.components.SegmentedDigitalText
 import com.motogeek.telemetry.ui.theme.*
@@ -37,6 +39,8 @@ fun DashboardScreen(viewModel: MainViewModel, navController: NavController) {
     val fuelStats by viewModel.fuelEconomyStats.collectAsState()
     val riderAnalytics by viewModel.riderAnalytics.collectAsState()
     val rides by viewModel.currentRideSessions.collectAsState()
+    val settings by viewModel.settingsSnapshot.collectAsState()
+    val isCarProfile = activeBike?.resolvedProfileType() == VehicleProfileType.CAR
     val appLang = LocalAppLang.current
 
     val dominantStyle = remember(rides) {
@@ -214,8 +218,12 @@ fun DashboardScreen(viewModel: MainViewModel, navController: NavController) {
                                 fontWeight = FontWeight.Bold
                             )
                             SegmentedDigitalText(
-                                text = String.format(Locale.US, "%,d", tcoStats.ownedDistanceKm.toInt()),
-                                unit = "KM",
+                                text = String.format(
+                                    Locale.US,
+                                    "%,d",
+                                    UnitFormatter.convertDistanceFromKm(tcoStats.ownedDistanceKm, settings.distanceUnit).toInt()
+                                ),
+                                unit = settings.distanceUnit.label.uppercase(),
                                 color = ApexEmeraldGreen,
                                 fontSize = 16.sp
                             )
@@ -388,21 +396,21 @@ fun DashboardScreen(viewModel: MainViewModel, navController: NavController) {
                             }
                         }
                     } else {
-                        // Metrics Row 1: Avg & Best L/100km
+                        // Metrics Row 1: Avg & Best Consumption (UnitFormatter)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             MetricPill(
                                 label = tr("AVG CONSUMPTION", "PRIEMERNÁ SPOTREBA"),
-                                value = "${String.format(Locale.US, "%.2f", fuelStats.avgLitersPer100Km)} L/100",
+                                value = UnitFormatter.formatConsumption(fuelStats.avgLitersPer100Km, settings.consumptionUnit),
                                 color = TelemetryIceCyan,
                                 modifier = Modifier.weight(1f)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             MetricPill(
                                 label = tr("BEST CONSUMPTION", "NAJLEPŠIA SPOTREBA"),
-                                value = "${String.format(Locale.US, "%.2f", fuelStats.bestLitersPer100Km)} L/100",
+                                value = UnitFormatter.formatConsumption(fuelStats.bestLitersPer100Km, settings.consumptionUnit),
                                 color = ApexEmeraldGreen,
                                 modifier = Modifier.weight(1f)
                             )
@@ -446,7 +454,7 @@ fun DashboardScreen(viewModel: MainViewModel, navController: NavController) {
                             Spacer(modifier = Modifier.width(8.dp))
                             MetricPill(
                                 label = tr("TRACKED SPAN", "SLEDOVANÝ ÚSEK"),
-                                value = "${fuelStats.trackedSpanKm.toInt()} KM",
+                                value = UnitFormatter.formatDistance(fuelStats.trackedSpanKm, settings.distanceUnit, decimals = 0),
                                 color = TelemetryIceCyan,
                                 modifier = Modifier.weight(1f)
                             )
@@ -509,13 +517,13 @@ fun DashboardScreen(viewModel: MainViewModel, navController: NavController) {
                     ) {
                         MetricPill(
                             label = tr("DISTANCE", "VZDIALENOSŤ"),
-                            value = "${String.format(Locale.US, "%.1f", riderAnalytics.totalDistanceKm)} KM",
+                            value = UnitFormatter.formatDistance(riderAnalytics.totalDistanceKm, settings.distanceUnit),
                             color = Color.White,
                             modifier = Modifier.weight(1f)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         MetricPill(
-                            label = tr("SADDLE TIME", "ČAS V SEDLE"),
+                            label = if (isCarProfile) tr("DRIVE TIME", "ČAS JAZDY") else tr("SADDLE TIME", "ČAS V SEDLE"),
                             value = saddleTimeFormatted,
                             color = TelemetryIceCyan,
                             modifier = Modifier.weight(1f)
@@ -531,14 +539,14 @@ fun DashboardScreen(viewModel: MainViewModel, navController: NavController) {
                     ) {
                         MetricPill(
                             label = tr("AVG SPEED", "PRIEM. RÝCHLOSŤ"),
-                            value = "${riderAnalytics.avgSpeedWeightedKmh.toInt()} KM/H",
+                            value = UnitFormatter.formatSpeed(riderAnalytics.avgSpeedWeightedKmh, settings.speedUnit),
                             color = ApexEmeraldGreen,
                             modifier = Modifier.weight(1f)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         MetricPill(
                             label = tr("MAX SPEED", "MAX. RÝCHLOSŤ"),
-                            value = "${riderAnalytics.maxSpeedKmh.toInt()} KM/H",
+                            value = UnitFormatter.formatSpeed(riderAnalytics.maxSpeedKmh, settings.speedUnit),
                             color = RedlineCrimson,
                             modifier = Modifier.weight(1f)
                         )
@@ -546,21 +554,25 @@ fun DashboardScreen(viewModel: MainViewModel, navController: NavController) {
 
                     Spacer(modifier = Modifier.height(8.dp))
 
-                    // Grid Row 3: Elevation Gain & Peak Lean L/R
+                    // Grid Row 3: Elevation Gain & Peak Lean L/R (or Peak Lateral G for CAR)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         MetricPill(
                             label = tr("ELEVATION GAIN", "PREVÝŠENIE"),
-                            value = "${riderAnalytics.totalElevationGainM.toInt()} M",
+                            value = UnitFormatter.formatAltitude(riderAnalytics.totalElevationGainM, settings.altitudeUnit),
                             color = Color.White,
                             modifier = Modifier.weight(1f)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         MetricPill(
-                            label = tr("PEAK LEAN L/R", "MAX. NÁKLON Ľ/P"),
-                            value = "${riderAnalytics.peakLeanLeftDeg.toInt()}° / ${riderAnalytics.peakLeanRightDeg.toInt()}°",
+                            label = if (isCarProfile) tr("PEAK LATERAL G", "MAX. BOČNÉ G") else tr("PEAK LEAN L/R", "MAX. NÁKLON Ľ/P"),
+                            value = if (isCarProfile) {
+                                String.format(Locale.US, "%.2f G", riderAnalytics.peakLateralG)
+                            } else {
+                                "${riderAnalytics.peakLeanLeftDeg.toInt()}° / ${riderAnalytics.peakLeanRightDeg.toInt()}°"
+                            },
                             color = RacingAmberPrimary,
                             modifier = Modifier.weight(1f)
                         )
@@ -762,25 +774,27 @@ fun DashboardScreen(viewModel: MainViewModel, navController: NavController) {
                             fontSize = 12.sp
                         )
                     } else {
-                        // 1. Deepest Lean Ride
-                        riderAnalytics.topLeanRide?.let { ride ->
-                            val peakLean = kotlin.math.max(ride.maxLeanLeftDeg, ride.maxLeanRightDeg)
-                            PersonalBestRideRow(
-                                title = tr("Deepest Lean", "Najhlbší náklon"),
-                                mainMetric = "${peakLean.toInt()}°",
-                                subtitle = "${ride.name ?: "${tr("Ride", "Jazda")} #${ride.rideId}"} • ${String.format(Locale.US, "%.1f", ride.distanceKm)} km",
-                                accentColor = RacingAmberPrimary,
-                                onClick = { navController.navigate("history?rideId=${ride.rideId}") }
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
+                        // 1. Deepest Lean Ride (hidden for CAR profile)
+                        if (!isCarProfile) {
+                            riderAnalytics.topLeanRide?.let { ride ->
+                                val peakLean = kotlin.math.max(ride.maxLeanLeftDeg, ride.maxLeanRightDeg)
+                                PersonalBestRideRow(
+                                    title = tr("Deepest Lean", "Najhlbší náklon"),
+                                    mainMetric = "${peakLean.toInt()}°",
+                                    subtitle = "${ride.name ?: "${tr("Ride", "Jazda")} #${ride.rideId}"} • ${UnitFormatter.formatDistance(ride.distanceKm, settings.distanceUnit)}",
+                                    accentColor = RacingAmberPrimary,
+                                    onClick = { navController.navigate("history?rideId=${ride.rideId}") }
+                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                            }
                         }
 
                         // 2. Fastest Ride
                         riderAnalytics.fastestRide?.let { ride ->
                             PersonalBestRideRow(
                                 title = tr("Fastest Ride", "Najrýchlejšia jazda"),
-                                mainMetric = "${ride.maxSpeedKmh.toInt()} km/h",
-                                subtitle = "${ride.name ?: "${tr("Ride", "Jazda")} #${ride.rideId}"} • ${String.format(Locale.US, "%.1f", ride.distanceKm)} km",
+                                mainMetric = UnitFormatter.formatSpeed(ride.maxSpeedKmh, settings.speedUnit),
+                                subtitle = "${ride.name ?: "${tr("Ride", "Jazda")} #${ride.rideId}"} • ${UnitFormatter.formatDistance(ride.distanceKm, settings.distanceUnit)}",
                                 accentColor = RedlineCrimson,
                                 onClick = { navController.navigate("history?rideId=${ride.rideId}") }
                             )
@@ -792,7 +806,7 @@ fun DashboardScreen(viewModel: MainViewModel, navController: NavController) {
                             val rideMins = ((ride.endTimeEpochMs - ride.startTimeEpochMs) / (1000 * 60)).coerceAtLeast(0)
                             PersonalBestRideRow(
                                 title = tr("Longest Ride", "Najdlhšia jazda"),
-                                mainMetric = "${String.format(Locale.US, "%.1f", ride.distanceKm)} km",
+                                mainMetric = UnitFormatter.formatDistance(ride.distanceKm, settings.distanceUnit),
                                 subtitle = "${ride.name ?: "${tr("Ride", "Jazda")} #${ride.rideId}"} • ${rideMins} min",
                                 accentColor = TelemetryIceCyan,
                                 onClick = { navController.navigate("history?rideId=${ride.rideId}") }

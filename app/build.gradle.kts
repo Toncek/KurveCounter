@@ -92,10 +92,21 @@ android {
     composeOptions {
         kotlinCompilerExtensionVersion = "1.5.14"
     }
+    bundle {
+        language {
+            // Keep EN & SK resources bundled for in-app runtime language switching across phone + Android Auto
+            enableSplit = false
+        }
+    }
     packaging {
+        jniLibs {
+            // Keep MapLibre native libraries uncompressed for modern Android / 16KB page-alignment hygiene
+            useLegacyPackaging = false
+        }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
             excludes += "META-INF/DEPENDENCIES"
+            excludes += "META-INF/INDEX.LIST"
         }
     }
 }
@@ -142,6 +153,19 @@ dependencies {
     implementation(libs.google.api.services.drive)
     implementation(libs.kotlinx.coroutines.play.services)
     implementation(libs.androidx.fragment.ktx)
+    implementation(libs.androidx.datastore.preferences)
+    implementation(libs.androidx.material3.window.size)
+    implementation(libs.maplibre.android.sdk)
+    implementation(libs.androidx.car.app)
+    implementation(libs.androidx.car.app.projected)
+    implementation(libs.okhttp)
+    implementation(libs.mapsforge.core)
+    implementation(libs.mapsforge.map)
+    implementation(libs.mapsforge.map.reader)
+    implementation(libs.mapsforge.map.android)
+    implementation(libs.mapsforge.themes)
+    implementation(project(":car_common"))
+    implementation(files("libs/brouter-core-1.7.10.jar"))
 
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.junit)

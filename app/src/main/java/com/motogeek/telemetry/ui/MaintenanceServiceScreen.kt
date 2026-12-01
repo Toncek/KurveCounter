@@ -30,6 +30,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.navigation.NavController
 import com.motogeek.telemetry.data.local.*
 import com.motogeek.telemetry.domain.maintenance.GeneralWorkshopCheckTemplate
+import com.motogeek.telemetry.domain.maintenance.MaintenanceEvaluator
 import com.motogeek.telemetry.domain.maintenance.MaintenanceTaskStatus
 import com.motogeek.telemetry.domain.maintenance.MotorcycleTemplateCatalog
 import com.motogeek.telemetry.domain.maintenance.ServiceChecklistCatalog
@@ -57,7 +58,7 @@ fun MaintenanceServiceScreen(viewModel: MainViewModel, navController: NavControl
         }
     }
 
-    var selectedTabIndex by remember { mutableStateOf(0) }
+    var selectedTabIndex by remember { mutableStateOf(1) }
     val appLang = LocalAppLang.current
     val tabs = listOf(
         tr("CHECKLIST & RECENT", "KONTROLA A POSLEDNÝ"),
@@ -100,10 +101,12 @@ fun MaintenanceServiceScreen(viewModel: MainViewModel, navController: NavControl
         }
     }
 
-    // Evaluated tasks for Tab 1 & Service dialog
+    // Evaluated tasks for Tab 1 & Service dialog (sorted soonest-due first)
     val evaluatedTasks = remember(activeBike, allTasks, serviceLogs) {
         if (activeBike != null) {
-            viewModel.evaluator.evaluate(activeBike!!, allTasks, serviceLogs)
+            MaintenanceEvaluator.sortBySoonestDue(
+                viewModel.evaluator.evaluate(activeBike!!, allTasks, serviceLogs)
+            )
         } else emptyList()
     }
 
@@ -599,13 +602,15 @@ private fun ScheduledIntervalsTab(
 
     val categories = listOf("ALL", "OVERDUE/SOON", "ENGINE", "DRIVETRAIN", "BRAKES", "TIRES", "COOLING", "IGNITION")
 
-    val filtered = evaluatedTasks.filter { status ->
-        when (selectedCategoryFilter) {
-            "ALL" -> true
-            "OVERDUE/SOON" -> status.status == TaskStatus.OVERDUE || status.status == TaskStatus.DUE_SOON
-            else -> status.task.category.equals(selectedCategoryFilter, ignoreCase = true)
+    val filtered = MaintenanceEvaluator.sortBySoonestDue(
+        evaluatedTasks.filter { status ->
+            when (selectedCategoryFilter) {
+                "ALL" -> true
+                "OVERDUE/SOON" -> status.status == TaskStatus.OVERDUE || status.status == TaskStatus.DUE_SOON
+                else -> status.task.category.equals(selectedCategoryFilter, ignoreCase = true)
+            }
         }
-    }.sortedByDescending { it.status }
+    )
 
     Column(
         modifier = Modifier
@@ -616,7 +621,11 @@ private fun ScheduledIntervalsTab(
 
         Button(
             onClick = {
-                val newTasks = MotorcycleTemplateCatalog.buildStandardMaintenanceTasks(specs, appLang.code)
+                val newTasks = if (activeBike.resolvedProfileType() == com.motogeek.telemetry.data.local.VehicleProfileType.CAR) {
+                    MotorcycleTemplateCatalog.buildStandardCarMaintenanceTasks(specs, appLang.code)
+                } else {
+                    MotorcycleTemplateCatalog.buildStandardMaintenanceTasks(specs, appLang.code)
+                }
                 val entities = newTasks.map { taskDto ->
                     MaintenanceTaskEntity(
                         taskId = taskDto.taskId,

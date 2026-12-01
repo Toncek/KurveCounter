@@ -47,8 +47,29 @@ object ServiceChecklistCatalog {
         GeneralWorkshopCheckTemplate("GEN_BOLTS", "Bolts & Fasteners Torque", "Dotiahnutie skrutiek a spojov", "Chassis", "Inspect")
     )
 
+    val carGeneralChecks: List<GeneralWorkshopCheckTemplate> = listOf(
+        GeneralWorkshopCheckTemplate("GEN_TIMING_BELT", "Timing Belt / Chain", "Rozvody (remeň / reťaz)", "Engine", "Replace"),
+        GeneralWorkshopCheckTemplate("GEN_WHEEL_ALIGNMENT", "Wheel Alignment & Geometry", "Geometria náprav", "Chassis", "Inspect"),
+        GeneralWorkshopCheckTemplate("GEN_SEASONAL_TIRES", "Tire Rotation & Seasonal Change", "Rotácia a sezónne prezutie pneumatík", "Tires", "Replace"),
+        GeneralWorkshopCheckTemplate("GEN_CABIN_FILTER", "Cabin Pollen Filter", "Kabínový (peľový) filter", "Engine", "Replace"),
+        GeneralWorkshopCheckTemplate("GEN_FUEL_FILTER", "Fuel Filter", "Palivový filter", "Engine", "Replace"),
+        GeneralWorkshopCheckTemplate("GEN_STK_EK", "STK / EK Inspection", "STK / EK kontrola", "Compliance", "Inspect"),
+        GeneralWorkshopCheckTemplate("GEN_VIGNETTE", "Highway Vignette / Tolls", "Diaľničná známka", "Compliance", "Inspect")
+    )
+
+    private val motoOnlyGeneralKeys = setOf(
+        "GEN_CHAIN", "GEN_CLUTCH_THROTTLE", "GEN_STEERING", "GEN_FORKS", "GEN_REAR_SHOCK", "GEN_TIRES"
+    )
+
     fun remainingGeneralChecks(existingTasks: List<MaintenanceTaskEntity>): List<GeneralWorkshopCheckTemplate> {
         return standardGeneralChecks.filter { template ->
+            existingTasks.none { task -> doesGeneralTemplateOverlapTask(template, task) }
+        }
+    }
+
+    fun remainingCarChecks(existingTasks: List<MaintenanceTaskEntity>): List<GeneralWorkshopCheckTemplate> {
+        val carApplicable = standardGeneralChecks.filterNot { it.key in motoOnlyGeneralKeys } + carGeneralChecks
+        return carApplicable.filter { template ->
             existingTasks.none { task -> doesGeneralTemplateOverlapTask(template, task) }
         }
     }
@@ -95,6 +116,13 @@ object ServiceChecklistCatalog {
             "GEN_BATTERY" -> name.contains("battery") || name.contains("bater")
             "GEN_LIGHTS" -> name.contains("light") || name.contains("svetl")
             "GEN_BOLTS" -> name.contains("bolt") || name.contains("torque") || name.contains("skrut")
+            "GEN_TIMING_BELT" -> id == "STD_TIMING_BELT" || name.contains("timing") || name.contains("rozvod")
+            "GEN_WHEEL_ALIGNMENT" -> id == "STD_WHEEL_ALIGNMENT" || name.contains("alignment") || name.contains("geometri")
+            "GEN_SEASONAL_TIRES" -> id == "STD_TIRES_AXLES" || cat == "tires" || name.contains("tire") || name.contains("tyre") || name.contains("pneu") || name.contains("prezut")
+            "GEN_CABIN_FILTER" -> id == "STD_CABIN_FILTER" || name.contains("cabin") || name.contains("kabin") || name.contains("pelov")
+            "GEN_FUEL_FILTER" -> id == "STD_FUEL_FILTER" || name.contains("fuel filter") || name.contains("palivov")
+            "GEN_STK_EK" -> id == "STD_STK_EK" || name.contains("stk") || name.contains("emission") || name.contains("emisn")
+            "GEN_VIGNETTE" -> id == "STD_HIGHWAY_VIGNETTE" || name.contains("vignette") || name.contains("dialnic") || name.contains("toll")
             else -> false
         }
     }
@@ -139,6 +167,40 @@ object ServiceChecklistCatalog {
                 n.contains("spark") || n.contains("svieck") -> listOf(
                 ServiceSubOption("PLUG_CHECKED", "Checked / Gap OK", "Skontrolované / odtrh", completesInspectionTask = true),
                 ServiceSubOption("PLUG_CHANGED", "Plugs Changed", "Sviečky vymenené", completesReplacementTask = true)
+            )
+            // Timing Belt / Chain (CAR — MUST precede motorcycle drive chain check!)
+            id == "STD_TIMING_BELT" || id == "GEN_TIMING_BELT" || n.contains("timing") || n.contains("rozvod") -> listOf(
+                ServiceSubOption("TIMING_CHECKED", "Belt / Tensioner Inspected", "Rozvody skontrolované", completesInspectionTask = true),
+                ServiceSubOption("TIMING_KIT_REPLACED", "Timing Kit & Water Pump Replaced", "Rozvody a vodná pumpa vymenené", completesReplacementTask = true)
+            )
+            // Wheel Alignment & Geometry (CAR)
+            id == "STD_WHEEL_ALIGNMENT" || id == "GEN_WHEEL_ALIGNMENT" || n.contains("alignment") || n.contains("geometri") -> listOf(
+                ServiceSubOption("ALIGNMENT_CHECKED", "Geometry Checked", "Geometria skontrolovaná", completesInspectionTask = true),
+                ServiceSubOption("ALIGNMENT_ADJUSTED", "3D Alignment Adjusted", "3D geometria nastavená", completesServiceTask = true, completesReplacementTask = true)
+            )
+            // Cabin Pollen Filter (CAR)
+            id == "STD_CABIN_FILTER" || id == "GEN_CABIN_FILTER" || n.contains("cabin") || n.contains("kabin") || n.contains("pelov") -> listOf(
+                ServiceSubOption("CABIN_FILTER_CHECKED", "Filter Checked", "Filter skontrolovaný", completesInspectionTask = true),
+                ServiceSubOption("CABIN_FILTER_CHANGED", "Cabin Filter Replaced", "Kabínový filter vymenený", completesReplacementTask = true)
+            )
+            // Fuel Filter (CAR)
+            id == "STD_FUEL_FILTER" || id == "GEN_FUEL_FILTER" || n.contains("fuel filter") || n.contains("palivov") -> listOf(
+                ServiceSubOption("FUEL_FILTER_CHECKED", "Filter Checked", "Filter skontrolovaný", completesInspectionTask = true),
+                ServiceSubOption("FUEL_FILTER_CHANGED", "Fuel Filter Replaced", "Palivový filter vymenený", completesReplacementTask = true)
+            )
+            // STK / EK Inspection (CAR)
+            id == "STD_STK_EK" || id == "GEN_STK_EK" || n.contains("stk") || n.contains("emission") || n.contains("emisn") -> listOf(
+                ServiceSubOption("STK_EK_PASSED", "STK / EK Passed", "STK / EK absolvovaná", completesInspectionTask = true, completesReplacementTask = true)
+            )
+            // Highway Vignette / Tolls (CAR)
+            id == "STD_HIGHWAY_VIGNETTE" || id == "GEN_VIGNETTE" || n.contains("vignette") || n.contains("dialnic") || n.contains("toll") -> listOf(
+                ServiceSubOption("VIGNETTE_RENEWED", "Vignette Renewed", "Diaľničná známka obnovená", completesInspectionTask = true, completesReplacementTask = true)
+            )
+            // Seasonal Tire Rotation / Change (CAR)
+            id == "GEN_SEASONAL_TIRES" || n.contains("seasonal") || n.contains("rotation") || n.contains("prezut") -> listOf(
+                ServiceSubOption("CAR_TIRES_PRESSURE", "Pressures & Tread Checked", "Tlaky a dezén skontrolované", completesInspectionTask = true),
+                ServiceSubOption("CAR_TIRES_ROTATED", "Tires Rotated / Balanced", "Pneumatiky vyvážené / prehodené", completesServiceTask = true),
+                ServiceSubOption("CAR_TIRES_SEASONAL", "Summer / Winter Changeover", "Sezónne prezutie vykonané", completesReplacementTask = true)
             )
             // Drive Chain & Sprockets
             id == "STD_CHAIN_LUBE" || id == "GEN_CHAIN" || c == "drivetrain" ||
@@ -299,7 +361,7 @@ object ServiceChecklistCatalog {
         }
         // Fallback match for standard checklist items without explicit taskId
         val normItemName = ServiceTaskDeduplicator.stripAccents(item.name)
-        val matchedTemplate = standardGeneralChecks.firstOrNull {
+        val matchedTemplate = (standardGeneralChecks + carGeneralChecks).firstOrNull {
             ServiceTaskDeduplicator.stripAccents(it.nameEn) == normItemName ||
                 ServiceTaskDeduplicator.stripAccents(it.nameSk) == normItemName
         }
@@ -335,10 +397,16 @@ object ServiceChecklistCatalog {
                 "STD_VALVE_CLEARANCE" -> return if (isSk) "Kontrola vôle ventilov" else "Valve Clearance Check"
                 "STD_SPARK_PLUGS" -> return if (isSk) "Zapaľovacie sviečky" else "Spark Plugs"
                 "STD_AIR_FILTER" -> return if (isSk) "Vzduchový filter" else "Air Filter Element"
+                "STD_TIMING_BELT" -> return if (isSk) "Rozvody (remeň / reťaz)" else "Timing Belt / Chain Kit"
+                "STD_WHEEL_ALIGNMENT" -> return if (isSk) "Geometria náprav" else "Wheel Alignment & Geometry"
+                "STD_CABIN_FILTER" -> return if (isSk) "Kabínový (peľový) filter" else "Cabin Pollen Filter"
+                "STD_FUEL_FILTER" -> return if (isSk) "Palivový filter" else "Fuel Filter"
+                "STD_STK_EK" -> return if (isSk) "Technická a emisná kontrola (STK/EK)" else "Technical & Emissions Inspection (STK/EK)"
+                "STD_HIGHWAY_VIGNETTE" -> return if (isSk) "Diaľničná známka / poplatky" else "Highway Vignette & Road Tolls"
             }
             tasks.firstOrNull { it.taskId == item.taskId }?.let { return it.taskName }
         }
-        standardGeneralChecks.firstOrNull {
+        (standardGeneralChecks + carGeneralChecks).firstOrNull {
             it.key == item.taskId ||
                 it.nameEn.equals(item.name, ignoreCase = true) ||
                 it.nameSk.equals(item.name, ignoreCase = true)
@@ -363,7 +431,7 @@ object ServiceChecklistCatalog {
 
     private val allKnownSubOptionsByKey: Map<String, ServiceSubOption> by lazy {
         val map = linkedMapOf<String, ServiceSubOption>()
-        standardGeneralChecks.forEach { tpl ->
+        (standardGeneralChecks + carGeneralChecks).forEach { tpl ->
             getSubOptionsFor(tpl.key, tpl.nameEn, tpl.category).forEach { opt ->
                 map[opt.key] = opt
             }
@@ -371,6 +439,8 @@ object ServiceChecklistCatalog {
         listOf(
             "STD_COOLANT", "STD_ENGINE_OIL", "STD_BRAKE_FLUID", "STD_TIRES_AXLES",
             "STD_CHAIN_LUBE", "STD_VALVE_CLEARANCE", "STD_SPARK_PLUGS", "STD_AIR_FILTER",
+            "STD_TIMING_BELT", "STD_WHEEL_ALIGNMENT", "STD_CABIN_FILTER", "STD_FUEL_FILTER",
+            "STD_STK_EK", "STD_HIGHWAY_VIGNETTE",
             "CUSTOM_VALVES", "CUSTOM_BRAKES", "CUSTOM_OTHER"
         ).forEach { id ->
             val dummyName = when (id) {

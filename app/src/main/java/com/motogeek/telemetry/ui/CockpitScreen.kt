@@ -14,25 +14,30 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.motogeek.telemetry.service.LiveTelemetryState
@@ -98,14 +103,16 @@ fun CockpitScreen(viewModel: MainViewModel, onStartRide: () -> Unit, onStopRide:
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            // Compact top bar: Layout mode chips, Auto-Start / Boot chips (when not riding), calibration badge
+            // Compact top bar: mode chips, compact Auto-Start & Sim (when idle), calibration badge
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .height(36.dp)
                     .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 CockpitLayoutMode.entries.forEach { mode ->
@@ -116,10 +123,12 @@ fun CockpitScreen(viewModel: MainViewModel, onStartRide: () -> Unit, onStopRide:
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             currentLayoutMode = mode
                         },
+                        modifier = Modifier.height(30.dp),
                         label = {
                             Text(
                                 text = mode.name.replace("_", "-"),
                                 fontSize = 11.sp,
+                                maxLines = 1,
                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
                             )
                         }
@@ -134,17 +143,32 @@ fun CockpitScreen(viewModel: MainViewModel, onStartRide: () -> Unit, onStopRide:
                             prefs.autoStartAbove5Kmh = !prefs.autoStartAbove5Kmh
                             sendTelemetryServiceAction(context, TelemetryForegroundService.ACTION_SYNC_PREFS)
                         },
-                        label = { Text(tr("Auto-Start > 20 km/h (Stop 5m ≤ 5)", "Auto-Štart > 20 km/h (Stop 5m ≤ 5)"), fontSize = 11.sp) }
+                        modifier = Modifier.height(30.dp),
+                        label = {
+                            Text(
+                                text = tr("Auto-Start >20", "Auto-Štart >20"),
+                                fontSize = 11.sp,
+                                maxLines = 1
+                            )
+                        }
                     )
-                    FilterChip(
-                        selected = telemetryState.startOnBoot,
-                        onClick = {
-                            val prefs = TelemetryPreferences(context)
-                            prefs.startOnBoot = !prefs.startOnBoot
-                            sendTelemetryServiceAction(context, TelemetryForegroundService.ACTION_SYNC_PREFS)
-                        },
-                        label = { Text(tr("Run on Boot", "Po štarte"), fontSize = 11.sp) }
-                    )
+                    FilledTonalButton(
+                        onClick = { viewModel.startDemoMode() },
+                        modifier = Modifier.height(30.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PlayArrow,
+                            contentDescription = null,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Spacer(modifier = Modifier.width(3.dp))
+                        Text(
+                            text = tr("Sim", "Simulácia"),
+                            fontSize = 11.sp,
+                            maxLines = 1
+                        )
+                    }
                 }
 
                 Badge(
@@ -153,7 +177,8 @@ fun CockpitScreen(viewModel: MainViewModel, onStartRide: () -> Unit, onStopRide:
                     Text(
                         text = localizedCalibrationStatus(telemetryState.calibrationStatus),
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                        fontSize = 10.sp
+                        fontSize = 10.sp,
+                        maxLines = 1
                     )
                 }
 
@@ -164,110 +189,152 @@ fun CockpitScreen(viewModel: MainViewModel, onStartRide: () -> Unit, onStopRide:
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                             color = Color.Black,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 10.sp
+                            fontSize = 10.sp,
+                            maxLines = 1
                         )
                     }
                 }
             }
 
             if (activeBike == null && !isRidingOrDemo) {
-                Spacer(modifier = Modifier.height(6.dp))
                 NullActiveBikeWarningBanner()
             }
-
-            Spacer(modifier = Modifier.height(8.dp))
 
             Row(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val onPauseAction = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    viewModel.pauseRide()
+                }
+                val onResumeAction = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    viewModel.resumeRide()
+                }
+                val onStopAction = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    if (isDemoMode) viewModel.stopDemoMode() else onStopRide()
+                }
+                val onStartAction = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onStartRide()
+                }
+                val onCalibrateAction = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    sendTelemetryServiceAction(context, TelemetryForegroundService.ACTION_CALIBRATE_ZERO)
+                }
+
                 when (currentLayoutMode) {
                     CockpitLayoutMode.APEX_R -> {
-                        // Left: Lean Gauge
-                        Box(
+                        // Left: Responsive Lean Gauge + inline peak & Reset
+                        BoxWithConstraints(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight(),
                             contentAlignment = Alignment.Center
                         ) {
-                            Box(modifier = Modifier.size(190.dp), contentAlignment = Alignment.Center) {
+                            val gaugeSize = minOf(maxWidth, maxHeight).coerceIn(130.dp, 200.dp)
+                            Box(modifier = Modifier.size(gaugeSize), contentAlignment = Alignment.Center) {
                                 LeanAngleGauge(
                                     leanAngle = animatedLeanAngle.toDouble(),
                                     peakLeft = telemetryState.peakLeanLeftDeg,
                                     peakRight = telemetryState.peakLeanRightDeg
                                 )
-                                TextButton(
-                                    onClick = { viewModel.resetPeaks() },
-                                    modifier = Modifier.align(Alignment.BottomCenter).offset(y = 18.dp)
+                                Row(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .padding(bottom = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    Text(tr("Reset Peaks", "Vynulovať maximá"), fontSize = 10.sp)
+                                    Text(
+                                        text = "L ${telemetryState.peakLeanLeftDeg.toInt()}° • R ${telemetryState.peakLeanRightDeg.toInt()}°",
+                                        fontSize = 10.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = Color.LightGray,
+                                        maxLines = 1
+                                    )
+                                    TextButton(
+                                        onClick = { viewModel.resetPeaks() },
+                                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                                        modifier = Modifier.height(22.dp)
+                                    ) {
+                                        Text(tr("Reset", "Nulovať"), fontSize = 10.sp, maxLines = 1)
+                                    }
                                 }
                             }
                         }
 
-                        // Center: Speed & Corner Counter
+                        // Center: Speed & Compact Avg Speed / Corners
                         Column(
-                            modifier = Modifier.weight(0.9f),
+                            modifier = Modifier
+                                .weight(0.95f)
+                                .fillMaxHeight(),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center
                         ) {
                             Text(
                                 text = "${animatedSpeed.toInt()}",
-                                fontSize = 60.sp,
+                                fontSize = 48.sp,
                                 fontWeight = FontWeight.Bold,
                                 fontFamily = FontFamily.Monospace,
                                 style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
                             )
-                            Text(text = "km/h", fontSize = 15.sp)
-                            Spacer(modifier = Modifier.height(10.dp))
-                            MetricCard(tr("Corners", "Zákruty"), "${telemetryState.leftCorners}L | ${telemetryState.rightCorners}R")
+                            Text(text = "km/h", fontSize = 13.sp, color = Color.Gray)
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                MetricCard(
+                                    label = tr("Avg Speed", "Priem. rýchlosť"),
+                                    value = "${telemetryState.averageSpeedKmh.toInt()} km/h",
+                                    modifier = Modifier.weight(1f).height(52.dp)
+                                )
+                                MetricCard(
+                                    label = tr("Corners", "Zákruty"),
+                                    value = "${telemetryState.leftCorners}L | ${telemetryState.rightCorners}R",
+                                    modifier = Modifier.weight(1f).height(52.dp)
+                                )
+                            }
                         }
 
-                        // Right: GG-Diagram + Controls
+                        // Right: Responsive GForceGauge + Slim Controls
                         Column(
                             modifier = Modifier
                                 .weight(1f)
-                                .fillMaxHeight()
-                                .verticalScroll(rememberScrollState()),
+                                .fillMaxHeight(),
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Box(modifier = Modifier.size(120.dp)) {
-                                GForceGauge(
-                                    longitudinalG = animatedLongitudinalG.toDouble(),
-                                    lateralG = animatedLateralG.toDouble()
-                                )
+                            BoxWithConstraints(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                val gSize = minOf(maxWidth, maxHeight).coerceIn(90.dp, 140.dp)
+                                Box(modifier = Modifier.size(gSize)) {
+                                    GForceGauge(
+                                        longitudinalG = animatedLongitudinalG.toDouble(),
+                                        lateralG = animatedLateralG.toDouble()
+                                    )
+                                }
                             }
-                            Spacer(modifier = Modifier.height(10.dp))
                             LandscapeActionControls(
                                 isRidingOrDemo = isRidingOrDemo,
                                 isDemoMode = isDemoMode,
                                 isPaused = telemetryState.isPaused,
                                 hasActiveBike = activeBike != null,
-                                onPauseRide = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    viewModel.pauseRide()
-                                },
-                                onResumeRide = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    viewModel.resumeRide()
-                                },
-                                onStop = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    if (isDemoMode) viewModel.stopDemoMode() else onStopRide()
-                                },
-                                onStartRide = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    onStartRide()
-                                },
-                                onCalibrateZero = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    sendTelemetryServiceAction(context, TelemetryForegroundService.ACTION_CALIBRATE_ZERO)
-                                },
-                                onStartDemo = { viewModel.startDemoMode() }
+                                onPauseRide = onPauseAction,
+                                onResumeRide = onResumeAction,
+                                onStop = onStopAction,
+                                onStartRide = onStartAction,
+                                onCalibrateZero = onCalibrateAction
                             )
                         }
                     }
@@ -276,8 +343,7 @@ fun CockpitScreen(viewModel: MainViewModel, onStartRide: () -> Unit, onStopRide:
                         Box(
                             modifier = Modifier
                                 .weight(1.8f)
-                                .fillMaxHeight()
-                                .verticalScroll(rememberScrollState()),
+                                .fillMaxHeight(),
                             contentAlignment = Alignment.Center
                         ) {
                             CircuitLayout(
@@ -290,8 +356,7 @@ fun CockpitScreen(viewModel: MainViewModel, onStartRide: () -> Unit, onStopRide:
                         Column(
                             modifier = Modifier
                                 .weight(1f)
-                                .fillMaxHeight()
-                                .verticalScroll(rememberScrollState()),
+                                .fillMaxHeight(),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center
                         ) {
@@ -300,27 +365,11 @@ fun CockpitScreen(viewModel: MainViewModel, onStartRide: () -> Unit, onStopRide:
                                 isDemoMode = isDemoMode,
                                 isPaused = telemetryState.isPaused,
                                 hasActiveBike = activeBike != null,
-                                onPauseRide = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    viewModel.pauseRide()
-                                },
-                                onResumeRide = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    viewModel.resumeRide()
-                                },
-                                onStop = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    if (isDemoMode) viewModel.stopDemoMode() else onStopRide()
-                                },
-                                onStartRide = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    onStartRide()
-                                },
-                                onCalibrateZero = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    sendTelemetryServiceAction(context, TelemetryForegroundService.ACTION_CALIBRATE_ZERO)
-                                },
-                                onStartDemo = { viewModel.startDemoMode() }
+                                onPauseRide = onPauseAction,
+                                onResumeRide = onResumeAction,
+                                onStop = onStopAction,
+                                onStartRide = onStartAction,
+                                onCalibrateZero = onCalibrateAction
                             )
                         }
                     }
@@ -329,8 +378,7 @@ fun CockpitScreen(viewModel: MainViewModel, onStartRide: () -> Unit, onStopRide:
                         Box(
                             modifier = Modifier
                                 .weight(1.8f)
-                                .fillMaxHeight()
-                                .verticalScroll(rememberScrollState()),
+                                .fillMaxHeight(),
                             contentAlignment = Alignment.Center
                         ) {
                             LabLayout(telemetryState = telemetryState)
@@ -339,8 +387,7 @@ fun CockpitScreen(viewModel: MainViewModel, onStartRide: () -> Unit, onStopRide:
                         Column(
                             modifier = Modifier
                                 .weight(1f)
-                                .fillMaxHeight()
-                                .verticalScroll(rememberScrollState()),
+                                .fillMaxHeight(),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center
                         ) {
@@ -349,27 +396,11 @@ fun CockpitScreen(viewModel: MainViewModel, onStartRide: () -> Unit, onStopRide:
                                 isDemoMode = isDemoMode,
                                 isPaused = telemetryState.isPaused,
                                 hasActiveBike = activeBike != null,
-                                onPauseRide = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    viewModel.pauseRide()
-                                },
-                                onResumeRide = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    viewModel.resumeRide()
-                                },
-                                onStop = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    if (isDemoMode) viewModel.stopDemoMode() else onStopRide()
-                                },
-                                onStartRide = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    onStartRide()
-                                },
-                                onCalibrateZero = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    sendTelemetryServiceAction(context, TelemetryForegroundService.ACTION_CALIBRATE_ZERO)
-                                },
-                                onStartDemo = { viewModel.startDemoMode() }
+                                onPauseRide = onPauseAction,
+                                onResumeRide = onResumeAction,
+                                onStop = onStopAction,
+                                onStartRide = onStartAction,
+                                onCalibrateZero = onCalibrateAction
                             )
                         }
                     }
@@ -380,63 +411,114 @@ fun CockpitScreen(viewModel: MainViewModel, onStartRide: () -> Unit, onStopRide:
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Text(
-                text = tr("Cockpit", "Kokpit"),
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.Bold
-            )
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            if (activeBike == null && !isRidingOrDemo) {
-                NullActiveBikeWarningBanner()
-                Spacer(modifier = Modifier.height(12.dp))
-            }
-
-            // Layout Mode Segmented Bar
+            // Top Row: 3-mode segmented bar on left + Calibration/Auto-Pause badges on right
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .background(Color.DarkGray.copy(alpha = 0.3f), shape = MaterialTheme.shapes.large),
-                horizontalArrangement = Arrangement.SpaceEvenly
+                    .height(38.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                CockpitLayoutMode.entries.forEach { mode ->
-                    val isSelected = currentLayoutMode == mode
-                    TextButton(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            currentLayoutMode = mode
-                        },
-                        modifier = Modifier.weight(1f)
-                    ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .background(Color.DarkGray.copy(alpha = 0.3f), shape = MaterialTheme.shapes.large),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CockpitLayoutMode.entries.forEach { mode ->
+                        val isSelected = currentLayoutMode == mode
+                        TextButton(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                currentLayoutMode = mode
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight(),
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                        ) {
+                            Text(
+                                text = mode.name.replace("_", "-"),
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                color = if (isSelected) Color(0xFF00E5FF) else Color.Gray,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                            )
+                        }
+                    }
+                }
+
+                Badge(
+                    containerColor = if (telemetryState.calibrationStatus == "LOCKED") Color(0xFF00E676) else Color(0xFFFFEA00)
+                ) {
+                    Text(
+                        text = localizedCalibrationStatus(telemetryState.calibrationStatus),
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        fontSize = 10.sp,
+                        maxLines = 1
+                    )
+                }
+
+                if (telemetryState.isRiding && telemetryState.currentSpeedKmh < 1.0 && !isDemoMode) {
+                    Badge(containerColor = MaterialTheme.colorScheme.tertiary) {
                         Text(
-                            text = mode.name.replace("_", "-"),
-                            color = if (isSelected) Color(0xFF00E5FF) else Color.Gray,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                            text = tr("AUTO-PAUSED", "AUTO-PAUZA"),
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            color = Color.Black,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 10.sp,
+                            maxLines = 1
                         )
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            if (activeBike == null && !isRidingOrDemo) {
+                NullActiveBikeWarningBanner()
+            }
 
-            if (!telemetryState.isRiding && !isDemoMode) {
-                ElevatedFilterChip(
-                    selected = false,
-                    onClick = { viewModel.startDemoMode() },
-                    label = { Text(tr("Try Demo Ride (Simulator)", "Skúsiť demo jazdu (Simulátor)"), fontWeight = FontWeight.Bold) },
-                    colors = FilterChipDefaults.elevatedFilterChipColors(
-                        containerColor = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.2f),
-                        labelColor = MaterialTheme.colorScheme.tertiary
-                    )
-                )
-                Spacer(modifier = Modifier.height(16.dp))
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+            // Main Telemetry Stage
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
+                when (currentLayoutMode) {
+                    CockpitLayoutMode.APEX_R -> {
+                        ApexRLayout(
+                            telemetryState = telemetryState,
+                            animatedLeanAngle = animatedLeanAngle,
+                            animatedSpeed = animatedSpeed,
+                            onResetPeaks = { viewModel.resetPeaks() }
+                        )
+                    }
+                    CockpitLayoutMode.CIRCUIT -> {
+                        CircuitLayout(
+                            telemetryState = telemetryState,
+                            animatedLongitudinalG = animatedLongitudinalG,
+                            animatedLateralG = animatedLateralG
+                        )
+                    }
+                    CockpitLayoutMode.LAB -> {
+                        LabLayout(telemetryState = telemetryState)
+                    }
+                }
+            }
+
+            // Pre-ride compact utility row
+            if (!isRidingOrDemo) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     FilterChip(
                         selected = telemetryState.autoStartAbove5Kmh,
                         onClick = {
@@ -444,62 +526,42 @@ fun CockpitScreen(viewModel: MainViewModel, onStartRide: () -> Unit, onStopRide:
                             prefs.autoStartAbove5Kmh = !prefs.autoStartAbove5Kmh
                             sendTelemetryServiceAction(context, TelemetryForegroundService.ACTION_SYNC_PREFS)
                         },
-                        label = { Text(tr("Auto-Start > 20 km/h (Stop 5m ≤ 5)", "Auto-Štart > 20 km/h (Stop 5m ≤ 5)")) }
+                        modifier = Modifier.height(32.dp),
+                        label = {
+                            Text(
+                                text = tr("Auto-Start >20", "Auto-Štart >20"),
+                                fontSize = 11.sp,
+                                maxLines = 1
+                            )
+                        }
                     )
-                    FilterChip(
-                        selected = telemetryState.startOnBoot,
-                        onClick = {
-                            val prefs = TelemetryPreferences(context)
-                            prefs.startOnBoot = !prefs.startOnBoot
-                            sendTelemetryServiceAction(context, TelemetryForegroundService.ACTION_SYNC_PREFS)
-                        },
-                        label = { Text(tr("Run on Phone Boot", "Spustiť po štarte")) }
-                    )
+                    FilledTonalButton(
+                        onClick = { viewModel.startDemoMode() },
+                        modifier = Modifier.height(32.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PlayArrow,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = tr("Sim", "Simulácia"),
+                            fontSize = 11.sp,
+                            maxLines = 1
+                        )
+                    }
                 }
-                Spacer(modifier = Modifier.height(16.dp))
             }
 
-            // Calibration Badge
-            Badge(
-                containerColor = if (telemetryState.calibrationStatus == "LOCKED") Color(0xFF00E676) else Color(0xFFFFEA00)
+            // Bottom Action Row: slim, compact, Calibrate 0° always accessible
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(localizedCalibrationStatus(telemetryState.calibrationStatus), modifier = Modifier.padding(4.dp))
-            }
-
-            Spacer(modifier = Modifier.height(32.dp))
-
-            if (telemetryState.isRiding && telemetryState.currentSpeedKmh < 1.0 && !isDemoMode) {
-                Spacer(modifier = Modifier.height(8.dp))
-                Badge(containerColor = MaterialTheme.colorScheme.tertiary) {
-                    Text(tr("AUTO-PAUSED", "AUTO-PAUZA"), modifier = Modifier.padding(4.dp), color = Color.Black, fontWeight = FontWeight.Bold)
-                }
-            }
-
-            when (currentLayoutMode) {
-                CockpitLayoutMode.APEX_R -> {
-                    ApexRLayout(
-                        telemetryState = telemetryState,
-                        animatedLeanAngle = animatedLeanAngle,
-                        animatedSpeed = animatedSpeed,
-                        onResetPeaks = { viewModel.resetPeaks() }
-                    )
-                }
-                CockpitLayoutMode.CIRCUIT -> {
-                    CircuitLayout(
-                        telemetryState = telemetryState,
-                        animatedLongitudinalG = animatedLongitudinalG,
-                        animatedLateralG = animatedLateralG
-                    )
-                }
-                CockpitLayoutMode.LAB -> {
-                    LabLayout(telemetryState = telemetryState)
-                }
-            }
-
-            Spacer(modifier = Modifier.weight(1f))
-
-            if (isRidingOrDemo) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (isRidingOrDemo) {
                     if (!isDemoMode && !telemetryState.isPaused) {
                         Button(
                             onClick = {
@@ -507,9 +569,10 @@ fun CockpitScreen(viewModel: MainViewModel, onStartRide: () -> Unit, onStopRide:
                                 viewModel.pauseRide()
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.tertiary),
-                            modifier = Modifier.weight(1f).heightIn(min = 68.dp)
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            modifier = Modifier.height(40.dp)
                         ) {
-                            Text(tr("PAUSE", "PAUZA"), color = Color.Black)
+                            Text(tr("PAUSE", "PAUZA"), color = Color.Black, fontSize = 12.sp, maxLines = 1)
                         }
                     } else if (!isDemoMode && telemetryState.isPaused) {
                         Button(
@@ -518,10 +581,21 @@ fun CockpitScreen(viewModel: MainViewModel, onStartRide: () -> Unit, onStopRide:
                                 viewModel.resumeRide()
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00E676)),
-                            modifier = Modifier.weight(1f).heightIn(min = 68.dp)
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            modifier = Modifier.height(40.dp)
                         ) {
-                            Text(tr("RESUME", "POKRAČOVAŤ"), color = Color.Black)
+                            Text(tr("RESUME", "POKRAČOVAŤ"), color = Color.Black, fontSize = 12.sp, maxLines = 1)
                         }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            sendTelemetryServiceAction(context, TelemetryForegroundService.ACTION_CALIBRATE_ZERO)
+                        },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier.height(40.dp)
+                    ) {
+                        Text(tr("0° Cal", "0° Kal"), fontSize = 12.sp, maxLines = 1)
                     }
                     Button(
                         onClick = {
@@ -529,34 +603,39 @@ fun CockpitScreen(viewModel: MainViewModel, onStartRide: () -> Unit, onStopRide:
                             if (isDemoMode) viewModel.stopDemoMode() else onStopRide()
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                        modifier = Modifier.weight(1f).heightIn(min = 68.dp)
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier.height(40.dp)
                     ) {
-                        Text(tr("STOP", "ZASTAVIŤ"))
+                        Text(
+                            text = if (isDemoMode) tr("STOP SIM", "ZASTAVIŤ SIM") else tr("STOP", "ZASTAVIŤ"),
+                            fontSize = 12.sp,
+                            maxLines = 1
+                        )
+                    }
+                } else {
+                    Button(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onStartRide()
+                        },
+                        enabled = activeBike != null,
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                        modifier = Modifier.height(40.dp)
+                    ) {
+                        Text(tr("START RIDE", "SPUSTIŤ JAZDU"), fontSize = 12.sp, maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            sendTelemetryServiceAction(context, TelemetryForegroundService.ACTION_CALIBRATE_ZERO)
+                        },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier.height(40.dp)
+                    ) {
+                        Text(tr("0° Cal", "0° Kal"), fontSize = 12.sp, maxLines = 1)
                     }
                 }
-            } else {
-                Button(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onStartRide()
-                    },
-                    enabled = activeBike != null,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 68.dp)
-                ) {
-                    Text(tr("START RIDE", "SPUSTIŤ JAZDU"))
-                }
-                Spacer(modifier = Modifier.height(8.dp))
-                OutlinedButton(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        sendTelemetryServiceAction(context, TelemetryForegroundService.ACTION_CALIBRATE_ZERO)
-                    },
-                    modifier = Modifier.heightIn(min = 68.dp).fillMaxWidth()
-                ) {
-                    Text(tr("CALIBRATE 0° (SET ZERO)", "KALIBROVAŤ 0° (NULA)"))
-                }
             }
-            Spacer(modifier = Modifier.height(80.dp)) // padding for bottom nav
         }
     }
 }
@@ -588,15 +667,15 @@ private fun NullActiveBikeWarningBanner(modifier: Modifier = Modifier) {
         border = BorderStroke(1.dp, WarningGold.copy(alpha = 0.7f))
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Icon(
                 imageVector = Icons.Default.Warning,
                 contentDescription = null,
                 tint = WarningGold,
-                modifier = Modifier.size(18.dp)
+                modifier = Modifier.size(16.dp)
             )
             Text(
                 text = tr(
@@ -604,8 +683,10 @@ private fun NullActiveBikeWarningBanner(modifier: Modifier = Modifier) {
                     "Nie je vybraný žiadny motocykel. Vyberte alebo pridajte motorku v Garáži pre spustenie jazdy."
                 ),
                 color = WarningGold,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
@@ -621,62 +702,68 @@ private fun LandscapeActionControls(
     onResumeRide: () -> Unit,
     onStop: () -> Unit,
     onStartRide: () -> Unit,
-    onCalibrateZero: () -> Unit,
-    onStartDemo: () -> Unit
+    onCalibrateZero: () -> Unit
 ) {
-    if (isRidingOrDemo) {
-        if (!isDemoMode && !isPaused) {
-            Button(
-                onClick = onPauseRide,
-                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.tertiary),
-                modifier = Modifier.heightIn(min = 52.dp).fillMaxWidth()
-            ) {
-                Text(tr("PAUSE RIDE", "POZASTAVIŤ JAZDU"), color = Color.Black)
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (isRidingOrDemo) {
+            if (!isDemoMode && !isPaused) {
+                Button(
+                    onClick = onPauseRide,
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.tertiary),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                    modifier = Modifier.height(36.dp)
+                ) {
+                    Text(tr("PAUSE", "PAUZA"), color = Color.Black, fontSize = 11.sp, maxLines = 1)
+                }
+            } else if (!isDemoMode && isPaused) {
+                Button(
+                    onClick = onResumeRide,
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00E676)),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                    modifier = Modifier.height(36.dp)
+                ) {
+                    Text(tr("RESUME", "POKRAČOVAŤ"), color = Color.Black, fontSize = 11.sp, maxLines = 1)
+                }
             }
-            Spacer(modifier = Modifier.height(6.dp))
-        } else if (!isDemoMode && isPaused) {
-            Button(
-                onClick = onResumeRide,
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00E676)),
-                modifier = Modifier.heightIn(min = 52.dp).fillMaxWidth()
+            OutlinedButton(
+                onClick = onCalibrateZero,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                modifier = Modifier.height(36.dp)
             ) {
-                Text(tr("RESUME RIDE", "POKRAČOVAŤ V JAZDE"), color = Color.Black)
+                Text(tr("0°", "0°"), fontSize = 11.sp, maxLines = 1)
             }
-            Spacer(modifier = Modifier.height(6.dp))
+            Button(
+                onClick = onStop,
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                modifier = Modifier.height(36.dp)
+            ) {
+                Text(
+                    text = if (isDemoMode) tr("STOP SIM", "ZASTAVIŤ SIM") else tr("STOP", "ZASTAVIŤ"),
+                    fontSize = 11.sp,
+                    maxLines = 1
+                )
+            }
+        } else {
+            Button(
+                onClick = onStartRide,
+                enabled = hasActiveBike,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                modifier = Modifier.height(36.dp)
+            ) {
+                Text(tr("START", "ŠTART"), fontSize = 11.sp, maxLines = 1)
+            }
+            OutlinedButton(
+                onClick = onCalibrateZero,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                modifier = Modifier.height(36.dp)
+            ) {
+                Text(tr("0° Cal", "0° Kal"), fontSize = 11.sp, maxLines = 1)
+            }
         }
-
-        Button(
-            onClick = onStop,
-            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-            modifier = Modifier.heightIn(min = 52.dp).fillMaxWidth()
-        ) {
-            Text(if (isDemoMode) tr("STOP DEMO", "ZASTAVIŤ DEMO") else tr("STOP RIDE", "UKONČIŤ JAZDU"))
-        }
-    } else {
-        Button(
-            onClick = onStartRide,
-            enabled = hasActiveBike,
-            modifier = Modifier.heightIn(min = 52.dp).fillMaxWidth()
-        ) {
-            Text(tr("START RIDE", "SPUSTIŤ JAZDU"))
-        }
-        Spacer(modifier = Modifier.height(6.dp))
-        OutlinedButton(
-            onClick = onCalibrateZero,
-            modifier = Modifier.heightIn(min = 52.dp).fillMaxWidth()
-        ) {
-            Text(tr("CALIBRATE 0° (SET ZERO)", "KALIBROVAŤ 0° (NULA)"))
-        }
-        Spacer(modifier = Modifier.height(6.dp))
-        ElevatedFilterChip(
-            selected = false,
-            onClick = onStartDemo,
-            label = { Text(tr("Try Demo Ride", "Skúsiť demo jazdu"), fontWeight = FontWeight.Bold) },
-            colors = FilterChipDefaults.elevatedFilterChipColors(
-                containerColor = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.2f),
-                labelColor = MaterialTheme.colorScheme.tertiary
-            )
-        )
     }
 }
 
@@ -686,6 +773,57 @@ fun LeanAngleGauge(leanAngle: Double, peakLeft: Double, peakRight: Double) {
         val sweepAngle = 110f
         val startAngle = 270f - (sweepAngle / 2f)
         val radius = size.minDimension / 2 - 20f
+        val s = (radius / 100f).coerceAtLeast(0.5f)
+
+        // Subtle mountain horizon & topographic contour lines in lower gauge (0.12f alpha)
+        val horizonBaseY = center.y + radius * 0.56f
+        val leftEdgeX = center.x - radius * 0.82f
+        val rightEdgeX = center.x + radius * 0.82f
+
+        val farRidgePath = Path().apply {
+            moveTo(leftEdgeX, horizonBaseY)
+            lineTo(center.x - radius * 0.48f, center.y + radius * 0.22f)
+            lineTo(center.x - radius * 0.22f, center.y + radius * 0.38f)
+            lineTo(center.x + radius * 0.06f, center.y + radius * 0.14f)
+            lineTo(center.x + radius * 0.38f, center.y + radius * 0.36f)
+            lineTo(center.x + radius * 0.58f, center.y + radius * 0.24f)
+            lineTo(rightEdgeX, horizonBaseY)
+            close()
+        }
+        drawPath(
+            path = farRidgePath,
+            color = Color(0xFF00BFA5).copy(alpha = 0.12f)
+        )
+        drawPath(
+            path = farRidgePath,
+            color = Color(0xFF00E5FF).copy(alpha = 0.12f),
+            style = Stroke(width = 1.2f * s, join = StrokeJoin.Round)
+        )
+
+        val topoArc1 = Path().apply {
+            moveTo(center.x - radius * 0.72f, center.y + radius * 0.48f)
+            cubicTo(
+                center.x - radius * 0.34f, center.y + radius * 0.34f,
+                center.x + radius * 0.22f, center.y + radius * 0.58f,
+                center.x + radius * 0.72f, center.y + radius * 0.44f
+            )
+        }
+        val topoArc2 = Path().apply {
+            moveTo(center.x - radius * 0.58f, center.y + radius * 0.64f)
+            cubicTo(
+                center.x - radius * 0.20f, center.y + radius * 0.50f,
+                center.x + radius * 0.26f, center.y + radius * 0.70f,
+                center.x + radius * 0.58f, center.y + radius * 0.58f
+            )
+        }
+        drawPath(topoArc1, color = Color.White.copy(alpha = 0.12f), style = Stroke(width = 1.2f * s, cap = StrokeCap.Round))
+        drawPath(topoArc2, color = Color(0xFF00BFA5).copy(alpha = 0.12f), style = Stroke(width = 1.1f * s, cap = StrokeCap.Round))
+        drawLine(
+            color = Color.White.copy(alpha = 0.12f),
+            start = Offset(center.x - radius * 0.85f, center.y),
+            end = Offset(center.x + radius * 0.85f, center.y),
+            strokeWidth = 1f * s
+        )
 
         // 5 Zones Colors
         val zoneColors = listOf(
@@ -768,21 +906,181 @@ fun LeanAngleGauge(leanAngle: Double, peakLeft: Double, peakRight: Double) {
             strokeWidth = 8f,
             cap = StrokeCap.Round
         )
+
+        // Tilting Adventure / Dual-Sport front silhouette centered at gauge pivot
+        rotate(degrees = leanClamped, pivot = center) {
+            val cx = center.x
+            val cy = center.y
+
+            // Knobby front tire
+            val tireW = 8.4f * s
+            val tireH = 16f * s
+            val tireTop = cy + 7.5f * s
+            drawRoundRect(
+                color = Color(0xFF141C22),
+                topLeft = Offset(cx - tireW / 2f, tireTop),
+                size = Size(tireW, tireH),
+                cornerRadius = CornerRadius(3f * s, 3f * s)
+            )
+            drawRoundRect(
+                color = Color(0xFF78909C),
+                topLeft = Offset(cx - tireW / 2f, tireTop),
+                size = Size(tireW, tireH),
+                cornerRadius = CornerRadius(3f * s, 3f * s),
+                style = Stroke(width = 1.4f * s)
+            )
+            // Knobby side tread blocks
+            for (k in 0..3) {
+                val ky = tireTop + (2.5f + k * 3.4f) * s
+                drawLine(
+                    color = Color(0xFFB0BEC5),
+                    start = Offset(cx - tireW / 2f - 1.3f * s, ky),
+                    end = Offset(cx - tireW / 2f + 1.2f * s, ky),
+                    strokeWidth = 1.6f * s,
+                    cap = StrokeCap.Round
+                )
+                drawLine(
+                    color = Color(0xFFB0BEC5),
+                    start = Offset(cx + tireW / 2f - 1.2f * s, ky),
+                    end = Offset(cx + tireW / 2f + 1.3f * s, ky),
+                    strokeWidth = 1.6f * s,
+                    cap = StrokeCap.Round
+                )
+            }
+
+            // Twin USD forks
+            drawLine(
+                color = Color(0xFFB0BEC5),
+                start = Offset(cx - 7.2f * s, cy - 3.5f * s),
+                end = Offset(cx - 5.2f * s, cy + 16f * s),
+                strokeWidth = 2.4f * s,
+                cap = StrokeCap.Round
+            )
+            drawLine(
+                color = Color(0xFFB0BEC5),
+                start = Offset(cx + 7.2f * s, cy - 3.5f * s),
+                end = Offset(cx + 5.2f * s, cy + 16f * s),
+                strokeWidth = 2.4f * s,
+                cap = StrokeCap.Round
+            )
+
+            // High front fender beak (rally orange)
+            val beakPath = Path().apply {
+                moveTo(cx - 8.5f * s, cy + 4.2f * s)
+                lineTo(cx + 8.5f * s, cy + 4.2f * s)
+                lineTo(cx + 3.2f * s, cy + 9.2f * s)
+                lineTo(cx - 3.2f * s, cy + 9.2f * s)
+                close()
+            }
+            drawPath(beakPath, color = Color(0xFFFF5F1F))
+            drawPath(
+                beakPath,
+                color = Color(0xFFFFAB91),
+                style = Stroke(width = 0.9f * s, join = StrokeJoin.Round)
+            )
+
+            // Rally fairing cowl
+            val cowlPath = Path().apply {
+                moveTo(cx - 9.5f * s, cy - 6.5f * s)
+                lineTo(cx + 9.5f * s, cy - 6.5f * s)
+                lineTo(cx + 8f * s, cy + 2.5f * s)
+                lineTo(cx - 8f * s, cy + 2.5f * s)
+                close()
+            }
+            drawPath(cowlPath, color = Color(0xFF14242B))
+            drawPath(
+                cowlPath,
+                color = Color(0xFF00BFA5).copy(alpha = 0.85f),
+                style = Stroke(width = 1.2f * s, join = StrokeJoin.Round)
+            )
+
+            // Tall rally windscreen
+            val screenPath = Path().apply {
+                moveTo(cx - 7.5f * s, cy - 6.5f * s)
+                lineTo(cx - 5.2f * s, cy - 22.5f * s)
+                lineTo(cx + 5.2f * s, cy - 22.5f * s)
+                lineTo(cx + 7.5f * s, cy - 6.5f * s)
+                close()
+            }
+            drawPath(screenPath, color = Color(0xFF0D151A).copy(alpha = 0.82f))
+            drawPath(
+                screenPath,
+                color = Color(0xFF00E5FF).copy(alpha = 0.9f),
+                style = Stroke(width = 1.4f * s, join = StrokeJoin.Round)
+            )
+
+            // Wide ADV handlebars & handguards
+            val barPath = Path().apply {
+                moveTo(cx - 22.5f * s, cy - 5.2f * s)
+                lineTo(cx - 16f * s, cy - 8.2f * s)
+                lineTo(cx - 7f * s, cy - 6.5f * s)
+                lineTo(cx + 7f * s, cy - 6.5f * s)
+                lineTo(cx + 16f * s, cy - 8.2f * s)
+                lineTo(cx + 22.5f * s, cy - 5.2f * s)
+            }
+            drawPath(
+                barPath,
+                color = Color(0xFFECEFF1),
+                style = Stroke(width = 2.3f * s, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            )
+            // Wraparound rally orange handguards
+            val leftGuard = Path().apply {
+                moveTo(cx - 22.8f * s, cy - 5.4f * s)
+                lineTo(cx - 20.5f * s, cy - 1.2f * s)
+                lineTo(cx - 14.5f * s, cy - 2.4f * s)
+            }
+            val rightGuard = Path().apply {
+                moveTo(cx + 22.8f * s, cy - 5.4f * s)
+                lineTo(cx + 20.5f * s, cy - 1.2f * s)
+                lineTo(cx + 14.5f * s, cy - 2.4f * s)
+            }
+            drawPath(leftGuard, color = Color(0xFFFF5F1F), style = Stroke(width = 2.1f * s, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            drawPath(rightGuard, color = Color(0xFFFF5F1F), style = Stroke(width = 2.1f * s, cap = StrokeCap.Round, join = StrokeJoin.Round))
+
+            // Twin ADV rally headlights (warm amber glow + bright core)
+            val leftLight = Offset(cx - 4.4f * s, cy - 2.2f * s)
+            val rightLight = Offset(cx + 4.4f * s, cy - 2.2f * s)
+            drawCircle(color = Color(0xFFFFB300).copy(alpha = 0.42f), radius = 4.2f * s, center = leftLight)
+            drawCircle(color = Color(0xFFFFB300).copy(alpha = 0.42f), radius = 4.2f * s, center = rightLight)
+            drawCircle(color = Color(0xFFFFF8E1), radius = 2.2f * s, center = leftLight)
+            drawCircle(color = Color(0xFFFFF8E1), radius = 2.2f * s, center = rightLight)
+        }
     }
 }
 
 @Composable
-fun MetricCard(label: String, value: String) {
+fun MetricCard(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier
+) {
     Card(
-        modifier = Modifier.size(120.dp, 80.dp)
+        modifier = modifier.heightIn(min = 52.dp)
     ) {
         Column(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 8.dp, vertical = 4.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            Text(text = label, style = MaterialTheme.typography.labelMedium)
-            Text(text = value, style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum", fontFamily = FontFamily.Monospace), fontWeight = FontWeight.Bold)
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.Gray,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleSmall.copy(
+                    fontFeatureSettings = "tnum",
+                    fontFamily = FontFamily.Monospace
+                ),
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
@@ -858,33 +1156,73 @@ fun ApexRLayout(
     animatedSpeed: Float,
     onResetPeaks: () -> Unit
 ) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-        // Live Gauge Area
-        Box(modifier = Modifier.size(300.dp), contentAlignment = Alignment.Center) {
-            LeanAngleGauge(leanAngle = animatedLeanAngle.toDouble(), peakLeft = telemetryState.peakLeanLeftDeg, peakRight = telemetryState.peakLeanRightDeg)
-            TextButton(onClick = onResetPeaks, modifier = Modifier.align(Alignment.BottomCenter).offset(y = 40.dp)) {
-                Text(tr("Reset Peaks", "Vynulovať maximá"), fontSize = 12.sp)
-            }
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                    text = "${animatedSpeed.toInt()}",
-                    fontSize = 48.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.Monospace,
-                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentAlignment = Alignment.Center
+        ) {
+            val gaugeSize = minOf(maxWidth, maxHeight).coerceIn(150.dp, 250.dp)
+            Box(modifier = Modifier.size(gaugeSize), contentAlignment = Alignment.Center) {
+                LeanAngleGauge(
+                    leanAngle = animatedLeanAngle.toDouble(),
+                    peakLeft = telemetryState.peakLeanLeftDeg,
+                    peakRight = telemetryState.peakLeanRightDeg
                 )
-                Text(text = "km/h", fontSize = 16.sp)
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = "${animatedSpeed.toInt()}",
+                        fontSize = 44.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                        style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+                    )
+                    Text(text = "km/h", fontSize = 13.sp, color = Color.Gray)
+                }
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "L ${telemetryState.peakLeanLeftDeg.toInt()}° • R ${telemetryState.peakLeanRightDeg.toInt()}°",
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = Color.LightGray,
+                        maxLines = 1
+                    )
+                    TextButton(
+                        onClick = onResetPeaks,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                        modifier = Modifier.height(24.dp)
+                    ) {
+                        Text(tr("Reset", "Nulovať"), fontSize = 10.sp, maxLines = 1)
+                    }
+                }
             }
         }
 
-        Spacer(modifier = Modifier.height(32.dp))
-
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            MetricCard(tr("Avg Speed", "Priem. rýchlosť"), "${telemetryState.averageSpeedKmh.toInt()} km/h")
-            MetricCard(tr("Corners", "Zákruty"), "${telemetryState.leftCorners}L | ${telemetryState.rightCorners}R")
+            MetricCard(
+                label = tr("Avg Speed", "Priem. rýchlosť"),
+                value = "${telemetryState.averageSpeedKmh.toInt()} km/h",
+                modifier = Modifier.weight(1f).height(58.dp)
+            )
+            MetricCard(
+                label = tr("Corners", "Zákruty"),
+                value = "${telemetryState.leftCorners}L | ${telemetryState.rightCorners}R",
+                modifier = Modifier.weight(1f).height(58.dp)
+            )
         }
     }
 }
@@ -895,29 +1233,45 @@ fun CircuitLayout(
     animatedLongitudinalG: Float,
     animatedLateralG: Float
 ) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentAlignment = Alignment.Center
         ) {
-            // GG Diagram on the left
-            Box(modifier = Modifier.size(150.dp)) {
-                GForceGauge(longitudinalG = animatedLongitudinalG.toDouble(), lateralG = animatedLateralG.toDouble())
-            }
-
-            // Metrics on the right
-            Column(
-                modifier = Modifier.padding(start = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                MetricCard(tr("Timer", "Časovač"), formatDuration(telemetryState.durationSeconds))
-                MetricCard(tr("Turn-In °/s", "Nájazd °/s"), "${telemetryState.peakRollRateDegPerSec.toInt()} °/s")
-                MetricCard(
-                    tr("Corner Score", "Skóre zákruty"),
-                    if (telemetryState.lastCornerScore > 0) "${telemetryState.lastCornerScore.toInt()} / 100" else "—"
+            val gaugeSize = minOf(maxWidth, maxHeight).coerceIn(120.dp, 190.dp)
+            Box(modifier = Modifier.size(gaugeSize)) {
+                GForceGauge(
+                    longitudinalG = animatedLongitudinalG.toDouble(),
+                    lateralG = animatedLateralG.toDouble()
                 )
             }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            MetricCard(
+                label = tr("Timer", "Časovač"),
+                value = formatDuration(telemetryState.durationSeconds),
+                modifier = Modifier.weight(1f).height(60.dp)
+            )
+            MetricCard(
+                label = tr("Turn-In °/s", "Nájazd °/s"),
+                value = "${telemetryState.peakRollRateDegPerSec.toInt()} °/s",
+                modifier = Modifier.weight(1f).height(60.dp)
+            )
+            MetricCard(
+                label = tr("Corner Score", "Skóre zákruty"),
+                value = if (telemetryState.lastCornerScore > 0) "${telemetryState.lastCornerScore.toInt()} / 100" else "—",
+                modifier = Modifier.weight(1f).height(60.dp)
+            )
         }
     }
 }
@@ -950,23 +1304,53 @@ fun LabLayout(
     }
 
     Column(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        modifier = Modifier.fillMaxSize().padding(horizontal = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        SparklineChart(title = tr("Lean Angle (°)", "Uhol náklonu (°)"), data = leanHistory, color = Color(0xFF00E5FF), yRange = -60f..60f)
-        SparklineChart(title = tr("Longitudinal G", "Pozdĺžne preťaženie G"), data = longGHistory, color = Color(0xFFFF2A54), yRange = -1.5f..1.5f)
-        SparklineChart(title = tr("Lateral G", "Bočné preťaženie G"), data = latGHistory, color = Color(0xFFFFEA00), yRange = -1.5f..1.5f)
+        SparklineChart(
+            title = tr("Lean Angle (°)", "Uhol náklonu (°)"),
+            data = leanHistory,
+            color = Color(0xFF00E5FF),
+            yRange = -60f..60f,
+            modifier = Modifier.weight(1f)
+        )
+        SparklineChart(
+            title = tr("Longitudinal G", "Pozdĺžne preťaženie G"),
+            data = longGHistory,
+            color = Color(0xFFFF2A54),
+            yRange = -1.5f..1.5f,
+            modifier = Modifier.weight(1f)
+        )
+        SparklineChart(
+            title = tr("Lateral G", "Bočné preťaženie G"),
+            data = latGHistory,
+            color = Color(0xFFFFEA00),
+            yRange = -1.5f..1.5f,
+            modifier = Modifier.weight(1f)
+        )
     }
 }
 
 @Composable
-fun SparklineChart(title: String, data: List<Float>, color: Color, yRange: ClosedFloatingPointRange<Float>) {
-    Column {
-        Text(text = title, style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+fun SparklineChart(
+    title: String,
+    data: List<Float>,
+    color: Color,
+    yRange: ClosedFloatingPointRange<Float>,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier = modifier.fillMaxWidth()) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelSmall,
+            color = Color.Gray,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(60.dp)
+                .weight(1f)
                 .background(Color.DarkGray.copy(alpha = 0.2f))
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {

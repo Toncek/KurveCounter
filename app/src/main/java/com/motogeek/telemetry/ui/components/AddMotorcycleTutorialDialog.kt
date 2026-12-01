@@ -28,6 +28,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.motogeek.telemetry.R
 import com.motogeek.telemetry.domain.maintenance.MaintenanceTaskDto
 import com.motogeek.telemetry.domain.onboarding.BikePurchaseCondition
 import com.motogeek.telemetry.domain.onboarding.NewBikeTutorialDraft
@@ -57,7 +58,7 @@ private val QUICK_INTERVAL_PRESETS = listOf(
 )
 
 private val CATEGORY_CHIPS = listOf(
-    "Naked", "Sport", "Adventure", "Touring", "Cruiser", "Enduro", "Scooter"
+    "Naked", "Sport", "Adventure", "Touring", "Cruiser", "OffRoad", "Scooter"
 )
 
 private val CURRENCY_CHIPS = listOf("€", "฿", "$", "Kč", "£")
@@ -67,7 +68,7 @@ fun AddMotorcycleTutorialDialog(
     draft: NewBikeTutorialDraft,
     statusMessage: String?,
     onDraftChanged: (NewBikeTutorialDraft) -> Unit,
-    onBuildPrompt: (NewBikeTutorialDraft) -> String,
+    onBuildPrompt: (NewBikeTutorialDraft, String) -> String,
     onApplyLlmJson: (String) -> Unit,
     onProceedToMaintenanceReview: () -> Unit,
     onSaveBikeOnly: () -> Unit,
@@ -323,7 +324,7 @@ fun AddMotorcycleTutorialDialog(
                     onTogglePromptPreview = { showPromptPreview = !showPromptPreview },
                     onToggleTorquesSection = { showTorquesSection = !showTorquesSection },
                     onCopyPrompt = {
-                        val prompt = onBuildPrompt(draft)
+                        val prompt = onBuildPrompt(draft, appLang.code)
                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                         clipboard.setPrimaryClip(ClipData.newPlainText("AI Mechanic Prompt", prompt))
                         promptCopiedBanner = true
@@ -737,7 +738,7 @@ private fun Step2SpecsAndScheduleContent(
     onToggleTorquesSection: () -> Unit,
     onCopyPrompt: () -> Unit,
     onPasteClipboard: () -> Unit,
-    onBuildPrompt: (NewBikeTutorialDraft) -> String,
+    onBuildPrompt: (NewBikeTutorialDraft, String) -> String,
     onApplyLlmJson: (String) -> Unit,
     onDraftChanged: (NewBikeTutorialDraft) -> Unit
 ) {
@@ -768,6 +769,32 @@ private fun Step2SpecsAndScheduleContent(
             StepGuideRow("1", tr("Copy the tailored Master Mechanic prompt for your motorcycle.", "Skopírujte pripravený mechanický prompt pre váš motocykel."))
             StepGuideRow("2", tr("Paste it into ChatGPT, Claude, or Gemini (attach PDF manual if available).", "Vložte ho do ChatGPT, Claude alebo Gemini (pridajte PDF manuál ak ho máte)."))
             StepGuideRow("3", tr("Paste the generated JSON below and tap Parse & Apply JSON.", "Vložte vygenerovaný JSON nižšie a stlačte Spracovať a použiť JSON."))
+
+            val activeLang = LocalAppLang.current
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = TelemetryIceCyan.copy(alpha = 0.10f),
+                border = BorderStroke(1.dp, TelemetryIceCyan.copy(alpha = 0.35f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Language,
+                        contentDescription = null,
+                        tint = TelemetryIceCyan,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = trRes(R.string.lang_prompt_language_badge, activeLang.displayName),
+                        color = TelemetryIceCyan,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
 
             Button(
                 onClick = onCopyPrompt,
@@ -819,8 +846,8 @@ private fun Step2SpecsAndScheduleContent(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = remember(draft.make, draft.model, draft.yearText, draft.engineDisplacementCcText, draft.bikeType, appLangCode) {
-                            onBuildPrompt(draft)
+                        text = remember(draft.make, draft.model, draft.yearText, draft.engineDisplacementCcText, draft.bikeType, appLangCode, onBuildPrompt) {
+                            onBuildPrompt(draft, appLangCode)
                         },
                         color = Color.LightGray,
                         fontSize = 11.sp,

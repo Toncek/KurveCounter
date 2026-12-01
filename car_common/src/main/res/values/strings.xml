@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="car_app_title">KurveCounter</string>
+    <string name="car_nav_channel_name">Android Auto Navigation</string>
+    <string name="car_permission_needed">Location permission is required on your phone to navigate.</string>
+    <string name="car_sim_mode">Demo Simulation</string>
+    <string name="car_sim_mode_review">Demo Simulation (Review)</string>
+    <string name="car_stop_sim_mode">Stop Demo Simulation</string>
+    <string name="car_follow_route">Follow route</string>
+    <string name="car_continue">Continue</string>
+    <string name="car_destination">Destination</string>
+    <string name="car_poi_short">POI</string>
+    <string name="car_stop_nav">Stop</string>
+    <string name="car_recenter">Recenter</string>
+    <string name="car_saved_routes">Saved Routes</string>
+    <string name="car_saved_routes_sub">Select synced planned route</string>
+    <string name="car_poi_search">Nearby POI</string>
+    <string name="car_poi_search_sub">Coffee, fuel, viewpoints</string>
+    <string name="car_no_saved_routes">No saved routes yet</string>
+    <string name="car_no_poi">No POI found</string>
+    <string name="car_voice_destination">Voice Destination</string>
+</resources>

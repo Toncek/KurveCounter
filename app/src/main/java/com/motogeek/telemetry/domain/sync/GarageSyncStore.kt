@@ -22,7 +22,9 @@ internal val garageSyncTables = listOf(
     SyncTable("ride_sessions", listOf("rideId"), true),
     SyncTable("corner_events", listOf("cornerId"), true),
     SyncTable("telemetry_track_points", listOf("pointId"), true),
-    SyncTable("app_logs", listOf("logId"))
+    SyncTable("app_logs", listOf("logId")),
+    SyncTable("planned_routes", listOf("routeId")),
+    SyncTable("saved_waypoints", listOf("waypointId"))
 )
 
 /** Sync uses an explicit table allowlist, bound SQL values, and one Room transaction.
@@ -153,8 +155,8 @@ class GarageSyncStore(private val database: MotoGeekDatabase) {
         if (row.deleted != null) return false
         val parent = when {
             row.table in setOf("corner_events", "telemetry_track_points") -> "ride_sessions:${row.fields.getValue("rideId").value.jsonPrimitive.content}"
-            row.table != "motorcycles" -> "motorcycles:${row.fields.getValue("motorcycleId").value.jsonPrimitive.content}"
-            else -> return true
+            row.table in setOf("motorcycles", "planned_routes", "saved_waypoints") -> return true
+            else -> "motorcycles:${row.fields.getValue("motorcycleId").value.jsonPrimitive.content}"
         }
         return isLive(doc.rows[parent] ?: error("Sync parent record is missing"), doc)
     }

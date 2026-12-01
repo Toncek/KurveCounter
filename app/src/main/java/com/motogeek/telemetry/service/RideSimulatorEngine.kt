@@ -49,6 +49,12 @@ class RideSimulatorEngine {
             val rollRateDegPerSec = cos(trackPhase * 3) * 50.0 * 3.0 * (2.0 * PI / 60.0)
 
             accumulatedDistance += (speed / 3.6) * dt / 1000.0 // km
+            // Simulate winding coordinates around central Slovakia mountain pass (48.85, 19.12)
+            val simLat = 48.8500 + (t * 0.00022) + sin(trackPhase * 2) * 0.0025
+            val simLon = 19.1200 + (t * 0.00018) + cos(trackPhase * 3) * 0.0030
+            val simAlt = 650.0 + sin(trackPhase) * 180.0
+            val simBearing = (((Math.toDegrees(kotlin.math.atan2(cos(trackPhase * 3), sin(trackPhase * 2))) % 360.0) + 360.0) % 360.0)
+            val simPitch = (cos(trackPhase) * 8.0)
 
             _simState.update { current ->
                 val newMaxLeft = if (leanAngle < 0) maxOf(current.peakLeanLeftDeg, kotlin.math.abs(leanAngle)) else current.peakLeanLeftDeg
@@ -81,7 +87,12 @@ class RideSimulatorEngine {
                     peakRollRateDegPerSec = newPeakRollRate,
                     lastCornerScore = cornerScore,
                     calibrationStatus = "SIMULATOR",
-                    isRiding = true
+                    isRiding = true,
+                    latitude = simLat,
+                    longitude = simLon,
+                    altitudeMeters = simAlt,
+                    bearingDeg = simBearing,
+                    pitchDeg = simPitch
                 )
             }
 

@@ -8,6 +8,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -27,7 +28,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
+import com.motogeek.telemetry.R
 import com.motogeek.telemetry.data.local.MotorcycleEntity
+import com.motogeek.telemetry.data.local.VehicleProfileType
 import com.motogeek.telemetry.domain.maintenance.ImportPreviewPlan
 import com.motogeek.telemetry.domain.maintenance.ImportSourceFormat
 import com.motogeek.telemetry.domain.maintenance.MotorcycleBackupDto
@@ -35,7 +38,9 @@ import com.motogeek.telemetry.domain.maintenance.MotorcycleTemplateCatalog
 import com.motogeek.telemetry.domain.maintenance.RestoreMode
 import com.motogeek.telemetry.domain.maintenance.TechnicalSpecsDto
 import com.motogeek.telemetry.domain.maintenance.localizeTorqueName
+import com.motogeek.telemetry.domain.routing.MotorbikeType
 import com.motogeek.telemetry.domain.toSafeDouble
+import com.motogeek.telemetry.service.TelemetryPreferences
 import com.motogeek.telemetry.ui.components.ActiveBikeDropdownCard
 import com.motogeek.telemetry.ui.components.GuidedImportDialog
 import com.motogeek.telemetry.ui.components.SegmentedDigitalText
@@ -50,6 +55,7 @@ import kotlinx.serialization.json.Json
 fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
     val activeBike by viewModel.activeMotorcycle.collectAsState()
     val allBikes by viewModel.allMotorcycles.collectAsState()
+    val settings by viewModel.settingsSnapshot.collectAsState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -96,6 +102,10 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
         )
     }
     var currencySymbol by remember(activeBike) { mutableStateOf(activeBike?.currencySymbol?.ifBlank { "€" } ?: "€") }
+    var vehicleProfileType by remember(activeBike) { mutableStateOf(activeBike?.resolvedProfileType() ?: VehicleProfileType.MOTO_ROAD) }
+    var tankCapacityText by remember(activeBike) {
+        mutableStateOf(activeBike?.tankCapacityLiters?.let { it.toString() } ?: "")
+    }
 
     val hasUnfinishedDraft by viewModel.hasUnfinishedTutorialDraft.collectAsState()
 
@@ -167,7 +177,7 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
                     ) {
                         Text(
-                            text = if (appLang == AppLang.EN) "EN ▸ SK" else "SK ▸ EN",
+                            text = "${appLang.flagEmoji} ${appLang.shortLabel}",
                             color = TelemetryIceCyan,
                             fontWeight = FontWeight.Bold,
                             fontSize = 11.sp
@@ -198,7 +208,9 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                                         startDateIso = startDateIso.trim(),
                                         baseOdometerKm = baseOdoText.toSafeDouble(0.0),
                                         buyingPrice = buyingPriceText.toSafeDouble(0.0),
-                                        currencySymbol = currencySymbol.trim().ifBlank { "€" }
+                                        currencySymbol = currencySymbol.trim().ifBlank { "€" },
+                                        vehicleProfileType = vehicleProfileType.code,
+                                        tankCapacityLiters = tankCapacityText.trim().takeIf { it.isNotBlank() }?.toSafeDouble(0.0)?.takeIf { it > 0.0 }
                                     )
                                     viewModel.repository.updateMotorcycle(updated)
                                     viewModel.repository.logActivity(
@@ -319,7 +331,7 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                             fontFamily = FontFamily.Monospace
                         )
                         SegmentedDigitalText(
-                            text = String.format("%,d", activeBike?.totalOdometerKm?.toInt() ?: 0),
+                            text = String.format(Locale.US, "%,d", activeBike?.totalOdometerKm?.toInt() ?: 0),
                             unit = "KM",
                             color = TelemetryIceCyan,
                             fontSize = 22.sp
@@ -489,6 +501,86 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                             modifier = Modifier.width(80.dp)
                         )
                     }
+
+                    // Vehicle Profile Type & Tank Capacity
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        VehicleProfileType.entries.forEach { prof ->
+                            val label = when (prof) {
+                                VehicleProfileType.MOTO_ROAD -> trRes(R.string.profile_moto_road)
+                                VehicleProfileType.MOTO_OFFROAD -> trRes(R.string.profile_moto_offroad)
+                                VehicleProfileType.CAR -> trRes(R.string.profile_car)
+                            }
+                            FilterChip(
+                                selected = vehicleProfileType == prof,
+                                onClick = { vehicleProfileType = prof },
+                                label = { Text(label, fontSize = 10.sp) }
+                            )
+                        }
+                    }
+
+                    if (vehicleProfileType != VehicleProfileType.CAR) {
+                        val parsedMotoTypes = remember(settings.selectedMotoTypesJson) {
+                            MotorbikeType.parseCodeSet(
+                                TelemetryPreferences.parseSelectedMotoTypes(settings.selectedMotoTypesJson)
+                            )
+                        }
+                        val activeMotoTypes = parsedMotoTypes.ifEmpty {
+                            MotorbikeType.defaultSetForVehicle(vehicleProfileType.code, type)
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = trRes(R.string.nav_bike_types_title),
+                                color = Color(0xFF9EAEC8),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                MotorbikeType.entries.forEach { motoType ->
+                                    val selected = motoType in activeMotoTypes
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = {
+                                            val next = if (selected) {
+                                                if (activeMotoTypes.size > 1) activeMotoTypes - motoType else activeMotoTypes
+                                            } else {
+                                                activeMotoTypes + motoType
+                                            }
+                                            if (next != activeMotoTypes) {
+                                                viewModel.updateSettings {
+                                                    it.setSelectedMotoTypes(next.map { t -> t.code }.toSet())
+                                                }
+                                            }
+                                        },
+                                        label = { Text(motoType.label(appLang == AppLang.SK), fontSize = 10.sp) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = tankCapacityText,
+                        onValueChange = { tankCapacityText = it },
+                        label = { Text(trRes(R.string.label_tank_capacity)) },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = RacingAmberPrimary,
+                            unfocusedBorderColor = TitaniumBorder,
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White
+                        ),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             }
 
@@ -722,15 +814,48 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
 
                     Spacer(modifier = Modifier.height(14.dp))
 
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = TelemetryIceCyan.copy(alpha = 0.10f),
+                        border = BorderStroke(1.dp, TelemetryIceCyan.copy(alpha = 0.35f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Language,
+                                contentDescription = null,
+                                tint = TelemetryIceCyan,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = trRes(R.string.lang_prompt_language_badge, appLang.displayName),
+                                color = TelemetryIceCyan,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
                     Button(
                         onClick = {
                             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            val prompt = viewModel.importExportManager.buildAiServiceManualPrompt(activeBike, appLang.code)
+                            val prompt = viewModel.importExportManager.buildAiServiceManualPrompt(
+                                bike = activeBike,
+                                langCode = appLang.code
+                            )
                             clipboard.setPrimaryClip(ClipData.newPlainText("AI Mechanic Prompt", prompt))
                             scope.launch {
                                 snackbarHostState.showSnackbar(
-                                    if (appLang == AppLang.SK) "AI prompt skopírovaný do schránky!"
-                                    else "AI Master Mechanic Prompt copied to clipboard!"
+                                    appLang.pick(
+                                        en = "AI Master Mechanic Prompt copied to clipboard!",
+                                        sk = "AI prompt skopírovaný do schránky!",
+                                        th = "คัดลอกคำสั่ง AI Master Mechanic แล้ว!"
+                                    )
                                 )
                             }
                         },
@@ -841,6 +966,16 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                         title = "Kawasaki Z900",
                         subtitle = tr("948cc Inline-4 • 12,000 km intervals & torques", "948 cm³ radový 4-valec • intervaly 12 000 km a momenty"),
                         onApply = { pendingTemplate = "Kawasaki Z900" to MotorcycleTemplateCatalog.z900 }
+                    )
+                    TemplateTile(
+                        title = tr("OffRoad (Rally)", "OffRoad (Rally)"),
+                        subtitle = tr("Dual-Sport 690cc • OffRoad GPS azimuth corner filter", "OffRoad 690 cm³ • OffRoad GPS azimutový filter zákrut"),
+                        onApply = { pendingTemplate = "OffRoad" to MotorcycleTemplateCatalog.offroadEnduro }
+                    )
+                    TemplateTile(
+                        title = tr("Universal Car / Automobile", "Univerzálny osobný automobil"),
+                        subtitle = tr("Car profile (Lateral G, Timing Belt, Geometry, STK/EK)", "Auto profil (Bočné G, Rozvody, Geometria, STK/EK)"),
+                        onApply = { pendingTemplate = "Passenger Car" to MotorcycleTemplateCatalog.carUniversal }
                     )
                 }
             }

@@ -14,4 +14,5 @@
 .cxx
 local.properties
 /app/build
+/car_common/build
 app/debug.keystore

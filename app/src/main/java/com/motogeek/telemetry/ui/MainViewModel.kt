@@ -1,14 +1,49 @@
 package com.motogeek.telemetry.ui
 
+import android.Manifest
 import android.app.Application
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.telephony.SmsManager
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.motogeek.telemetry.car.CarNavSnapshot
+import com.motogeek.telemetry.car.CarNavigationBridge
+import com.motogeek.telemetry.car.CarNavigationDelegate
+import com.motogeek.telemetry.car.CarPoiItem
+import com.motogeek.telemetry.car.CarRoutePoint
+import com.motogeek.telemetry.car.CarSavedRouteItem
 import com.motogeek.telemetry.data.local.*
+import com.motogeek.telemetry.domain.ble.BleTelemetryManager
+import com.motogeek.telemetry.domain.offroad.ControllerAction
+import com.motogeek.telemetry.domain.offroad.ControllerContext
+import com.motogeek.telemetry.domain.offroad.DispatchedControllerEvent
+import com.motogeek.telemetry.domain.offroad.KeyEventMapper
 import com.motogeek.telemetry.domain.maintenance.ImportExportManager
 import com.motogeek.telemetry.domain.maintenance.MaintenanceEvaluator
 import com.motogeek.telemetry.domain.maintenance.MaintenanceTaskDto
 import com.motogeek.telemetry.domain.maintenance.MotorcycleTemplateCatalog
 import com.motogeek.telemetry.domain.maintenance.ServiceTaskDeduplicator
+import com.motogeek.telemetry.domain.maps.MapStyleBuilder
+import com.motogeek.telemetry.domain.maps.MapVisualTheme
+import com.motogeek.telemetry.domain.maps.OfflineMapManager
+import com.motogeek.telemetry.domain.maps.PassiveGpxOverlay
+import com.motogeek.telemetry.domain.navigation.ActiveNavigationController
+import com.motogeek.telemetry.domain.navigation.ActiveNavigationUiState
+import com.motogeek.telemetry.domain.poi.FoursquarePoiProvider
+import com.motogeek.telemetry.domain.poi.GooglePlacesAlongRouteClient
+import com.motogeek.telemetry.domain.poi.OpenTripMapPoiProvider
+import com.motogeek.telemetry.domain.poi.OsmCorridorPoiFinder
+import com.motogeek.telemetry.domain.poi.OsmFreeSearchClient
+import com.motogeek.telemetry.domain.routing.ComputedRoute
+import com.motogeek.telemetry.domain.routing.PolylineCodec
+import com.motogeek.telemetry.domain.routing.RoundtripPlannerEngine
+import com.motogeek.telemetry.domain.routing.RoutePlannerEngine
+import com.motogeek.telemetry.domain.routing.RouteWaypoint
+import com.motogeek.telemetry.domain.routing.RoutingProfile
+import com.motogeek.telemetry.domain.sync.DriveSyncScheduler
 import com.motogeek.telemetry.domain.onboarding.BikePurchaseCondition
 import com.motogeek.telemetry.domain.onboarding.MaintenanceHistoryReviewItem
 import com.motogeek.telemetry.domain.onboarding.NewBikeTutorialCoordinator
@@ -19,6 +54,7 @@ import com.motogeek.telemetry.domain.onboarding.SharedPreferencesTutorialDraftPe
 import com.motogeek.telemetry.domain.onboarding.TutorialStage
 import com.motogeek.telemetry.service.LiveTelemetryState
 import com.motogeek.telemetry.service.RideSimulatorEngine
+import com.motogeek.telemetry.service.SettingsSnapshot
 import com.motogeek.telemetry.service.TelemetryForegroundService
 import com.motogeek.telemetry.service.TelemetryPreferences
 import com.motogeek.telemetry.ui.theme.AppLang
@@ -402,7 +438,8 @@ fun computeRiderAnalytics(rides: List<RideSessionEntity>): RiderAnalyticsSummary
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class MainViewModel(application: Application) : AndroidViewModel(application) {
-    val repository: MotoGeekRepository
+    private val coordinator = com.motogeek.telemetry.domain.navigation.KurveAppCoordinator.getInstance(application)
+    val repository: MotoGeekRepository = coordinator.repository
     val evaluator = MaintenanceEvaluator()
     val importExportManager: ImportExportManager
     val googleAuthManager = com.motogeek.telemetry.domain.backup.GoogleAuthManager(application)
@@ -410,13 +447,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private var lastLoggedServiceId: String? = null
 
-    private val telemetryPrefs = TelemetryPreferences(application)
+    private val telemetryPrefs = coordinator.telemetryPrefs
     private val _appLanguage = MutableStateFlow(AppLang.fromCode(telemetryPrefs.appLanguageCode))
     val appLanguage: StateFlow<AppLang> = _appLanguage.asStateFlow()
 
+    private val _needsInitialLanguageChoice = MutableStateFlow(!telemetryPrefs.hasChosenInitialLanguage)
+    val needsInitialLanguageChoice: StateFlow<Boolean> = _needsInitialLanguageChoice.asStateFlow()
+
+    fun confirmInitialLanguage(lang: AppLang) {
+        telemetryPrefs.appLanguageCode = lang.code
+        telemetryPrefs.hasChosenInitialLanguage = true
+        _appLanguage.value = lang
+        _needsInitialLanguageChoice.value = false
+    }
+
     fun setAppLanguage(lang: AppLang) {
         telemetryPrefs.appLanguageCode = lang.code
+        telemetryPrefs.hasChosenInitialLanguage = true
         _appLanguage.value = lang
+        _needsInitialLanguageChoice.value = false
     }
 
     fun toggleAppLanguage() {
@@ -445,10 +494,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val activeMotorcycle: StateFlow<MotorcycleEntity?>
     val allMotorcycles: StateFlow<List<MotorcycleEntity>>
     val allRides: Flow<List<RideSessionEntity>>
+    val plannedRoutes: StateFlow<List<PlannedRouteEntity>>
+    val savedWaypoints: StateFlow<List<SavedWaypointEntity>>
+    val homeWaypoint: StateFlow<SavedWaypointEntity?>
+
+    val settingsSnapshot: StateFlow<SettingsSnapshot> = TelemetryPreferences.settingsFlow
+
+    val offlineMapManager = coordinator.offlineMapManager
+    val routePlannerEngine = coordinator.routePlannerEngine
+    val roundtripPlannerEngine: RoundtripPlannerEngine = coordinator.roundtripPlannerEngine
+    val navigationController: ActiveNavigationController = coordinator.navigationController
+    val bleTelemetryManager = coordinator.bleTelemetryManager
+    val keyEventMapper = KeyEventMapper()
+    val osmFreeSearchClient: OsmFreeSearchClient get() = coordinator.osmFreeSearchClient
+    val openTripMapProvider = coordinator.openTripMapProvider
+    val foursquareProvider = coordinator.foursquareProvider
+    val googlePlacesClient = coordinator.googlePlacesClient
+
+    val passiveOverlays: StateFlow<List<PassiveGpxOverlay>> = coordinator.passiveOverlays
+
+    private val _controllerEvents = MutableSharedFlow<DispatchedControllerEvent>(extraBufferCapacity = 16)
+    val controllerEvents: SharedFlow<DispatchedControllerEvent> = _controllerEvents.asSharedFlow()
+
+    private val _activeControllerContext = MutableStateFlow(ControllerContext.MAP_VIEW)
+    val activeControllerContext: StateFlow<ControllerContext> = _activeControllerContext.asStateFlow()
 
     init {
-        val db = MotoGeekDatabase.getDatabase(application)
-        repository = MotoGeekRepository(db.motoGeekDao())
+        telemetryPrefs.refreshFlow()
+        keyEventMapper.setBindings(KeyEventMapper.loadFromPrefs(application))
         importExportManager = ImportExportManager(application, repository)
         googleDriveBackupManager = com.motogeek.telemetry.domain.backup.GoogleDriveBackupManager(application, importExportManager)
         tutorialCoordinator = NewBikeTutorialCoordinator(repository, tutorialDraftStore)
@@ -466,6 +539,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
 
         allRides = repository.getAllRideSessions()
+
+        plannedRoutes = repository.getActivePlannedRoutesFlow().stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptyList()
+        )
+
+        savedWaypoints = repository.getActiveSavedWaypointsFlow().stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptyList()
+        )
+
+        homeWaypoint = savedWaypoints.map { list ->
+            list.firstOrNull {
+                it.waypointId == HOME_WAYPOINT_ID || it.category.equals("HOME", ignoreCase = true)
+            }
+        }.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = null
+        )
+
+        reloadPassiveOverlays()
 
         viewModelScope.launch {
             tutorialMutex.withLock {
@@ -491,6 +588,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 bikes.forEach {
                     repository.deduplicateMaintenanceTasksForBike(it.id)
                 }
+            }
+            navigationController.restoreFromDatabaseIfActive()
+            if (telemetryPrefs.simulationModeEnabled && !isDemoMode.value) {
+                startDemoMode()
             }
         }
     }
@@ -835,12 +936,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         startOdoKm: Double,
         price: Double,
         type: String,
-        currencySymbol: String = "€"
+        currencySymbol: String = "€",
+        vehicleProfileType: String? = null,
+        tankCapacityLiters: Double? = null
     ) {
         viewModelScope.launch {
             val id = UUID.randomUUID().toString()
             val cleanMake = make.trim()
             val cleanModel = model.trim()
+            val resolvedProfile = VehicleProfileType.fromCode(vehicleProfileType, type)
             val newBike = MotorcycleEntity(
                 id = id,
                 name = name.trim().ifBlank { "$cleanMake $cleanModel".trim() },
@@ -856,14 +960,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 type = type.trim(),
                 startDateIso = LocalDate.now().format(DateTimeFormatter.ISO_DATE),
                 currencySymbol = currencySymbol.ifBlank { "€" },
+                vehicleProfileType = resolvedProfile.code,
+                tankCapacityLiters = tankCapacityLiters?.takeIf { it.isFinite() && it > 0.0 },
                 isActive = true
             )
             repository.clearActiveMotorcycles()
             repository.insertMotorcycle(newBike)
             val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
-            val defaultTasks = MotorcycleTemplateCatalog.buildStandardMaintenanceTasks(null, _appLanguage.value.code)
+            val defaultTasks = if (resolvedProfile == VehicleProfileType.CAR) {
+                MotorcycleTemplateCatalog.buildStandardCarMaintenanceTasks(null, _appLanguage.value.code)
+            } else {
+                MotorcycleTemplateCatalog.buildStandardMaintenanceTasks(null, _appLanguage.value.code)
+            }
             repository.insertMaintenanceTasks(toMaintenanceTaskEntities(defaultTasks, id, json))
-            repository.logActivity(id, "SYSTEM", "Motorcycle Created", "Added ${newBike.displayName}")
+            repository.logActivity(id, "SYSTEM", "Vehicle Created", "Added ${newBike.displayName} (${resolvedProfile.code})")
         }
     }
 
@@ -1064,7 +1174,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val updatedSpecsJson = template.technicalSpecs?.let { json.encodeToString(it) } ?: currentActive.technicalSpecsJson
                 repository.updateMotorcycle(
                     currentActive.copy(
-                        technicalSpecsJson = updatedSpecsJson
+                        technicalSpecsJson = updatedSpecsJson,
+                        vehicleProfileType = template.motorcycle.vehicleProfileType,
+                        tankCapacityLiters = template.motorcycle.tankCapacityLiters ?: currentActive.tankCapacityLiters
                     )
                 )
                 repository.logActivity(
@@ -1088,6 +1200,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     manualAdjustmentOffsetKm = template.motorcycle.manualAdjustmentOffsetKm,
                     technicalSpecsJson = template.technicalSpecs?.let { json.encodeToString(it) } ?: "{}",
                     startDateIso = LocalDate.now().format(DateTimeFormatter.ISO_DATE),
+                    type = template.motorcycle.type,
+                    vehicleProfileType = template.motorcycle.vehicleProfileType,
+                    tankCapacityLiters = template.motorcycle.tankCapacityLiters,
                     isActive = true
                 )
                 repository.insertMotorcycle(bikeEntity)
@@ -1099,10 +1214,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
 
-            val standardTasks = MotorcycleTemplateCatalog.buildStandardMaintenanceTasks(
-                template.technicalSpecs,
-                _appLanguage.value.code
-            )
+            val standardTasks = if (template.motorcycle.vehicleProfileType.equals("CAR", ignoreCase = true)) {
+                MotorcycleTemplateCatalog.buildStandardCarMaintenanceTasks(
+                    template.technicalSpecs,
+                    _appLanguage.value.code
+                )
+            } else {
+                MotorcycleTemplateCatalog.buildStandardMaintenanceTasks(
+                    template.technicalSpecs,
+                    _appLanguage.value.code
+                )
+            }
             val taskEntities = toMaintenanceTaskEntities(standardTasks, targetBikeId, json)
             repository.insertMaintenanceTasks(taskEntities)
             repository.deduplicateMaintenanceTasksForBike(targetBikeId)
@@ -1110,36 +1232,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // --- Simulator & Demo Mode ---
-    private val simulatorEngine = RideSimulatorEngine()
-    private var simulatorJob: Job? = null
-    private val _isDemoMode = MutableStateFlow(false)
-    val isDemoMode: StateFlow<Boolean> = _isDemoMode.asStateFlow()
+    val isDemoMode: StateFlow<Boolean> = coordinator.isDemoMode
+    val liveTelemetryState: StateFlow<LiveTelemetryState> = coordinator.liveTelemetryState
 
-    val liveTelemetryState: StateFlow<LiveTelemetryState> = combine(
-        TelemetryForegroundService.state,
-        simulatorEngine.simState,
-        _isDemoMode
-    ) { realState, simState, demoMode ->
-        if (demoMode) simState else realState
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5000),
-        initialValue = LiveTelemetryState()
-    )
+    fun startDemoMode() = coordinator.startDemoMode()
 
-    fun startDemoMode() {
-        _isDemoMode.value = true
-        simulatorJob?.cancel()
-        simulatorJob = viewModelScope.launch {
-            simulatorEngine.startSimulation()
-        }
-    }
-
-    fun stopDemoMode() {
-        simulatorJob?.cancel()
-        simulatorEngine.stopSimulation()
-        _isDemoMode.value = false
-    }
+    fun stopDemoMode() = coordinator.stopDemoMode()
 
     fun pauseRide() {
         val intent = android.content.Intent(getApplication(), TelemetryForegroundService::class.java).apply {
@@ -1232,5 +1330,177 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 lastLoggedServiceId = null
             }
         }
+    }
+
+    // --- Settings, Offline Maps, Route Planning, Live Navigation, Offroad & Android Auto ---
+    fun updateSettings(block: (TelemetryPreferences) -> Unit) {
+        block(telemetryPrefs)
+        telemetryPrefs.refreshFlow()
+        _appLanguage.value = AppLang.fromCode(telemetryPrefs.appLanguageCode)
+    }
+
+    fun setAvoidBorderCrossings(enabled: Boolean) {
+        updateSettings { it.avoidBorderCrossings = enabled }
+    }
+
+    fun saveLastKnownGps(lat: Double, lon: Double) = telemetryPrefs.saveLastKnownGps(lat, lon)
+
+    fun reloadPassiveOverlays() = coordinator.reloadPassiveOverlays()
+
+    fun togglePassiveOverlayVisibility(overlayId: String) = coordinator.togglePassiveOverlayVisibility(overlayId)
+
+    fun savePlannedRoute(route: ComputedRoute, vehicleProfile: String, note: String = "") {
+        viewModelScope.launch {
+            val jsonCodec = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+            val entity = PlannedRouteEntity(
+                routeId = route.routeId,
+                name = route.name.ifBlank { "Route" },
+                targetVehicleProfile = vehicleProfile,
+                routingProfile = route.profileCode,
+                waypointsJson = jsonCodec.encodeToString(route.waypoints),
+                shapingPointsJson = jsonCodec.encodeToString(route.waypoints.filter { it.isShapingPoint }),
+                legsJson = jsonCodec.encodeToString(route.legs),
+                encodedPolyline = route.encodedPolyline,
+                distanceMeters = route.distanceMeters,
+                durationSeconds = route.durationSeconds,
+                elevationGainMeters = route.elevationGainMeters,
+                note = note,
+                updatedAtEpochMs = System.currentTimeMillis(),
+                isDeleted = false
+            )
+            repository.upsertPlannedRoute(entity)
+            DriveSyncScheduler.syncNow(getApplication())
+        }
+    }
+
+    fun deletePlannedRoute(routeId: String) {
+        viewModelScope.launch {
+            repository.softDeletePlannedRoute(routeId, System.currentTimeMillis())
+            DriveSyncScheduler.syncNow(getApplication())
+        }
+    }
+
+    fun saveWaypoint(name: String, lat: Double, lon: Double, category: String = "WAYPOINT", note: String = "") {
+        viewModelScope.launch {
+            repository.upsertSavedWaypoint(
+                SavedWaypointEntity(
+                    waypointId = UUID.randomUUID().toString(),
+                    name = name.ifBlank { "Waypoint" },
+                    latitude = lat,
+                    longitude = lon,
+                    category = category,
+                    note = note,
+                    updatedAtEpochMs = System.currentTimeMillis(),
+                    isDeleted = false
+                )
+            )
+            DriveSyncScheduler.syncNow(getApplication())
+        }
+    }
+
+    fun saveHomeLocation(lat: Double, lon: Double, name: String = "Home", note: String = "") {
+        viewModelScope.launch {
+            repository.upsertSavedWaypoint(
+                SavedWaypointEntity(
+                    waypointId = HOME_WAYPOINT_ID,
+                    name = name.ifBlank { "Home" },
+                    latitude = lat,
+                    longitude = lon,
+                    category = "HOME",
+                    note = note,
+                    updatedAtEpochMs = System.currentTimeMillis(),
+                    isDeleted = false
+                )
+            )
+            DriveSyncScheduler.syncNow(getApplication())
+        }
+    }
+
+    fun deleteSavedWaypoint(waypointId: String) {
+        viewModelScope.launch {
+            repository.softDeleteSavedWaypoint(waypointId)
+            DriveSyncScheduler.syncNow(getApplication())
+        }
+    }
+
+    fun triggerImmediateDriveSync() {
+        DriveSyncScheduler.syncNow(getApplication())
+    }
+
+    fun startNavigation(route: ComputedRoute) {
+        val bikeId = activeMotorcycle.value?.id.orEmpty()
+        viewModelScope.launch {
+            navigationController.startNavigation(route, bikeId)
+        }
+    }
+
+    fun stopNavigation() {
+        viewModelScope.launch {
+            navigationController.stopNavigation(stopTelemetryRecording = true)
+        }
+    }
+
+    fun setControllerContext(ctx: ControllerContext) {
+        _activeControllerContext.value = ctx
+    }
+
+    fun dispatchHardwareKeyEvent(keyCode: Int, action: Int, repeatCount: Int, eventTimeMs: Long): Boolean {
+        val evt = keyEventMapper.handleKeyEvent(
+            keyCode = keyCode,
+            action = action,
+            repeatCount = repeatCount,
+            eventTimeMs = eventTimeMs,
+            activeContext = _activeControllerContext.value
+        ) ?: return false
+
+        when (evt.action) {
+            ControllerAction.RAIN_LOCK_TOGGLE -> navigationController.toggleRainLock()
+            ControllerAction.TRIP1_RESET -> navigationController.resetTrip1()
+            ControllerAction.TRIP2_PLUS -> navigationController.adjustTrip2(0.1)
+            ControllerAction.TRIP2_MINUS -> navigationController.adjustTrip2(-0.1)
+            else -> {}
+        }
+        _controllerEvents.tryEmit(evt)
+        return true
+    }
+
+    fun dismissCrashAlert() {
+        val intent = Intent(getApplication(), TelemetryForegroundService::class.java).apply {
+            action = TelemetryForegroundService.ACTION_DISMISS_CRASH
+        }
+        try {
+            getApplication<Application>().startService(intent)
+        } catch (_: Exception) {
+        }
+    }
+
+    fun sendCrashSosSms(lat: Double, lon: Double) {
+        val phone = telemetryPrefs.sosContactNumber.trim()
+        if (phone.isBlank()) return
+        val msg = "SOS KurveCounter! Crash detected at https://maps.google.com/?q=$lat,$lon"
+        val hasSms = ContextCompat.checkSelfPermission(getApplication(), Manifest.permission.SEND_SMS) ==
+            PackageManager.PERMISSION_GRANTED
+        if (hasSms) {
+            try {
+                @Suppress("DEPRECATION")
+                SmsManager.getDefault().sendTextMessage(phone, null, msg, null, null)
+                dismissCrashAlert()
+                return
+            } catch (_: Exception) {
+            }
+        }
+        try {
+            val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:$phone")).apply {
+                putExtra("sms_body", msg)
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+            }
+            getApplication<Application>().startActivity(intent)
+        } catch (_: Exception) {
+        }
+        dismissCrashAlert()
+    }
+
+    companion object {
+        const val HOME_WAYPOINT_ID = "kurve_home_waypoint"
     }
 }

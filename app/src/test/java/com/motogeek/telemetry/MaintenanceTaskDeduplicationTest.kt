@@ -311,6 +311,20 @@ class MaintenanceTaskDeduplicationTest {
 
         override fun getAvgFuelConsumption(motorcycleId: String): Flow<Double?> =
             flowOf(0.0)
+
+        override suspend fun upsertActiveNavigationState(state: ActiveNavigationStateEntity) {}
+        override suspend fun getActiveNavigationState(id: String): ActiveNavigationStateEntity? = null
+        override fun getActiveNavigationStateFlow(id: String): Flow<ActiveNavigationStateEntity?> = flowOf(null)
+        override suspend fun clearActiveNavigationState() {}
+        override suspend fun upsertPlannedRoute(route: PlannedRouteEntity) {}
+        override fun getActivePlannedRoutesFlow(): Flow<List<PlannedRouteEntity>> = flowOf(emptyList())
+        override suspend fun getActivePlannedRoutesList(): List<PlannedRouteEntity> = emptyList()
+        override suspend fun getPlannedRouteById(routeId: String): PlannedRouteEntity? = null
+        override suspend fun softDeletePlannedRoute(routeId: String, updatedAtMs: Long) {}
+        override suspend fun upsertSavedWaypoint(waypoint: SavedWaypointEntity) {}
+        override fun getActiveSavedWaypointsFlow(): Flow<List<SavedWaypointEntity>> = flowOf(emptyList())
+        override suspend fun getActiveSavedWaypointsList(): List<SavedWaypointEntity> = emptyList()
+        override suspend fun softDeleteSavedWaypoint(waypointId: String, updatedAtMs: Long) {}
     }
 
     private val json = Json {

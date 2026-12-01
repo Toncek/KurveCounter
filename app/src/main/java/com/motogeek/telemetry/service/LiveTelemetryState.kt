@@ -1,9 +1,12 @@
 package com.motogeek.telemetry.service
 
+import com.motogeek.telemetry.data.local.VehicleProfileType
+
 data class LiveTelemetryState(
     val isRiding: Boolean = false,
     val isMonitoringStandby: Boolean = false,
     val isPaused: Boolean = false,
+    val vehicleProfileType: String = VehicleProfileType.MOTO_ROAD.code,
     val leanAngleDeg: Double = 0.0,
     val manualLeanOffsetDeg: Double = 0.0,
     val peakLeanLeftDeg: Double = 0.0,
@@ -21,5 +24,11 @@ data class LiveTelemetryState(
     val startOnBoot: Boolean = false,
     val currentRollRateDegPerSec: Double = 0.0,
     val peakRollRateDegPerSec: Double = 0.0,
-    val lastCornerScore: Double = 0.0
+    val lastCornerScore: Double = 0.0,
+    val latitude: Double = 0.0,
+    val longitude: Double = 0.0,
+    val altitudeMeters: Double = 0.0,
+    val bearingDeg: Double = 0.0,
+    val pitchDeg: Double = 0.0,
+    val crashDetectedEpochMs: Long? = null
 )

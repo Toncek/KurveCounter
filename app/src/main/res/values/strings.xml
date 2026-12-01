@@ -1,3 +1,174 @@
 <resources>
     <string name="app_name">KurveCounter</string>
+
+    <!-- Navigation & Drawer -->
+    <string name="nav_home">Home</string>
+    <string name="nav_cockpit">Cockpit</string>
+    <string name="nav_map">Map</string>
+    <string name="nav_planner">Planner</string>
+    <string name="nav_service">Service</string>
+    <string name="nav_vehicle">Vehicle</string>
+    <string name="nav_analytics">Analytics</string>
+    <string name="nav_history">Ride History &amp; Heatmaps</string>
+    <string name="nav_offline_maps">Offline OSM Maps</string>
+    <string name="nav_settings">Settings</string>
+    <string name="nav_fuel">Fuel &amp; Consumption</string>
+    <string name="nav_parts">Parts &amp; Mods</string>
+    <string name="nav_reminders">Service Reminders</string>
+    <string name="nav_export">Digital Service Book &amp; Export</string>
+    <string name="nav_backup">JSON &amp; Cloud Backup</string>
+    <string name="nav_logs">Activity Timeline (Logs)</string>
+    <string name="nav_about">Sensor Diagnostics &amp; About</string>
+    <string name="action_back">Back</string>
+    <string name="action_menu">Menu</string>
+    <string name="action_save">Save</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_delete">Delete</string>
+
+    <!-- Vehicle Profiles -->
+    <string name="profile_moto_road">Road Motorcycle</string>
+    <string name="profile_moto_offroad">OffRoad</string>
+    <string name="profile_car">Car / Automobile</string>
+    <string name="label_vehicle_profile">Vehicle Profile</string>
+    <string name="label_tank_capacity">Tank Capacity (L)</string>
+
+    <!-- Settings Sections -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_section_units">Units &amp; Localization</string>
+    <string name="settings_section_sync">Account, Backup &amp; Sync</string>
+    <string name="settings_section_automation">Auto-Connect &amp; Start (BT / Android Auto)</string>
+    <string name="settings_section_navigation">Navigation, Maps &amp; GPX</string>
+    <string name="settings_section_display">Display, Orientation &amp; Inputs</string>
+
+    <!-- Telemetry & Cockpit -->
+    <string name="telemetry_channel_name">Telemetry Service</string>
+    <string name="telemetry_notif_title">KurveCounter Telemetry Active</string>
+    <string name="telemetry_notif_standby">Standby: Auto-start &gt; 20 km/h • Auto-stop 5m ≤ 5 km/h</string>
+    <string name="telemetry_notif_recording">Recording live telemetry &amp; GPX...</string>
+    <string name="bt_start_channel_name">Vehicle Auto-Start</string>
+    <string name="bt_start_notif_title">Vehicle Connected: %1$s</string>
+    <string name="bt_start_notif_body">Tap to start telemetry &amp; navigation ride.</string>
+    <string name="bt_start_action">Start Ride</string>
+
+    <!-- Navigation & Routing -->
+    <string name="nav_start">Start Navigation</string>
+    <string name="nav_stop">Stop Navigation</string>
+    <string name="nav_add_stop">+ Stop</string>
+    <string name="nav_insert_next">Insert Next</string>
+    <string name="nav_optimal_detour">Optimal Detour</string>
+    <string name="nav_poi_along_route">POI Along Route</string>
+    <string name="nav_search_along_route">Search Along Route</string>
+    <string name="nav_search_near_road">POIs Near Current Road</string>
+    <string name="nav_search_placeholder">Search city, address or POI…</string>
+    <string name="nav_navigate_here">Navigate Here</string>
+    <string name="nav_follow_on">Following GPS</string>
+    <string name="nav_follow_off">Free Pan</string>
+    <string name="nav_downloading_routing">Downloading local routing data (%1$s)…</string>
+    <string name="maps_rd5_explainer_title">What do .rd5 routing files mean?</string>
+    <string name="nav_recalculating">Recalculating route…</string>
+    <string name="nav_off_track_warning">Off-track alert (%1$d m)</string>
+    <string name="nav_fuel_range_warning">Fuel range (%1$d km) may not cover remaining route (%2$d km)</string>
+    <string name="nav_sharp_curve_warning">Sharp corner ahead — reduce entry speed</string>
+    <string name="nav_rain_lock_active">Rain Lock ON — Hold volume or lock icon to unlock</string>
+    <string name="nav_sos_countdown">Crash detected! Sending SOS in %1$ds</string>
+    <string name="nav_sos_cancel">I AM OK — CANCEL SOS</string>
+    <string name="nav_route_options">Route Options</string>
+    <string name="nav_preview_routes">Preview Routes</string>
+    <string name="nav_search_this_area">Search this area</string>
+    <string name="nav_show_list">List</string>
+    <string name="nav_show_map">Map</string>
+    <string name="nav_terrain_road">Road</string>
+    <string name="nav_terrain_paved">Paved</string>
+    <string name="nav_terrain_unpaved">Unpaved</string>
+    <string name="nav_terrain_enduro">OffRoad</string>
+    <string name="nav_bike_types_title">Motorbike Types (multi-select)</string>
+    <string name="nav_strict_road_badge">100% Road</string>
+    <string name="nav_longer_scenic_badge">+%1$s longer</string>
+    <string name="nav_point_icon">Point icon</string>
+    <string name="nav_auto_poi_title">Auto-Show Nearby POIs</string>
+    <string name="nav_auto_poi_subtitle">Automatically display selected categories on the map when nearby</string>
+    <string name="nav_auto_poi_radius">Nearby Radius</string>
+    <string name="nav_auto_poi_cached_hint">Fuel, Food, Coffee &amp; Viewpoints are auto-cached for instant loading</string>
+    <string name="nav_offline_poi_distance">Offline POI Cache Distance</string>
+    <string name="nav_offline_poi_sources_hint">Downloads from free OSM DBs + all local maps &amp; deduplicates</string>
+    <string name="nav_off_route_title">Off route (%1$d m)</string>
+    <string name="nav_off_route_rejoin">Rejoin Route</string>
+    <string name="nav_off_route_return">Return Back</string>
+    <string name="nav_off_route_new_route">New Route</string>
+    <string name="nav_off_route_skip_stop">Skip Stop</string>
+    <string name="nav_off_route_keep">Keep Original</string>
+    <string name="nav_favorites_title">Favorites &amp; Own POIs</string>
+    <string name="nav_add_own_poi">Add Own POI</string>
+    <string name="nav_set_home">Set as Home</string>
+    <string name="nav_go_home">Home</string>
+    <string name="nav_opening_hours">Hours</string>
+    <string name="nav_border_warning_title">Route crosses border (%1$s)</string>
+    <string name="nav_border_warning_endpoints_diff">Destination is in another country (%1$s) — border crossing required</string>
+    <string name="nav_border_avoid_action">Don\'t allow cross border</string>
+    <string name="nav_border_avoid_enabled">No Borders</string>
+    <string name="nav_border_avoid_active_banner">Avoiding border crossings</string>
+    <string name="nav_border_avoid_impossible">No domestic-only route found without crossing (%1$s)</string>
+    <string name="nav_border_badge">Border: %1$s</string>
+    <string name="nav_direct_beeline_badge">Direct • No Road</string>
+    <string name="nav_nearby_trips">Nearby Trips</string>
+    <string name="nav_nearby_trips_subtitle">Auto-create scenic roundtrips from here</string>
+    <string name="nav_roundtrip_distance">Trip distance</string>
+    <string name="nav_roundtrip_style">Riding style</string>
+    <string name="nav_roundtrip_direction">Direction</string>
+    <string name="nav_roundtrip_generate">Create Roundtrips</string>
+    <string name="nav_roundtrip_shuffle">New Loops</string>
+    <string name="nav_roundtrip_stops">%1$d scenic stops</string>
+    <string name="nav_roundtrip_generating">Finding scenic stops &amp; building loops…</string>
+
+    <!-- Offline Maps -->
+    <string name="maps_import_pmtiles">Import .pmtiles File</string>
+    <string name="maps_mbtiles_unsupported">.mbtiles is not directly supported by MapLibre native PMTiles loader. Please convert or select a .pmtiles archive.</string>
+    <string name="maps_import_style">Import Map Style (.json)</string>
+    <string name="maps_import_gpx_layer">Add Passive GPX/KML Layer</string>
+    <string name="maps_switcher_title">Map Switcher</string>
+    <string name="maps_colors_title">Map Colors</string>
+    <string name="maps_reset_colors">Reset Colors</string>
+    <string name="maps_download_more">Download More Maps</string>
+    <string name="maps_options_title">Map Options</string>
+    <string name="maps_language_title">Map Label Language</string>
+    <string name="maps_theme_title">Render Theme</string>
+    <string name="maps_text_scale">Label Text Scale</string>
+    <string name="maps_import_theme">Import .xml Theme</string>
+
+    <!-- Android Auto -->
+    <string name="car_app_title">KurveCounter Navigation</string>
+    <string name="car_nav_channel_name">Android Auto Navigation</string>
+    <string name="car_no_active_route">No active route. Select a saved route or search POI.</string>
+    <string name="car_permission_needed">Location permission is required on your phone to navigate.</string>
+    <string name="car_saved_routes">Saved Routes</string>
+    <string name="car_poi_search">Nearby POI</string>
+    <string name="car_sim_mode">Demo Simulation</string>
+    <string name="car_stop_nav">Stop</string>
+    <string name="car_recenter">Recenter</string>
+    <string name="car_add_stop">Add Stop</string>
+    <string name="car_destination_reached">Destination reached</string>
+
+    <!-- Language Picker -->
+    <string name="lang_picker_title">Choose Language</string>
+    <string name="lang_picker_subtitle">Select your app, voice guidance, and AI prompt language.</string>
+    <string name="lang_picker_continue">Continue</string>
+    <string name="lang_picker_change_later">You can change the language anytime in Settings.</string>
+    <string name="lang_prompt_language_badge">AI prompt language: %1$s</string>
+
+    <!-- Road Trip Preview & Why This Route -->
+    <string name="roadtrip_why_this_route">Why This Route</string>
+    <string name="roadtrip_unique_roads">%1$d%% unique roads</string>
+    <string name="roadtrip_saddle_time">Saddle time</string>
+    <string name="roadtrip_total_with_breaks">With breaks</string>
+    <string name="roadtrip_stop_timeline">Trip Timeline &amp; Stops</string>
+    <string name="roadtrip_passby_highlights">Pass-by Highlights</string>
+    <string name="roadtrip_break_min">%1$d min break</string>
+    <string name="roadtrip_outbound_leg">Outbound</string>
+    <string name="roadtrip_return_leg">Return loop</string>
+    <string name="roadtrip_mode_distance">By Distance</string>
+    <string name="roadtrip_mode_duration">By Time</string>
+    <string name="roadtrip_main_destination">Optional destination (anchor)</string>
+    <string name="roadtrip_use_map_center">Use Map Center</string>
+    <string name="roadtrip_auto_scenic_anchor">Auto scenic destination</string>
+    <string name="roadtrip_finish_at">Finish at</string>
 </resources>
