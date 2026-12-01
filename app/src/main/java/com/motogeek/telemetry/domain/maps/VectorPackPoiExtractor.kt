@@ -1371,7 +1371,8 @@ class VectorPackPoiExtractor(
 
     private fun resolveSourceLabelForPoint(lat: Double, lon: Double): String {
         val matchingPack = offlineMapManager.getAllNativePackManifests().firstOrNull { m ->
-            lat in minOf(m.north, m.south)..maxOf(m.north, m.south) &&
+            (m.isComplete || m.completedBytes > 0L) &&
+                lat in minOf(m.north, m.south)..maxOf(m.north, m.south) &&
                 lon in minOf(m.west, m.east)..maxOf(m.west, m.east)
         }
         return if (matchingPack != null) {

@@ -535,6 +535,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
     // Inject offline Mapsforge .map + Vector Pack POI provider into OsmFreeSearchClient
     LaunchedEffect(Unit) {
         viewModel.osmFreeSearchClient.offlinePoiProvider = viewModel.offlineMapManager.offlinePoiProvider
+        viewModel.offlineMapManager.refreshNativeOfflinePacks()
     }
     LaunchedEffect(settings.poiCacheMaxMb) {
         withContext(Dispatchers.IO) {
@@ -4957,13 +4958,13 @@ private fun BoxScope.MapTopOverlays(
                     shadowElevation = 8.dp,
                     modifier = Modifier.weight(1f, fill = false)
                 ) {
-                    val menuBtnPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                    val menuBtnModifier = Modifier.heightIn(min = 38.dp)
+                    val menuBtnPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                    val menuBtnModifier = Modifier.heightIn(min = 34.dp)
                     Column(
                         modifier = Modifier
                             .padding(6.dp)
                             .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                        verticalArrangement = Arrangement.spacedBy(1.dp)
                     ) {
                         TextButton(onClick = onOpenNearbyTripsSheet, contentPadding = menuBtnPadding, modifier = menuBtnModifier) {
                             Icon(Icons.Default.Loop, contentDescription = null, tint = Color(0xFF00897B), modifier = Modifier.size(15.dp))

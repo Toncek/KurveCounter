@@ -26,6 +26,7 @@ import com.motogeek.telemetry.domain.maintenance.ServiceChecklistCatalog
 import com.motogeek.telemetry.domain.maintenance.TaskStatus
 import com.motogeek.telemetry.domain.maps.DecodedMvtFeature
 import com.motogeek.telemetry.domain.maps.MapStyleBuilder
+import com.motogeek.telemetry.domain.maps.MapsforgePoiExtractor
 import com.motogeek.telemetry.domain.maps.MvtTileDecoder
 import com.motogeek.telemetry.domain.maps.OfflineMapManager
 import com.motogeek.telemetry.domain.maps.VectorPackPoiExtractor
@@ -107,6 +108,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.*
 import org.junit.Test
+import org.mapsforge.core.model.Tag
 
 class NavigationAndVehicleFeaturesTest {
 
@@ -3651,5 +3653,90 @@ class NavigationAndVehicleFeaturesTest {
             radiusMeters = 30_000
         )
         assertTrue(overpassQuery.contains("out center tags 200;"))
+    }
+
+    @Test
+    fun testMapsforgeExtractBilingualNamesAndFormatBilingualPair() {
+        val enOnly = MapsforgePoiExtractor.extractBilingualNames(listOf(Tag("name", "en\bJi Ji")))
+        assertEquals("Ji Ji", enOnly.first)
+        assertEquals("Ji Ji", enOnly.second)
+        assertEquals("Ji Ji", PoiResultItem.formatBilingualPair(enOnly.first, enOnly.second))
+
+        val localAndLangs = MapsforgePoiExtractor.extractBilingualNames(
+            listOf(Tag("name", "คาเฟ่\ren\bMountain Coffee\rth\bคาเฟ่"))
+        )
+        assertEquals("คาเฟ่", localAndLangs.first)
+        assertEquals("Mountain Coffee", localAndLangs.second)
+        assertEquals("คาเฟ่ (Mountain Coffee)", PoiResultItem.formatBilingualPair(localAndLangs.first, localAndLangs.second))
+
+        val thAndEn = MapsforgePoiExtractor.extractBilingualNames(
+            listOf(Tag("name", "th\bอาหาร\ren\bFood stalls"))
+        )
+        assertEquals("อาหาร", thAndEn.first)
+        assertEquals("Food stalls", thAndEn.second)
+        assertEquals("อาหาร (Food stalls)", PoiResultItem.formatBilingualPair(thAndEn.first, thAndEn.second))
+
+        assertEquals("Ji Ji", PoiResultItem.formatBilingualPair("en", "Ji Ji"))
+        assertEquals("Ji Ji", PoiResultItem.formatBilingualPair("en (Ji Ji)", "Ji Ji"))
+        assertEquals("คาเฟ่ (Cafe)", PoiResultItem.formatBilingualPair("คาเฟ่", "Cafe"))
+    }
+
+    @Test
+    fun testPruneOrphanedManifestFilesAndCleanupStalePartFiles() {
+        val tempRoot = Files.createTempDirectory("offline_map_audit_test").toFile()
+        try {
+            val metaDir = File(tempRoot, "native_packs").apply { mkdirs() }
+            val liveFile = File(metaDir, "42.json").apply { writeText("{}") }
+            val orphanFile = File(metaDir, "99.json").apply { writeText("{}") }
+            val invalidNameFile = File(metaDir, "corrupt.json").apply { writeText("{}") }
+            val nonJsonFile = File(metaDir, "99.txt").apply { writeText("keep") }
+
+            val pruned = OfflineMapManager.pruneOrphanedManifestFiles(metaDir, setOf(42L))
+            assertEquals(setOf(99L), pruned)
+            assertTrue(liveFile.exists())
+            assertFalse(orphanFile.exists())
+            assertFalse(invalidNameFile.exists())
+            assertTrue(nonJsonFile.exists())
+
+            val mapsforgeDir = File(tempRoot, "mapsforge").apply { mkdirs() }
+            val nowMs = 1_000_000_000L
+            val maxAgeMs = 10L * 60L * 1000L
+            val stalePart = File(mapsforgeDir, "thailand.map.part").apply {
+                writeText("partial")
+                setLastModified(nowMs - maxAgeMs - 5_000L)
+            }
+            val staleZipPart = File(mapsforgeDir, "slovakia.map.zip.part").apply {
+                writeText("partial-zip")
+                setLastModified(nowMs - maxAgeMs)
+            }
+            val staleInFlight = File(mapsforgeDir, "austria.map.unzip.part").apply {
+                writeText("inflight")
+                setLastModified(nowMs - maxAgeMs - 60_000L)
+            }
+            val freshPart = File(mapsforgeDir, "czechia.map.part").apply {
+                writeText("fresh")
+                setLastModified(nowMs - 30_000L)
+            }
+            val completeMap = File(mapsforgeDir, "thailand.map").apply {
+                writeText("complete")
+                setLastModified(nowMs - maxAgeMs - 60_000L)
+            }
+
+            val deletedCount = OfflineMapManager.cleanupStalePartFilesInDir(
+                dir = mapsforgeDir,
+                keyPrefix = "mapsforge",
+                inFlightKeys = setOf("mapsforge:austria.map"),
+                maxAgeMs = maxAgeMs,
+                nowMs = nowMs
+            )
+            assertEquals(2, deletedCount)
+            assertFalse(stalePart.exists())
+            assertFalse(staleZipPart.exists())
+            assertTrue(staleInFlight.exists())
+            assertTrue(freshPart.exists())
+            assertTrue(completeMap.exists())
+        } finally {
+            tempRoot.deleteRecursively()
+        }
     }
 }

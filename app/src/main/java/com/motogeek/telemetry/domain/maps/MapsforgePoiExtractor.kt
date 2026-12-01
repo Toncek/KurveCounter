@@ -739,6 +739,7 @@ class MapsforgePoiExtractor(
             var localName = ""
             var englishName: String? = null
             var latinName: String? = null
+            var fallbackLangName: String? = null
 
             for (tag in tags) {
                 val k = tag.key ?: continue
@@ -748,15 +749,22 @@ class MapsforgePoiExtractor(
                     "name" -> {
                         if (v.contains('\r') || v.contains('\b')) {
                             val parts = v.split('\r')
-                            if (localName.isBlank()) localName = parts.firstOrNull()?.substringBefore('\b')?.trim().orEmpty()
-                            for (part in parts.drop(1)) {
+                            for (part in parts) {
                                 val sep = part.indexOf('\b')
                                 if (sep > 0) {
                                     val lang = part.substring(0, sep).trim().lowercase(Locale.US)
                                     val txt = part.substring(sep + 1).trim()
                                     if (txt.isNotEmpty()) {
-                                        if (lang == "en" && englishName == null) englishName = txt
-                                        else if (lang == "latin" && latinName == null) latinName = txt
+                                        when (lang) {
+                                            "en" -> if (englishName == null) englishName = txt
+                                            "latin" -> if (latinName == null) latinName = txt
+                                            else -> if (fallbackLangName == null) fallbackLangName = txt
+                                        }
+                                    }
+                                } else if (sep < 0) {
+                                    val plain = part.trim()
+                                    if (plain.isNotEmpty() && localName.isBlank()) {
+                                        localName = plain
                                     }
                                 }
                             }
@@ -768,6 +776,9 @@ class MapsforgePoiExtractor(
                     "name:latin" -> if (latinName == null) latinName = v
                     "brand" -> if (localName.isBlank()) localName = v
                 }
+            }
+            if (localName.isBlank()) {
+                localName = fallbackLangName ?: englishName ?: latinName ?: ""
             }
             return localName to (englishName ?: latinName)
         }

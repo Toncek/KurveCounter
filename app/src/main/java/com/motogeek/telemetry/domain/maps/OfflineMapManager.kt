@@ -860,7 +860,17 @@ class OfflineMapManager(private val context: Context) {
         return file?.let { mapsforgeTileServer.readMapMetadata(it) }
     }
 
+    internal fun cleanupStalePartFiles(maxAgeMs: Long = 10L * 60L * 1000L): Int {
+        val inFlight = inFlightFileTargets.toSet()
+        return cleanupStalePartFilesInDir(mapsforgeDir(), "mapsforge", inFlight, maxAgeMs) +
+            cleanupStalePartFilesInDir(pmtilesDir(), "pmtiles", inFlight, maxAgeMs)
+    }
+
     fun listLocalMapEntries(): List<OfflineMapFileEntry> {
+        try {
+            cleanupStalePartFiles()
+        } catch (_: Exception) {
+        }
         val entries = mutableListOf<OfflineMapFileEntry>()
         mapsforgeDir().listFiles()?.filter { it.isFile && it.name.endsWith(".map", true) && it.length() > 0L }?.forEach { f ->
             entries.add(
@@ -2184,6 +2194,15 @@ class OfflineMapManager(private val context: Context) {
         offlineManager.listOfflineRegions(object : OfflineManager.ListOfflineRegionsCallback {
             override fun onList(offlineRegions: Array<OfflineRegion>?) {
                 val regions = offlineRegions.orEmpty()
+                val liveIds = regions.map { it.id }.toSet()
+                pruneOrphanedManifestFiles(nativePacksMetaDir(), liveIds)
+                val prefs = TelemetryPreferences(context)
+                if (prefs.selectedMapSourceId.startsWith("OFFLINE_NATIVE_PACK:")) {
+                    val selectedRegionId = prefs.selectedMapSourceId.removePrefix("OFFLINE_NATIVE_PACK:").toLongOrNull()
+                    if (selectedRegionId == null || selectedRegionId !in liveIds) {
+                        prefs.selectedMapSourceId = ""
+                    }
+                }
                 if (regions.isEmpty()) {
                     _nativePacks.value = emptyList()
                     return
@@ -2601,6 +2620,45 @@ class OfflineMapManager(private val context: Context) {
         val OVERLAY_PALETTE = listOf("#00E5FF", "#FFEA00", "#00E676", "#FF4081", "#B388FF")
 
         val CONTINENT_FILTERS = listOf("All", "Europe", "Asia", "Africa", "Americas", "Oceania")
+
+        internal fun pruneOrphanedManifestFiles(metaDir: File, liveRegionIds: Set<Long>): Set<Long> {
+            val files = metaDir.listFiles() ?: return emptySet()
+            val deletedIds = mutableSetOf<Long>()
+            for (file in files) {
+                if (!file.isFile || !file.name.endsWith(".json", ignoreCase = true)) continue
+                val id = file.nameWithoutExtension.toLongOrNull()
+                if (id == null || id !in liveRegionIds) {
+                    if (file.delete() && id != null) {
+                        deletedIds.add(id)
+                    }
+                }
+            }
+            return deletedIds
+        }
+
+        internal fun cleanupStalePartFilesInDir(
+            dir: File,
+            keyPrefix: String,
+            inFlightKeys: Set<String>,
+            maxAgeMs: Long,
+            nowMs: Long = System.currentTimeMillis()
+        ): Int {
+            val files = dir.listFiles() ?: return 0
+            var deleted = 0
+            for (file in files) {
+                if (!file.isFile || !file.name.endsWith(".part", ignoreCase = true)) continue
+                if ((nowMs - file.lastModified()) < maxAgeMs) continue
+                val baseName = file.name.lowercase(Locale.US)
+                    .removeSuffix(".unzip.part")
+                    .removeSuffix(".zip.part")
+                    .removeSuffix(".part")
+                val targetKey = "$keyPrefix:$baseName"
+                if (targetKey !in inFlightKeys && file.delete()) {
+                    deleted++
+                }
+            }
+            return deleted
+        }
 
         fun estimatePyramidTileCount(
             north: Double,

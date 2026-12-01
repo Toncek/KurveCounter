@@ -98,9 +98,30 @@ data class PoiResultItem(
     }
 
     companion object {
+        private val BARE_LANG_PREFIXES = setOf(
+            "en", "th", "sk", "cs", "de", "fr", "es", "it", "pl", "ru",
+            "ja", "zh", "ko", "vi", "ar", "nl", "pt", "hu", "uk", "ro",
+            "hr", "sl", "bg", "el", "tr", "id", "ms", "latin", "int"
+        )
+
         fun formatBilingualPair(localName: String?, englishName: String?, fallback: String = ""): String {
-            val local = localName?.trim().orEmpty()
             val en = englishName?.trim().orEmpty()
+            var local = localName?.trim().orEmpty()
+            if (en.isNotEmpty() && local.isNotEmpty()) {
+                val lowerLocal = local.lowercase(Locale.US)
+                if (lowerLocal in BARE_LANG_PREFIXES) {
+                    local = ""
+                } else {
+                    val parenStart = local.indexOf(" (")
+                    if (parenStart > 0 && local.endsWith(")")) {
+                        val prefix = lowerLocal.substring(0, parenStart).trim()
+                        val inner = local.substring(parenStart + 2, local.length - 1).trim()
+                        if (prefix in BARE_LANG_PREFIXES && inner.equals(en, ignoreCase = true)) {
+                            local = ""
+                        }
+                    }
+                }
+            }
             return when {
                 local.isNotEmpty() && en.isNotEmpty() &&
                     !local.equals(en, ignoreCase = true) &&
