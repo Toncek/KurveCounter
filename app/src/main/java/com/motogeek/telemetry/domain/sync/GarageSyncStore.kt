@@ -12,6 +12,7 @@ import java.util.UUID
 
 internal const val MAX_SYNC_STATE_CHUNK_CHARS = 450_000
 internal const val CHUNK_MANIFEST_PREFIX = "__CHUNKED__:"
+internal const val CURRENT_SYNC_SCHEMA_VERSION = 1
 
 internal data class SyncTable(val name: String, val keys: List<String>, val numeric: Boolean = false)
 
@@ -111,6 +112,7 @@ internal object GarageSyncSchemaProjection {
         key: String,
         row: SyncRow,
         expected: Map<String, SyncColumnMeta>,
+        allowUnknownColumns: Boolean = false,
         identityFn: (SyncTable, Map<String, JsonElement>) -> String
     ) {
         require(key == row.key && row.id.isNotBlank()) { "Invalid sync identity" }
@@ -144,7 +146,10 @@ internal object GarageSyncSchemaProjection {
         row.fields.forEach { (name, field) ->
             require(field.value is JsonPrimitive) { "Invalid sync value" }
             require(field.version.clock >= 0 && field.version.clock < Long.MAX_VALUE - 1) { "Invalid sync version" }
-            expected[name]?.let { col ->
+            val col = expected[name]
+            if (col == null) {
+                require(allowUnknownColumns) { "Unexpected sync column: $name" }
+            } else {
                 require(!col.notNull || field.value != JsonNull) { "Missing required sync value" }
             }
         }
@@ -357,11 +362,19 @@ class GarageSyncStore(private val database: MotoGeekDatabase) {
         schemaColumns: Map<String, Map<String, SyncColumnMeta>>,
         document: GarageSyncDocument
     ) {
-        require(document.schemaVersion == 1) { "Update the app to sync this garage" }
+        require(document.schemaVersion == CURRENT_SYNC_SCHEMA_VERSION) { "Update the app to sync this garage" }
+        val allowUnknownColumns = document.schemaVersion > CURRENT_SYNC_SCHEMA_VERSION
         document.rows.forEach { (key, row) ->
             val table = garageSyncTables.firstOrNull { it.name == row.table } ?: error("Unsupported sync table")
             val expected = GarageSyncSchemaProjection.expectedColumns(table, schemaColumns.getValue(row.table))
-            GarageSyncSchemaProjection.validateRow(table, key, row, expected, ::identity)
+            GarageSyncSchemaProjection.validateRow(
+                table = table,
+                key = key,
+                row = row,
+                expected = expected,
+                allowUnknownColumns = allowUnknownColumns,
+                identityFn = ::identity
+            )
         }
     }
 

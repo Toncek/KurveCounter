@@ -128,13 +128,43 @@ class GarageSyncMergeTest {
                 "futureFeatureFlag" to SyncField(JsonPrimitive("v5-only"), v)
             )
         )
-        GarageSyncSchemaProjection.validateRow(table, row.key, row, expected) { t, vals ->
+        GarageSyncSchemaProjection.validateRow(
+            table = table,
+            key = row.key,
+            row = row,
+            expected = expected,
+            allowUnknownColumns = true
+        ) { t, vals ->
             vals.getValue(t.keys.single()).jsonPrimitive.content
         }
         val projected = GarageSyncSchemaProjection.projectForLocal(table, row.values(), expected, fillMissing = true)
         assertEquals(setOf("id", "name"), projected.keys)
         assertFalse("futureFeatureFlag" in projected)
         assertTrue("futureFeatureFlag" in row.fields)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun sameSchemaVersionRejectsUnexpectedColumns() {
+        val table = garageSyncTables.first { it.name == "motorcycles" }
+        val localCols = mapOf(
+            "id" to SyncColumnMeta("id", "TEXT", notNull = true),
+            "name" to SyncColumnMeta("name", "TEXT", notNull = true),
+            "isActive" to SyncColumnMeta("isActive", "INTEGER", notNull = true)
+        )
+        val expected = GarageSyncSchemaProjection.expectedColumns(table, localCols)
+        val v = SyncVersion(1000L, "corrupt-device")
+        val row = SyncRow(
+            table = "motorcycles",
+            id = "bike-1",
+            fields = mapOf(
+                "id" to SyncField(JsonPrimitive("bike-1"), v),
+                "name" to SyncField(JsonPrimitive("MT-09"), v),
+                "unexpectedColumn" to SyncField(JsonPrimitive("bad"), v)
+            )
+        )
+        GarageSyncSchemaProjection.validateRow(table, row.key, row, expected) { t, vals ->
+            vals.getValue(t.keys.single()).jsonPrimitive.content
+        }
     }
 
     @Test fun crossVersionMissingColumnsAreFilledWithSafeDefaultsLocally() {
