@@ -3,7 +3,6 @@ package com.motogeek.telemetry.service
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
-import android.os.Build
 
 enum class NetworkCheckResult {
     ALLOWED,
@@ -21,16 +20,9 @@ object NetworkPolicyGuard {
         return try {
             val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
                 ?: return false
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                val active = cm.activeNetwork ?: return false
-                val capabilities = cm.getNetworkCapabilities(active) ?: return false
-                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
-            } else {
-                @Suppress("DEPRECATION")
-                cm.activeNetworkInfo?.let { info ->
-                    info.isConnected && info.type == ConnectivityManager.TYPE_WIFI
-                } ?: false
-            }
+            val active = cm.activeNetwork ?: return false
+            val capabilities = cm.getNetworkCapabilities(active) ?: return false
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
         } catch (_: Exception) {
             false
         }

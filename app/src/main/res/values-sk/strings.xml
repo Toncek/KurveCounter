@@ -82,7 +82,7 @@
     <string name="nav_terrain_unpaved">Šotolina</string>
     <string name="nav_terrain_enduro">OffRoad</string>
     <string name="nav_bike_types_title">Typy motorky (viac možností)</string>
-    <string name="nav_strict_road_badge">100% Cesta</string>
+    <string name="nav_strict_road_badge" formatted="false">100% Cesta</string>
     <string name="nav_longer_scenic_badge">+%1$s dlhšia</string>
     <string name="nav_point_icon">Ikona bodu</string>
     <string name="nav_auto_poi_title">Automaticky zobraziť blízke POI</string>

@@ -67,10 +67,6 @@ object BluetoothAutoStartManager {
         onIntentSenderReady: (IntentSender) -> Unit,
         onFailure: (String) -> Unit
     ) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
-            onFailure("CompanionDeviceManager requires Android 8+")
-            return
-        }
         val cdm = context.getSystemService(Context.COMPANION_DEVICE_SERVICE) as? CompanionDeviceManager
         if (cdm == null) {
             onFailure("CompanionDeviceManager unavailable")

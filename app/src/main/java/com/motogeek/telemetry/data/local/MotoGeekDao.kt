@@ -45,8 +45,11 @@ interface MotoGeekDao {
     @Query("UPDATE motorcycles SET accumulatedTrackedKm = accumulatedTrackedKm + :distanceKm WHERE id = :id")
     suspend fun addAccumulatedTrackedKm(id: String, distanceKm: Double)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertRideSession(rideSession: RideSessionEntity): Long
+
+    @Update
+    suspend fun updateRideSession(rideSession: RideSessionEntity)
 
     @Query("SELECT * FROM ride_sessions WHERE rideId = :rideId")
     suspend fun getRideSessionById(rideId: Long): RideSessionEntity?

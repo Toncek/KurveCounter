@@ -1,10 +1,17 @@
 package com.motogeek.telemetry.data.local
 
+import androidx.room.withTransaction
 import com.motogeek.telemetry.domain.maintenance.ServiceTaskDeduplicator
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 
-class MotoGeekRepository(val dao: MotoGeekDao) {
+class MotoGeekRepository(
+    val dao: MotoGeekDao,
+    private val database: MotoGeekDatabase? = null
+) {
+    suspend fun <R> runInTransaction(block: suspend () -> R): R =
+        database?.withTransaction(block) ?: block()
+
     fun getAllMotorcycles(): Flow<List<MotorcycleEntity>> = dao.getAllMotorcycles()
 
     suspend fun getActiveMotorcycle(): MotorcycleEntity? = dao.getActiveMotorcycle()
@@ -18,8 +25,10 @@ class MotoGeekRepository(val dao: MotoGeekDao) {
     }
 
     suspend fun selectActiveMotorcycle(motorcycleId: String) {
-        dao.clearActiveMotorcycles()
-        dao.setActiveMotorcycle(motorcycleId)
+        runInTransaction {
+            dao.clearActiveMotorcycles()
+            dao.setActiveMotorcycle(motorcycleId)
+        }
     }
 
     suspend fun insertMotorcycle(motorcycle: MotorcycleEntity) {
@@ -69,6 +78,10 @@ class MotoGeekRepository(val dao: MotoGeekDao) {
         return dao.insertRideSession(rideSession)
     }
 
+    suspend fun updateRideSession(rideSession: RideSessionEntity) {
+        dao.updateRideSession(rideSession)
+    }
+
     suspend fun insertCornerEvents(cornerEvents: List<CornerEventEntity>) {
         dao.insertCornerEvents(cornerEvents)
     }
@@ -109,7 +122,7 @@ class MotoGeekRepository(val dao: MotoGeekDao) {
         return dao.getMaintenanceTasksForMotorcycleFlow(motorcycleId)
     }
 
-    suspend fun deduplicateMaintenanceTasksForBike(motorcycleId: String): Int {
+    suspend fun deduplicateMaintenanceTasksForBike(motorcycleId: String): Int = runInTransaction {
         val currentTasks = dao.getMaintenanceTasksForMotorcycle(motorcycleId)
         val result = ServiceTaskDeduplicator.deduplicateTasks(currentTasks)
         for (taskId in result.removedTaskIds) {
@@ -129,7 +142,7 @@ class MotoGeekRepository(val dao: MotoGeekDao) {
                 dao.updateServiceLog(remapped)
             }
         }
-        return result.removedTaskIds.size
+        result.removedTaskIds.size
     }
 
     // --- Service Logs ---

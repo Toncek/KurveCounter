@@ -61,8 +61,9 @@ class KurveAppCoordinator private constructor(context: Context) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
+    private val database = MotoGeekDatabase.getDatabase(appContext)
     val telemetryPrefs = TelemetryPreferences(appContext)
-    val repository = MotoGeekRepository(MotoGeekDatabase.getDatabase(appContext).motoGeekDao())
+    val repository = MotoGeekRepository(database.motoGeekDao(), database)
     val offlineMapManager = OfflineMapManager(appContext)
     val routePlannerEngine = RoutePlannerEngine(appContext)
     val navigationController = ActiveNavigationController(appContext, repository)

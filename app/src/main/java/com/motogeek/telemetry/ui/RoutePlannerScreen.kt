@@ -759,7 +759,7 @@ fun RoutePlannerScreen(viewModel: MainViewModel, navController: NavController) {
                                             fontWeight = FontWeight.SemiBold
                                         )
                                         Text(
-                                            text = "${pinCat.label(isSk)} • ${String.format("%.4f", wp.latitude)}, ${String.format("%.4f", wp.longitude)}",
+                                            text = "${pinCat.label(isSk)} • ${String.format(java.util.Locale.US, "%.4f", wp.latitude)}, ${String.format(java.util.Locale.US, "%.4f", wp.longitude)}",
                                             color = Color.Gray,
                                             fontSize = 10.sp
                                         )

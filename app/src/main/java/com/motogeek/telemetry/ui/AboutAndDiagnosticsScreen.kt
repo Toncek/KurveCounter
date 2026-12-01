@@ -139,7 +139,7 @@ fun AboutAndDiagnosticsScreen(viewModel: MainViewModel, navController: NavContro
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        DiagnosticMetricBox(tr("LEAN ANGLE", "NÁKLON"), String.format("%.1f", telemetryState.leanAngleDeg), "°", TelemetryIceCyan, Modifier.weight(1f))
+                        DiagnosticMetricBox(tr("LEAN ANGLE", "NÁKLON"), String.format(java.util.Locale.US, "%.1f", telemetryState.leanAngleDeg), "°", TelemetryIceCyan, Modifier.weight(1f))
                         Spacer(modifier = Modifier.width(8.dp))
                         DiagnosticMetricBox(tr("SPEED", "RÝCHLOSŤ"), "${telemetryState.currentSpeedKmh.toInt()}", "KM/H", Color.White, Modifier.weight(1f))
                     }
@@ -150,9 +150,9 @@ fun AboutAndDiagnosticsScreen(viewModel: MainViewModel, navController: NavContro
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        DiagnosticMetricBox(tr("LONGITUDINAL G", "POZDĹŽNE G"), String.format("%.2f", telemetryState.longitudinalG), "G", if (telemetryState.longitudinalG < 0) RedlineCrimson else ApexEmeraldGreen, Modifier.weight(1f))
+                        DiagnosticMetricBox(tr("LONGITUDINAL G", "POZDĹŽNE G"), String.format(java.util.Locale.US, "%.2f", telemetryState.longitudinalG), "G", if (telemetryState.longitudinalG < 0) RedlineCrimson else ApexEmeraldGreen, Modifier.weight(1f))
                         Spacer(modifier = Modifier.width(8.dp))
-                        DiagnosticMetricBox(tr("LATERAL G", "BOČNÉ G"), String.format("%.2f", telemetryState.lateralG), "G", RacingAmberPrimary, Modifier.weight(1f))
+                        DiagnosticMetricBox(tr("LATERAL G", "BOČNÉ G"), String.format(java.util.Locale.US, "%.2f", telemetryState.lateralG), "G", RacingAmberPrimary, Modifier.weight(1f))
                     }
 
                     Spacer(modifier = Modifier.height(14.dp))

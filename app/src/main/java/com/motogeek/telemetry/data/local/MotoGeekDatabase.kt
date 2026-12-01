@@ -26,7 +26,7 @@ import androidx.room.migration.Migration
         SavedWaypointEntity::class
     ],
     version = 4,
-    exportSchema = false
+    exportSchema = true
 )
 abstract class MotoGeekDatabase : RoomDatabase() {
     abstract fun motoGeekDao(): MotoGeekDao
@@ -35,10 +35,27 @@ abstract class MotoGeekDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: MotoGeekDatabase? = null
 
+        private fun hasColumn(db: SupportSQLiteDatabase, table: String, column: String): Boolean {
+            db.query("PRAGMA table_info($table)").use { cursor ->
+                val nameIndex = cursor.getColumnIndex("name")
+                if (nameIndex == -1) return false
+                while (cursor.moveToNext()) {
+                    if (cursor.getString(nameIndex) == column) {
+                        return true
+                    }
+                }
+            }
+            return false
+        }
+
         val MIGRATION_3_4 = object : Migration(3, 4) {
             override fun migrate(db: SupportSQLiteDatabase) {
-                try { db.execSQL("ALTER TABLE motorcycles ADD COLUMN vehicleProfileType TEXT NOT NULL DEFAULT 'MOTO_ROAD'") } catch (_: Exception) {}
-                try { db.execSQL("ALTER TABLE motorcycles ADD COLUMN tankCapacityLiters REAL") } catch (_: Exception) {}
+                if (!hasColumn(db, "motorcycles", "vehicleProfileType")) {
+                    db.execSQL("ALTER TABLE motorcycles ADD COLUMN vehicleProfileType TEXT NOT NULL DEFAULT 'MOTO_ROAD'")
+                }
+                if (!hasColumn(db, "motorcycles", "tankCapacityLiters")) {
+                    db.execSQL("ALTER TABLE motorcycles ADD COLUMN tankCapacityLiters REAL")
+                }
                 db.execSQL(
                     "CREATE TABLE IF NOT EXISTS active_navigation_state (" +
                         "id TEXT NOT NULL PRIMARY KEY, " +
@@ -91,9 +108,15 @@ abstract class MotoGeekDatabase : RoomDatabase() {
 
         val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
-                try { db.execSQL("ALTER TABLE motorcycles ADD COLUMN name TEXT NOT NULL DEFAULT ''") } catch (_: Exception) {}
-                try { db.execSQL("ALTER TABLE service_logs ADD COLUMN notes TEXT NOT NULL DEFAULT ''") } catch (_: Exception) {}
-                try { db.execSQL("ALTER TABLE ride_sessions ADD COLUMN notes TEXT") } catch (_: Exception) {}
+                if (!hasColumn(db, "motorcycles", "name")) {
+                    db.execSQL("ALTER TABLE motorcycles ADD COLUMN name TEXT NOT NULL DEFAULT ''")
+                }
+                if (!hasColumn(db, "service_logs", "notes")) {
+                    db.execSQL("ALTER TABLE service_logs ADD COLUMN notes TEXT NOT NULL DEFAULT ''")
+                }
+                if (!hasColumn(db, "ride_sessions", "notes")) {
+                    db.execSQL("ALTER TABLE ride_sessions ADD COLUMN notes TEXT")
+                }
                 db.execSQL("CREATE TABLE IF NOT EXISTS app_logs (logId TEXT NOT NULL, motorcycleId TEXT NOT NULL, timestampEpochMs INTEGER NOT NULL, category TEXT NOT NULL, title TEXT NOT NULL, details TEXT NOT NULL, iconKey TEXT NOT NULL, PRIMARY KEY(logId), FOREIGN KEY(motorcycleId) REFERENCES motorcycles(id) ON UPDATE NO ACTION ON DELETE CASCADE)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS index_app_logs_motorcycleId ON app_logs (motorcycleId)")
             }
@@ -107,7 +130,6 @@ abstract class MotoGeekDatabase : RoomDatabase() {
                     "motogeek_database"
                 )
                     .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
-                    .fallbackToDestructiveMigrationOnDowngrade()
                     .build()
                 INSTANCE = instance
                 instance

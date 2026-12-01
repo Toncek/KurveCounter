@@ -134,7 +134,7 @@ fun PartsScreen(viewModel: MainViewModel, navController: NavController) {
                         Column(horizontalAlignment = Alignment.End) {
                             Text(tr("TOTAL INVESTED", "CELKOVÁ INVESTÍCIA"), color = Color.Gray, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
                             SegmentedDigitalText(
-                                text = String.format("%,d", totalInvested.toInt()),
+                                text = String.format(java.util.Locale.US, "%,d", totalInvested.toInt()),
                                 unit = currency,
                                 color = RacingAmberPrimary,
                                 fontSize = 18.sp

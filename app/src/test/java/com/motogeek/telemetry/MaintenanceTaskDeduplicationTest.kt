@@ -118,6 +118,13 @@ class MaintenanceTaskDeduplicationTest {
             return id
         }
 
+        override suspend fun updateRideSession(rideSession: RideSessionEntity) {
+            val idx = rideSessions.indexOfFirst { it.rideId == rideSession.rideId }
+            if (idx >= 0) {
+                rideSessions[idx] = rideSession
+            }
+        }
+
         override suspend fun getRideSessionById(rideId: Long): RideSessionEntity? =
             rideSessions.firstOrNull { it.rideId == rideId }
 

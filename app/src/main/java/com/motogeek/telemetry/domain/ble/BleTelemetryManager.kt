@@ -255,19 +255,19 @@ class BleTelemetryManager(private val context: Context) {
     fun evaluateWarnings(snap: BleTelemetrySnapshot = _snapshot.value): String? {
         snap.frontTpms?.let {
             if (it.pressurePsi < 24.0 || it.pressurePsi > 46.0) {
-                return "Front TPMS ${String.format("%.1f", it.pressurePsi)} PSI"
+                return "Front TPMS ${String.format(java.util.Locale.US, "%.1f", it.pressurePsi)} PSI"
             }
         }
         snap.rearTpms?.let {
             if (it.pressurePsi < 24.0 || it.pressurePsi > 50.0) {
-                return "Rear TPMS ${String.format("%.1f", it.pressurePsi)} PSI"
+                return "Rear TPMS ${String.format(java.util.Locale.US, "%.1f", it.pressurePsi)} PSI"
             }
         }
         snap.obd2?.coolantTempC?.let { temp ->
             if (temp >= 108.0) return "Coolant ${temp.toInt()}°C"
         }
         snap.obd2?.batteryVoltageV?.let { v ->
-            if (v in 0.1..11.7) return "Battery ${String.format("%.1f", v)}V"
+            if (v in 0.1..11.7) return "Battery ${String.format(java.util.Locale.US, "%.1f", v)}V"
         }
         return null
     }

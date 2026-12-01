@@ -111,6 +111,10 @@ android {
     }
 }
 
+ksp {
+    arg("room.schemaLocation", "$projectDir/schemas")
+}
+
 tasks.withType<JavaCompile>().configureEach {
     val javacFile = file("${System.getProperty("java.home")}/bin/javac")
     if (javacFile.exists() && javacFile.canonicalPath != javacFile.absolutePath) {

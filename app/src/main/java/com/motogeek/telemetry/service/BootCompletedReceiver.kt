@@ -5,7 +5,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.os.Build
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.motogeek.telemetry.data.local.MotoGeekDatabase
@@ -26,11 +25,10 @@ class BootCompletedReceiver : BroadcastReceiver() {
 
                     val hasFine = ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
                     val hasCoarse = ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-                    val hasBackground = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED
-                    } else {
-                        true
-                    }
+                    val hasBackground = ContextCompat.checkSelfPermission(
+                        appContext,
+                        Manifest.permission.ACCESS_BACKGROUND_LOCATION
+                    ) == PackageManager.PERMISSION_GRANTED
 
                     // 1. Restore any interrupted active navigation from ActiveNavigationStateEntity
                     val savedNav = MotoGeekDatabase.getDatabase(appContext).motoGeekDao().getActiveNavigationState()

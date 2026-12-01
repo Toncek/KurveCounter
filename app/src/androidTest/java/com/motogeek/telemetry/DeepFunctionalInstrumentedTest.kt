@@ -154,21 +154,25 @@ class DeepFunctionalInstrumentedTest {
             }
             v1Helper.close()
 
-            val migratedV1ToV3 = Room.databaseBuilder(baseContext, MotoGeekDatabase::class.java, dbV1Name)
-                .addMigrations(MotoGeekDatabase.MIGRATION_1_2, MotoGeekDatabase.MIGRATION_2_3)
+            val migratedV1ToV4 = Room.databaseBuilder(baseContext, MotoGeekDatabase::class.java, dbV1Name)
+                .addMigrations(
+                    MotoGeekDatabase.MIGRATION_1_2,
+                    MotoGeekDatabase.MIGRATION_2_3,
+                    MotoGeekDatabase.MIGRATION_3_4
+                )
                 .allowMainThreadQueries()
                 .build()
             try {
-                val migratedBike = migratedV1ToV3.motoGeekDao().getMotorcycleById("v1-bike")
+                val migratedBike = migratedV1ToV4.motoGeekDao().getMotorcycleById("v1-bike")
                 assertNotNull(migratedBike)
                 assertEquals("Honda", migratedBike!!.make)
                 assertEquals("", migratedBike.name)
 
-                val migratedLogs = migratedV1ToV3.motoGeekDao().getServiceLogsForMotorcycle("v1-bike")
+                val migratedLogs = migratedV1ToV4.motoGeekDao().getServiceLogsForMotorcycle("v1-bike")
                 assertEquals(1, migratedLogs.size)
                 assertEquals("", migratedLogs[0].notes)
 
-                val rawDb = migratedV1ToV3.openHelper.writableDatabase
+                val rawDb = migratedV1ToV4.openHelper.writableDatabase
                 rawDb.query("SELECT name FROM sqlite_master WHERE type='table' AND name='app_logs'").use { c ->
                     assertTrue("app_logs table must exist after MIGRATION_1_2", c.moveToFirst())
                 }
@@ -178,44 +182,60 @@ class DeepFunctionalInstrumentedTest {
                 rawDb.query("SELECT name FROM sqlite_master WHERE type='table' AND name='cloud_sync_state'").use { c ->
                     assertTrue("cloud_sync_state table must exist after MIGRATION_2_3", c.moveToFirst())
                 }
+                for (tableName in listOf("active_navigation_state", "planned_routes", "saved_waypoints")) {
+                    rawDb.query("SELECT name FROM sqlite_master WHERE type='table' AND name='$tableName'").use { c ->
+                        assertTrue("$tableName table must exist after MIGRATION_3_4", c.moveToFirst())
+                    }
+                }
 
                 // Verify app_logs read/write works cleanly after migration
-                val repoV3 = MotoGeekRepository(migratedV1ToV3.motoGeekDao())
-                repoV3.logActivity("v1-bike", "SYSTEM", "Migrated", "v1 to v3 ok")
-                assertEquals(1, repoV3.getAppLogsForMotorcycleList("v1-bike").size)
+                val repoV4 = MotoGeekRepository(migratedV1ToV4.motoGeekDao())
+                repoV4.logActivity("v1-bike", "SYSTEM", "Migrated", "v1 to v4 ok")
+                assertEquals(1, repoV4.getAppLogsForMotorcycleList("v1-bike").size)
             } finally {
-                migratedV1ToV3.close()
+                migratedV1ToV4.close()
             }
 
-            // 2. Test MIGRATION_2_3 standalone from v2 -> v3
+            // 2. Test MIGRATION_2_3 and MIGRATION_3_4 from v2 -> v4
             val v2Db = Room.databaseBuilder(baseContext, MotoGeekDatabase::class.java, dbV2Name)
                 .allowMainThreadQueries()
                 .build()
             v2Db.motoGeekDao().insertMotorcycle(sampleBike(id = "v2-bike"))
             v2Db.openHelper.writableDatabase.execSQL("DROP TABLE cloud_sync_state")
+            v2Db.openHelper.writableDatabase.execSQL("DROP TABLE IF EXISTS active_navigation_state")
+            v2Db.openHelper.writableDatabase.execSQL("DROP TABLE IF EXISTS planned_routes")
+            v2Db.openHelper.writableDatabase.execSQL("DROP TABLE IF EXISTS saved_waypoints")
             v2Db.openHelper.writableDatabase.version = 2
             v2Db.close()
 
-            val migratedV2ToV3 = Room.databaseBuilder(baseContext, MotoGeekDatabase::class.java, dbV2Name)
-                .addMigrations(MotoGeekDatabase.MIGRATION_2_3)
+            val migratedV2ToV4 = Room.databaseBuilder(baseContext, MotoGeekDatabase::class.java, dbV2Name)
+                .addMigrations(MotoGeekDatabase.MIGRATION_2_3, MotoGeekDatabase.MIGRATION_3_4)
                 .allowMainThreadQueries()
                 .build()
             try {
-                assertEquals("Yamaha", migratedV2ToV3.motoGeekDao().getMotorcycleById("v2-bike")!!.make)
-                migratedV2ToV3.openHelper.writableDatabase.query(
+                assertEquals("Yamaha", migratedV2ToV4.motoGeekDao().getMotorcycleById("v2-bike")!!.make)
+                val v2MigratedDb = migratedV2ToV4.openHelper.writableDatabase
+                v2MigratedDb.query(
                     "SELECT name FROM sqlite_master WHERE type='table' AND name='cloud_sync_state'"
                 ).use { c ->
                     assertTrue("cloud_sync_state must be created by MIGRATION_2_3", c.moveToFirst())
                 }
-                migratedV2ToV3.openHelper.writableDatabase.execSQL(
+                for (tableName in listOf("active_navigation_state", "planned_routes", "saved_waypoints")) {
+                    v2MigratedDb.query(
+                        "SELECT name FROM sqlite_master WHERE type='table' AND name='$tableName'"
+                    ).use { c ->
+                        assertTrue("$tableName must be created by MIGRATION_3_4", c.moveToFirst())
+                    }
+                }
+                v2MigratedDb.execSQL(
                     "INSERT INTO cloud_sync_state (accountEmail, stateJson) VALUES ('rider@example.com', '{}')"
                 )
-                migratedV2ToV3.openHelper.writableDatabase.query("SELECT COUNT(*) FROM cloud_sync_state").use { c ->
+                v2MigratedDb.query("SELECT COUNT(*) FROM cloud_sync_state").use { c ->
                     c.moveToFirst()
                     assertEquals(1, c.getInt(0))
                 }
             } finally {
-                migratedV2ToV3.close()
+                migratedV2ToV4.close()
             }
         } finally {
             baseContext.deleteDatabase(dbV1Name)

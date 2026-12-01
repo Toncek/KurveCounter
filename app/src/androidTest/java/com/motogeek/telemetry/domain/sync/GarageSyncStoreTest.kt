@@ -154,12 +154,22 @@ class GarageSyncStoreTest {
             val old = Room.databaseBuilder(context, MotoGeekDatabase::class.java, name).build()
             old.motoGeekDao().insertMotorcycle(bike())
             old.openHelper.writableDatabase.execSQL("DROP TABLE cloud_sync_state")
+            old.openHelper.writableDatabase.execSQL("DROP TABLE IF EXISTS active_navigation_state")
+            old.openHelper.writableDatabase.execSQL("DROP TABLE IF EXISTS planned_routes")
+            old.openHelper.writableDatabase.execSQL("DROP TABLE IF EXISTS saved_waypoints")
             old.openHelper.writableDatabase.version = 2
             old.close()
             val migrated = Room.databaseBuilder(context, MotoGeekDatabase::class.java, name)
-                .addMigrations(MotoGeekDatabase.MIGRATION_2_3).build()
+                .addMigrations(MotoGeekDatabase.MIGRATION_2_3, MotoGeekDatabase.MIGRATION_3_4).build()
             try {
                 assertEquals("Honda", migrated.motoGeekDao().getMotorcycleById("bike")!!.make)
+                for (tableName in listOf("active_navigation_state", "planned_routes", "saved_waypoints")) {
+                    migrated.openHelper.readableDatabase.query(
+                        "SELECT name FROM sqlite_master WHERE type='table' AND name='$tableName'"
+                    ).use { c ->
+                        assertTrue("$tableName table must exist after MIGRATION_3_4", c.moveToFirst())
+                    }
+                }
                 assertEquals(1, sync(migrated, "migrated").rows.size)
             } finally { migrated.close() }
         } finally { context.deleteDatabase(name) }

@@ -98,8 +98,8 @@ fun LogsScreen(viewModel: MainViewModel, navController: NavController) {
                     title = ride.name?.ifBlank { appLang.pick("Ride #${ride.rideId}", "Jazda #${ride.rideId}") }
                         ?: appLang.pick("Ride #${ride.rideId}", "Jazda #${ride.rideId}"),
                     details = appLang.pick(
-                        "${String.format("%.1f", ride.distanceKm)} km • Peak Lean: ${ride.maxLeanLeftDeg.toInt()}°L / ${ride.maxLeanRightDeg.toInt()}°R • ${ride.avgSpeedKmh.toInt()} km/h avg",
-                        "${String.format("%.1f", ride.distanceKm)} km • Max náklon: ${ride.maxLeanLeftDeg.toInt()}°Ľ / ${ride.maxLeanRightDeg.toInt()}°P • ${ride.avgSpeedKmh.toInt()} km/h priem."
+                        "${String.format(java.util.Locale.US, "%.1f", ride.distanceKm)} km • Peak Lean: ${ride.maxLeanLeftDeg.toInt()}°L / ${ride.maxLeanRightDeg.toInt()}°R • ${ride.avgSpeedKmh.toInt()} km/h avg",
+                        "${String.format(java.util.Locale.US, "%.1f", ride.distanceKm)} km • Max náklon: ${ride.maxLeanLeftDeg.toInt()}°Ľ / ${ride.maxLeanRightDeg.toInt()}°P • ${ride.avgSpeedKmh.toInt()} km/h priem."
                     ),
                     dateDisplay = Instant.ofEpochMilli(ride.startTimeEpochMs).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("MMM dd, yyyy HH:mm")),
                     icon = Icons.Default.Speed,
@@ -144,8 +144,8 @@ fun LogsScreen(viewModel: MainViewModel, navController: NavController) {
                     category = "FUEL",
                     title = appLang.pick("${f.liters} L Fill-up", "${f.liters} L Tankovanie"),
                     details = appLang.pick(
-                        "Total: ${String.format("%.2f", f.totalCost)} $currency • Odo: ${f.odometerKm.toInt()} km ${if (f.notes.isNotBlank()) "• ${f.notes}" else ""}",
-                        "Celkom: ${String.format("%.2f", f.totalCost)} $currency • Tach: ${f.odometerKm.toInt()} km ${if (f.notes.isNotBlank()) "• ${f.notes}" else ""}"
+                        "Total: ${String.format(java.util.Locale.US, "%.2f", f.totalCost)} $currency • Odo: ${f.odometerKm.toInt()} km ${if (f.notes.isNotBlank()) "• ${f.notes}" else ""}",
+                        "Celkom: ${String.format(java.util.Locale.US, "%.2f", f.totalCost)} $currency • Tach: ${f.odometerKm.toInt()} km ${if (f.notes.isNotBlank()) "• ${f.notes}" else ""}"
                     ),
                     dateDisplay = f.dateIso,
                     icon = Icons.Default.LocalGasStation,

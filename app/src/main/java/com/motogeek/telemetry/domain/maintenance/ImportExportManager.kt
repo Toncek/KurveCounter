@@ -10,6 +10,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import java.io.File
+import java.io.IOException
 import java.io.OutputStreamWriter
 import java.util.Locale
 import java.util.UUID
@@ -47,8 +48,8 @@ class ImportExportManager(private val context: Context, private val repository: 
         }
     }
 
-    suspend fun savePreRestoreSnapshot() {
-        try {
+    suspend fun savePreRestoreSnapshot(): Result<Unit> {
+        return try {
             val currentBikes = repository.getAllMotorcycles().first()
             if (currentBikes.isNotEmpty()) {
                 val snapshotJson = generateBackupJsonString()
@@ -56,8 +57,9 @@ class ImportExportManager(private val context: Context, private val repository: 
                     safetySnapshotFile.writeText(snapshotJson)
                 }
             }
-        } catch (_: Exception) {
-            // Non-fatal in test or restricted environments
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
         }
     }
 
@@ -67,8 +69,16 @@ class ImportExportManager(private val context: Context, private val repository: 
                 if (!safetySnapshotFile.exists()) throw IllegalStateException("No safety snapshot available")
                 safetySnapshotFile.readText()
             }
-            repository.deleteAllMotorcycles()
-            importFromJsonString(rawJson, targetMotorcycleId = null, restoreMode = RestoreMode.MERGE)
+            val cleanedJson = sanitizeJsonInput(rawJson)
+            val jsonElement = Json.parseToJsonElement(cleanedJson).jsonObject
+            require(jsonElement.containsKey("motorcycles")) { "Invalid safety snapshot format" }
+            json.decodeFromString<GarageBackupPayload>(cleanedJson)
+
+            val summary = repository.runInTransaction {
+                repository.deleteAllMotorcycles()
+                importFromJsonString(cleanedJson, targetMotorcycleId = null, restoreMode = RestoreMode.MERGE).getOrThrow()
+            }
+            Result.success(summary)
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -217,82 +227,83 @@ class ImportExportManager(private val context: Context, private val repository: 
         }
     }
 
+    private fun applyImportedPreferences(prefDto: TelemetryPreferencesDto) {
+        try {
+            val prefs = TelemetryPreferences(context)
+            prefs.autoStartAbove5Kmh = prefDto.autoStartAbove5Kmh
+            prefs.startOnBoot = prefDto.startOnBoot
+            if (prefDto.manualLeanOffsetDeg.isFinite()) {
+                prefs.manualLeanOffsetDeg = prefDto.manualLeanOffsetDeg
+            }
+            if (prefDto.appLanguageCode.isNotBlank()) {
+                prefs.appLanguageCode = prefDto.appLanguageCode
+            }
+        } catch (_: Exception) {}
+    }
+
     suspend fun executeGuidedImport(
         plan: ImportPreviewPlan,
         selection: GuidedImportSelection,
         langCode: String = "en"
     ): Result<ImportSummary> {
         return try {
-            if (selection.applyPreferences && plan.preferences != null) {
-                try {
-                    val prefs = TelemetryPreferences(context)
-                    prefs.autoStartAbove5Kmh = plan.preferences.autoStartAbove5Kmh
-                    prefs.startOnBoot = plan.preferences.startOnBoot
-                    if (plan.preferences.manualLeanOffsetDeg.isFinite()) {
-                        prefs.manualLeanOffsetDeg = plan.preferences.manualLeanOffsetDeg
-                    }
-                    if (plan.preferences.appLanguageCode.isNotBlank()) {
-                        prefs.appLanguageCode = plan.preferences.appLanguageCode
-                    }
-                } catch (_: Exception) {}
-            }
+            val summary = repository.runInTransaction {
+                var totalBikesImported = 0
+                var totalTasksImported = 0
+                var totalLogsImported = 0
+                var totalFuelImported = 0
+                var totalPartsImported = 0
+                var totalRemindersImported = 0
+                var totalRidesImported = 0
 
-            var totalBikesImported = 0
-            var totalTasksImported = 0
-            var totalLogsImported = 0
-            var totalFuelImported = 0
-            var totalPartsImported = 0
-            var totalRemindersImported = 0
-            var totalRidesImported = 0
+                val initialBikes = repository.getAllMotorcycles().first()
+                val hadNoBikesInitially = initialBikes.isEmpty()
+                val usedBikeIdsInRun = mutableSetOf<String>()
 
-            val initialBikes = repository.getAllMotorcycles().first()
-            val hadNoBikesInitially = initialBikes.isEmpty()
-            val usedBikeIdsInRun = mutableSetOf<String>()
+                for (group in plan.bikeGroups) {
+                    val sel = selection.perBikeSelections[group.sourceKey] ?: continue
+                    if (!sel.includeBike) continue
 
-            for (group in plan.bikeGroups) {
-                val sel = selection.perBikeSelections[group.sourceKey] ?: continue
-                if (!sel.includeBike) continue
+                    val targetBikeId: String
+                    var seededTasksCount = 0
+                    when (val dest = sel.destination) {
+                        is ImportDestination.CreateNewBike -> {
+                            val idCollides = group.motorcycle.id.isBlank() ||
+                                group.motorcycle.id in usedBikeIdsInRun ||
+                                repository.getMotorcycleById(group.motorcycle.id) != null
+                            targetBikeId = if (idCollides) UUID.randomUUID().toString() else group.motorcycle.id
+                            usedBikeIdsInRun.add(targetBikeId)
 
-                val targetBikeId: String
-                var seededTasksCount = 0
-                when (val dest = sel.destination) {
-                    is ImportDestination.CreateNewBike -> {
-                        val idCollides = group.motorcycle.id.isBlank() ||
-                            group.motorcycle.id in usedBikeIdsInRun ||
-                            repository.getMotorcycleById(group.motorcycle.id) != null
-                        targetBikeId = if (idCollides) UUID.randomUUID().toString() else group.motorcycle.id
-                        usedBikeIdsInRun.add(targetBikeId)
+                            val isActive = hadNoBikesInitially && totalBikesImported == 0
+                            val m = group.motorcycle
+                            val currency = dest.currencySymbol.ifBlank { m.currencySymbol.ifBlank { "€" } }
+                            val specsJson = if (sel.importTechnicalSpecs && group.technicalSpecs != null) {
+                                json.encodeToString(group.technicalSpecs)
+                            } else "{}"
 
-                        val isActive = hadNoBikesInitially && totalBikesImported == 0
-                        val m = group.motorcycle
-                        val currency = dest.currencySymbol.ifBlank { m.currencySymbol.ifBlank { "€" } }
-                        val specsJson = if (sel.importTechnicalSpecs && group.technicalSpecs != null) {
-                            json.encodeToString(group.technicalSpecs)
-                        } else "{}"
-
-                        val newBike = MotorcycleEntity(
-                            id = targetBikeId,
-                            name = m.name.ifBlank { "${m.make} ${m.model}".trim() },
-                            make = m.make,
-                            model = m.model,
-                            year = m.year,
-                            engineDisplacementCc = m.engineDisplacementCc,
-                            baseOdometerKm = m.baseOdometerKm,
-                            accumulatedTrackedKm = 0.0,
-                            manualAdjustmentOffsetKm = m.manualAdjustmentOffsetKm,
-                            technicalSpecsJson = specsJson,
-                            buyingPrice = m.buyingPrice,
-                            type = m.type,
-                            startDateIso = m.startDateIso,
-                            currencySymbol = currency,
-                            vehicleProfileType = m.vehicleProfileType,
-                            tankCapacityLiters = m.tankCapacityLiters,
-                            isActive = isActive
-                        )
-                        if (repository.getMotorcycleById(targetBikeId) == null) {
-                            repository.insertMotorcycle(newBike)
-                            totalBikesImported++
-                        }
+                            val newBike = MotorcycleEntity(
+                                id = targetBikeId,
+                                name = m.name.ifBlank { "${m.make} ${m.model}".trim() },
+                                make = m.make,
+                                model = m.model,
+                                year = m.year,
+                                engineDisplacementCc = m.engineDisplacementCc,
+                                baseOdometerKm = m.baseOdometerKm,
+                                accumulatedTrackedKm = m.accumulatedTrackedKm,
+                                manualAdjustmentOffsetKm = m.manualAdjustmentOffsetKm,
+                                technicalSpecsJson = specsJson,
+                                buyingPrice = m.buyingPrice,
+                                type = m.type,
+                                startDateIso = m.startDateIso,
+                                currencySymbol = currency,
+                                vehicleProfileType = m.vehicleProfileType,
+                                tankCapacityLiters = m.tankCapacityLiters,
+                                isActive = isActive
+                            )
+                            if (repository.getMotorcycleById(targetBikeId) == null) {
+                                repository.insertMotorcycle(newBike)
+                                totalBikesImported++
+                            }
 
                         if (dest.seedDefaultScheduleIfEmpty && (!sel.importMaintenanceTasks || group.maintenanceTasks.isEmpty())) {
                             val seededTasks = if (m.vehicleProfileType.equals("CAR", ignoreCase = true)) {
@@ -566,7 +577,6 @@ class ImportExportManager(private val context: Context, private val repository: 
                 )
             }
 
-            Result.success(
                 ImportSummary(
                     motorcyclesImported = totalBikesImported,
                     tasksImported = totalTasksImported,
@@ -576,7 +586,13 @@ class ImportExportManager(private val context: Context, private val repository: 
                     remindersImported = totalRemindersImported,
                     ridesImported = totalRidesImported
                 )
-            )
+            }
+
+            if (selection.applyPreferences && plan.preferences != null) {
+                applyImportedPreferences(plan.preferences)
+            }
+
+            Result.success(summary)
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -633,29 +649,19 @@ class ImportExportManager(private val context: Context, private val repository: 
                 val payload = json.decodeFromString<GarageBackupPayload>(cleanedJson)
 
                 if (restoreMode == RestoreMode.REPLACE) {
-                    savePreRestoreSnapshot()
-                    repository.deleteAllMotorcycles()
-                }
-
-                payload.preferences?.let { prefDto ->
-                    try {
-                        val prefs = TelemetryPreferences(context)
-                        prefs.autoStartAbove5Kmh = prefDto.autoStartAbove5Kmh
-                        prefs.startOnBoot = prefDto.startOnBoot
-                        if (prefDto.manualLeanOffsetDeg.isFinite()) {
-                            prefs.manualLeanOffsetDeg = prefDto.manualLeanOffsetDeg
-                        }
-                        if (prefDto.appLanguageCode.isNotBlank()) {
-                            prefs.appLanguageCode = prefDto.appLanguageCode
-                        }
-                    } catch (_: Exception) {}
+                    savePreRestoreSnapshot().getOrThrow()
                 }
 
                 val overrideTargetId = if (restoreMode == RestoreMode.MERGE && payload.motorcycles.size == 1) {
                     targetMotorcycleId
                 } else null
 
-                payload.motorcycles.forEach { backup ->
+                repository.runInTransaction {
+                    if (restoreMode == RestoreMode.REPLACE) {
+                        repository.deleteAllMotorcycles()
+                    }
+
+                    payload.motorcycles.forEach { backup ->
                     val m = backup.motorcycle
                     val existingBike = if (restoreMode == RestoreMode.MERGE) {
                         if (overrideTargetId != null) {
@@ -870,6 +876,9 @@ class ImportExportManager(private val context: Context, private val repository: 
                 if (allBikes.isNotEmpty() && allBikes.none { it.isActive }) {
                     repository.selectActiveMotorcycle(allBikes.first().id)
                 }
+                }
+
+                payload.preferences?.let { applyImportedPreferences(it) }
             } else {
                 // Formats B & C (AI Service Manual / Schedule Import)
                 val targetBike = if (targetMotorcycleId != null) {
@@ -879,7 +888,11 @@ class ImportExportManager(private val context: Context, private val repository: 
                 }
 
                 val hasMotorcycleInfo = jsonElement.containsKey("motorcycleInfo")
-                val technicalSpecsJson = jsonElement["technicalSpecs"]?.let { json.encodeToString(it) } ?: "{}"
+                val technicalSpecsJson = jsonElement["technicalSpecs"]
+                    ?.takeIf { it !is kotlinx.serialization.json.JsonNull }
+                    ?.let { json.encodeToString(it) }
+                    ?: targetBike?.technicalSpecsJson
+                    ?: "{}"
 
                 val bikeEntity = if (targetBike != null) {
                     var updatedBike = targetBike.copy(technicalSpecsJson = technicalSpecsJson)
@@ -892,8 +905,10 @@ class ImportExportManager(private val context: Context, private val repository: 
                             engineDisplacementCc = if (motoInfo.engineDisplacementCc > 0) motoInfo.engineDisplacementCc else updatedBike.engineDisplacementCc
                         )
                     } else {
-                        val specs = json.decodeFromString<TechnicalSpecsDto>(technicalSpecsJson)
-                        if (specs.motorcycleMake != null || specs.motorcycleModel != null) {
+                        val specs = if (technicalSpecsJson.isNotBlank()) {
+                            json.decodeFromString<TechnicalSpecsDto>(technicalSpecsJson)
+                        } else null
+                        if (specs != null && (specs.motorcycleMake != null || specs.motorcycleModel != null)) {
                             updatedBike = updatedBike.copy(
                                 make = specs.motorcycleMake ?: updatedBike.make,
                                 model = specs.motorcycleModel ?: updatedBike.model
@@ -913,9 +928,11 @@ class ImportExportManager(private val context: Context, private val repository: 
                         year = motoInfo.year
                         cc = motoInfo.engineDisplacementCc
                     } else {
-                        val specs = json.decodeFromString<TechnicalSpecsDto>(technicalSpecsJson)
-                        make = specs.motorcycleMake ?: "Unknown"
-                        model = specs.motorcycleModel ?: "Unknown"
+                        val specs = if (technicalSpecsJson.isNotBlank()) {
+                            json.decodeFromString<TechnicalSpecsDto>(technicalSpecsJson)
+                        } else null
+                        make = specs?.motorcycleMake ?: "Unknown"
+                        model = specs?.motorcycleModel ?: "Unknown"
                     }
 
                     MotorcycleEntity(
@@ -1141,10 +1158,12 @@ class ImportExportManager(private val context: Context, private val repository: 
         return json.encodeToString(payload)
     }
 
-    suspend fun exportGarageBackup(uri: Uri): Result<Unit> {
-        return try {
+    suspend fun exportGarageBackup(uri: Uri): Result<Unit> = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        try {
             val jsonString = generateBackupJsonString()
-            context.contentResolver.openOutputStream(uri)?.use { os ->
+            val outputStream = context.contentResolver.openOutputStream(uri)
+                ?: return@withContext Result.failure(IOException("Unable to open output stream for backup"))
+            outputStream.use { os ->
                 OutputStreamWriter(os).use { writer ->
                     writer.write(jsonString)
                 }
@@ -1331,9 +1350,12 @@ class ImportExportManager(private val context: Context, private val repository: 
                 addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            context.startActivity(android.content.Intent.createChooser(intent, chooserTitle).apply {
+            val chooser = android.content.Intent.createChooser(intent, chooserTitle).apply {
                 addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-            })
+            }
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                context.startActivity(chooser)
+            }
 
             Result.success(Unit)
         } catch (e: Exception) {
@@ -1383,9 +1405,12 @@ class ImportExportManager(private val context: Context, private val repository: 
                 addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            context.startActivity(android.content.Intent.createChooser(intent, chooserTitle).apply {
+            val chooser = android.content.Intent.createChooser(intent, chooserTitle).apply {
                 addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-            })
+            }
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                context.startActivity(chooser)
+            }
 
             Result.success(Unit)
         } catch (e: Exception) {
@@ -1553,21 +1578,25 @@ class ImportExportManager(private val context: Context, private val repository: 
                 fallbackName = fallbackName
             )
 
-            val insertedRideId = repository.insertRideSession(parsed.ride.copy(rideId = 0L, motorcycleId = targetMotorcycleId))
-            val finalRide = parsed.ride.copy(rideId = insertedRideId, motorcycleId = targetMotorcycleId)
+            val finalRide = repository.runInTransaction {
+                val insertedRideId = repository.insertRideSession(parsed.ride.copy(rideId = 0L, motorcycleId = targetMotorcycleId))
+                val ride = parsed.ride.copy(rideId = insertedRideId, motorcycleId = targetMotorcycleId)
 
-            if (parsed.trackPoints.isNotEmpty()) {
-                val mappedPoints = parsed.trackPoints.map { it.copy(pointId = 0L, rideId = insertedRideId) }
-                repository.insertTelemetryTrackPoints(mappedPoints)
-            }
+                if (parsed.trackPoints.isNotEmpty()) {
+                    val mappedPoints = parsed.trackPoints.map { it.copy(pointId = 0L, rideId = insertedRideId) }
+                    repository.insertTelemetryTrackPoints(mappedPoints)
+                }
 
-            if (parsed.cornerEvents.isNotEmpty()) {
-                val mappedCorners = parsed.cornerEvents.map { it.copy(cornerId = 0L, rideId = insertedRideId) }
-                repository.insertCornerEvents(mappedCorners)
-            }
+                if (parsed.cornerEvents.isNotEmpty()) {
+                    val mappedCorners = parsed.cornerEvents.map { it.copy(cornerId = 0L, rideId = insertedRideId) }
+                    repository.insertCornerEvents(mappedCorners)
+                }
 
-            if (finalRide.distanceKm > 0.0) {
-                repository.addAccumulatedTrackedKm(targetMotorcycleId, finalRide.distanceKm)
+                if (ride.distanceKm > 0.0) {
+                    repository.addAccumulatedTrackedKm(targetMotorcycleId, ride.distanceKm)
+                }
+
+                ride
             }
 
             Result.success(finalRide)

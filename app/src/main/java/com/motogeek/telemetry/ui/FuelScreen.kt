@@ -123,7 +123,7 @@ fun FuelScreen(viewModel: MainViewModel, navController: NavController) {
                         Column {
                             Text(tr("AVG CONSUMPTION", "PRIEM. SPOTREBA"), color = Color.Gray, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
                             SegmentedDigitalText(
-                                text = if (fuelStats.avgLitersPer100Km > 0) String.format("%.2f", fuelStats.avgLitersPer100Km) else "—",
+                                text = if (fuelStats.avgLitersPer100Km > 0) String.format(java.util.Locale.US, "%.2f", fuelStats.avgLitersPer100Km) else "—",
                                 unit = "L/100",
                                 color = TelemetryIceCyan,
                                 fontSize = 18.sp
@@ -132,7 +132,7 @@ fun FuelScreen(viewModel: MainViewModel, navController: NavController) {
                         Column {
                             Text(tr("EFFICIENCY", "EFEKTIVITA"), color = Color.Gray, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
                             SegmentedDigitalText(
-                                text = if (fuelStats.avgKmPerLiter > 0) String.format("%.1f", fuelStats.avgKmPerLiter) else "—",
+                                text = if (fuelStats.avgKmPerLiter > 0) String.format(java.util.Locale.US, "%.1f", fuelStats.avgKmPerLiter) else "—",
                                 unit = "KM/L",
                                 color = ApexEmeraldGreen,
                                 fontSize = 18.sp
@@ -141,7 +141,7 @@ fun FuelScreen(viewModel: MainViewModel, navController: NavController) {
                         Column {
                             Text(tr("TOTAL SPENT", "CELKOM MINUTÉ"), color = Color.Gray, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
                             SegmentedDigitalText(
-                                text = String.format("%.0f", fuelStats.totalFuelCost),
+                                text = String.format(java.util.Locale.US, "%.0f", fuelStats.totalFuelCost),
                                 unit = currency,
                                 color = RacingAmberPrimary,
                                 fontSize = 18.sp
@@ -158,7 +158,7 @@ fun FuelScreen(viewModel: MainViewModel, navController: NavController) {
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = tr("Total Liters: ${String.format("%.1f", fuelStats.totalLiters)} L", "Celkom: ${String.format("%.1f", fuelStats.totalLiters)} L"),
+                            text = tr("Total Liters: ${String.format(java.util.Locale.US, "%.1f", fuelStats.totalLiters)} L", "Celkom: ${String.format(java.util.Locale.US, "%.1f", fuelStats.totalLiters)} L"),
                             color = Color.LightGray,
                             fontSize = 11.sp
                         )
@@ -344,7 +344,7 @@ private fun FuelLogCard(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
-                        text = "${String.format("%.2f", log.totalCost)} $currency",
+                        text = "${String.format(java.util.Locale.US, "%.2f", log.totalCost)} $currency",
                         color = RacingAmberPrimary,
                         fontWeight = FontWeight.Black,
                         fontSize = 15.sp,
@@ -390,7 +390,7 @@ private fun AddEditFuelDialog(
         val l = litersText.toSafeDouble()
         val p = pricePerLiterText.toSafeDouble()
         if (l > 0 && p > 0 && totalCostText.isBlank()) {
-            totalCostText = String.format("%.2f", l * p).replace(',', '.')
+            totalCostText = String.format(java.util.Locale.US, "%.2f", l * p).replace(',', '.')
         }
     }
 

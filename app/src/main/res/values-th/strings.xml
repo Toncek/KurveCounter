@@ -82,7 +82,7 @@
     <string name="nav_terrain_unpaved">ทางลูกรัง</string>
     <string name="nav_terrain_enduro">ออฟโรด (OffRoad)</string>
     <string name="nav_bike_types_title">ประเภทรถมอเตอร์ไซค์ (เลือกได้หลายแบบ)</string>
-    <string name="nav_strict_road_badge">ถนน 100%</string>
+    <string name="nav_strict_road_badge" formatted="false">ถนน 100%</string>
     <string name="nav_longer_scenic_badge">ไกลขึ้น +%1$s</string>
     <string name="nav_point_icon">ไอคอนจุด</string>
     <string name="nav_auto_poi_title">แสดงสถานที่ใกล้เคียงอัตโนมัติ</string>

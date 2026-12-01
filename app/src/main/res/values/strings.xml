@@ -82,7 +82,7 @@
     <string name="nav_terrain_unpaved">Unpaved</string>
     <string name="nav_terrain_enduro">OffRoad</string>
     <string name="nav_bike_types_title">Motorbike Types (multi-select)</string>
-    <string name="nav_strict_road_badge">100% Road</string>
+    <string name="nav_strict_road_badge" formatted="false">100% Road</string>
     <string name="nav_longer_scenic_badge">+%1$s longer</string>
     <string name="nav_point_icon">Point icon</string>
     <string name="nav_auto_poi_title">Auto-Show Nearby POIs</string>

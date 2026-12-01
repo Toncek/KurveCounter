@@ -190,7 +190,7 @@ fun ActiveBikeDropdownCard(
                                 fontFamily = FontFamily.Monospace
                             )
                             SegmentedDigitalText(
-                                text = String.format("%,d", activeBike.totalOdometerKm.toInt()),
+                                text = String.format(java.util.Locale.US, "%,d", activeBike.totalOdometerKm.toInt()),
                                 unit = "KM",
                                 color = TelemetryIceCyan,
                                 fontSize = 16.sp

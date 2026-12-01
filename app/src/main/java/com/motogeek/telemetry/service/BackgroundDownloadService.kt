@@ -9,7 +9,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.wifi.WifiManager
-import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -70,16 +69,12 @@ class BackgroundDownloadService : Service() {
         val snap = _summary.value
         val notification = buildNotification(this, snap)
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                ServiceCompat.startForeground(
-                    this,
-                    NOTIF_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-                )
-            } else {
-                startForeground(NOTIF_ID, notification)
-            }
+            ServiceCompat.startForeground(
+                this,
+                NOTIF_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            )
             hasEnteredForeground = true
             acquireBackgroundLocks()
         } catch (_: SecurityException) {
@@ -143,13 +138,10 @@ class BackgroundDownloadService : Service() {
             if (wifiLock?.isHeld != true) {
                 val wm = applicationContext.getSystemService(WifiManager::class.java)
                 if (wm != null) {
-                    @Suppress("DEPRECATION")
-                    val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-                    } else {
-                        WifiManager.WIFI_MODE_FULL_HIGH_PERF
-                    }
-                    wifiLock = wm.createWifiLock(mode, "KurveCounter::BgDownloadWifiLock").apply {
+                    wifiLock = wm.createWifiLock(
+                        WifiManager.WIFI_MODE_FULL_LOW_LATENCY,
+                        "KurveCounter::BgDownloadWifiLock"
+                    ).apply {
                         setReferenceCounted(false)
                         acquire()
                     }

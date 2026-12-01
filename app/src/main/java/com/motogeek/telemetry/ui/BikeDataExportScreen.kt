@@ -389,7 +389,7 @@ private fun RideExportCard(
                         fontSize = 15.sp
                     )
                     Text(
-                        text = "$dateStr • ${String.format("%.1f", ride.distanceKm)} km • ${ride.avgSpeedKmh.toInt()} km/h ${tr("avg", "priemer")}",
+                        text = "$dateStr • ${String.format(java.util.Locale.US, "%.1f", ride.distanceKm)} km • ${ride.avgSpeedKmh.toInt()} km/h ${tr("avg", "priemer")}",
                         color = Color.Gray,
                         fontSize = 11.sp
                     )

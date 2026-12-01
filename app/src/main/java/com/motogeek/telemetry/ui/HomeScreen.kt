@@ -147,7 +147,7 @@ fun HomeScreen(viewModel: MainViewModel, navController: NavController) {
         ) {
             MiniKpiCard(
                 label = tr("AVG FUEL", "PRIEM. SPOTREBA"),
-                value = if (fuelStats.avgLitersPer100Km > 0) String.format("%.1f", fuelStats.avgLitersPer100Km) else "—",
+                value = if (fuelStats.avgLitersPer100Km > 0) String.format(java.util.Locale.US, "%.1f", fuelStats.avgLitersPer100Km) else "—",
                 unit = tr("L/100", "l/100"),
                 valueColor = TelemetryIceCyan,
                 modifier = Modifier.weight(1f)
@@ -161,7 +161,7 @@ fun HomeScreen(viewModel: MainViewModel, navController: NavController) {
             )
             MiniKpiCard(
                 label = tr("COST / KM", "NÁKLADY / KM"),
-                value = if (tcoStats.costPerKm > 0) String.format("%.2f", tcoStats.costPerKm) else "—",
+                value = if (tcoStats.costPerKm > 0) String.format(java.util.Locale.US, "%.2f", tcoStats.costPerKm) else "—",
                 unit = "${tcoStats.currency}/KM",
                 valueColor = ApexEmeraldGreen,
                 modifier = Modifier.weight(1f)

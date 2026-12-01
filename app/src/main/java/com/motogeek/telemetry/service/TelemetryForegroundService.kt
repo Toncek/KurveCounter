@@ -107,7 +107,8 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
         super.onCreate()
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as SensorManager
         fusedLocationClient = LocationServices.getFusedLocationProviderClient(this)
-        repository = MotoGeekRepository(MotoGeekDatabase.getDatabase(this).motoGeekDao())
+        val db = MotoGeekDatabase.getDatabase(this)
+        repository = MotoGeekRepository(db.motoGeekDao(), db)
 
         fusionEngine = MotorcycleSensorFusionEngine { event ->
             synchronized(bufferLock) {
@@ -736,7 +737,7 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
                 maxLean = max(maxLeanLeft, maxLeanRight)
             )
 
-            repository.insertRideSession(
+            repository.updateRideSession(
                 RideSessionEntity(
                     rideId = activeRideId,
                     motorcycleId = motorcycleId,
@@ -848,7 +849,7 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
                 maxLean = max(maxLeanLeft, maxLeanRight)
             )
 
-            repository.insertRideSession(
+            repository.updateRideSession(
                 RideSessionEntity(
                     rideId = activeRideId,
                     motorcycleId = motorcycleId,
