@@ -72,7 +72,7 @@ class KurveAppCoordinator private constructor(context: Context) {
     val googlePlacesClient = GooglePlacesAlongRouteClient(appContext)
     val osmFreeSearchClient = OsmFreeSearchClient(
         offlinePoiProvider = offlineMapManager.offlinePoiProvider,
-        cacheDir = java.io.File(appContext.filesDir, "poi_cache_tiles")
+        cacheDir = com.motogeek.telemetry.domain.maps.PersistentStorageManager.poiCacheDir(appContext)
     )
     val roundtripPlannerEngine = RoundtripPlannerEngine(
         routePlannerEngine = routePlannerEngine,

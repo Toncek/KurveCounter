@@ -617,7 +617,24 @@ class OsmFreeSearchClient(
         }
     }
 
-    private fun readTileFromDisk(file: File, nowMs: Long): Pair<String, CategoryCacheEntry>? {
+    private fun isDiskBucketReadable(
+        timestampMs: Long,
+        ttl: Long,
+        isDownloadedArea: Boolean,
+        nowMs: Long,
+        onlineAllowed: Boolean
+    ): Boolean {
+        val ageMs = nowMs - timestampMs
+        return ageMs < ttl ||
+            (isDownloadedArea && ageMs < DOWNLOADED_AREA_CACHE_TTL_MS) ||
+            (!onlineAllowed && ageMs < PERSISTENT_OFFLINE_DISK_TTL_MS)
+    }
+
+    private fun readTileFromDisk(
+        file: File,
+        nowMs: Long,
+        onlineAllowed: Boolean = isOnlineAllowedProvider()
+    ): Pair<String, CategoryCacheEntry>? {
         return try {
             if (!file.exists() || file.length() <= 0L) return null
             val raw = file.readText()
@@ -625,8 +642,10 @@ class OsmFreeSearchClient(
             val bucket = diskJson.decodeFromString<CachedCategoryBucketDto>(raw)
             val category = OsmPoiCategory.entries.firstOrNull { it.code == bucket.categoryCode } ?: return null
             val ttl = ttlForCategory(category, bucket.isDownloadedArea)
-            if ((nowMs - bucket.timestampMs) >= ttl) {
-                runCatching { file.delete() }
+            if (!isDiskBucketReadable(bucket.timestampMs, ttl, bucket.isDownloadedArea, nowMs, onlineAllowed)) {
+                if ((nowMs - bucket.timestampMs) >= PERSISTENT_OFFLINE_DISK_TTL_MS) {
+                    runCatching { file.delete() }
+                }
                 return null
             }
             val items = bucket.items.map { it.toPoiResultItem() }
@@ -944,6 +963,7 @@ class OsmFreeSearchClient(
         if (!isValidCoord(centerLat, centerLon) || categories.isEmpty() || limit <= 0) return emptyList()
         val safeRadius = radiusMeters.coerceIn(500, 250_000)
         val now = clockMs()
+        val onlineAllowed = isOnlineAllowedProvider()
         val collected = ArrayList<PoiResultItem>()
 
         fun consider(item: PoiResultItem) {
@@ -960,7 +980,8 @@ class OsmFreeSearchClient(
 
         synchronized(cacheLock) {
             for (entry in cache.values) {
-                if (entry.isExpired(now)) continue
+                val isDownloaded = (entry as? CategoryCacheEntry)?.isDownloadedArea == true
+                if (!isDiskBucketReadable(entry.timestampMs, entry.ttlMs, isDownloaded, now, onlineAllowed)) continue
                 if (entry is CategoryCacheEntry && entry.category in categories) {
                     val centerDist = GeoUtils.distanceMeters(entry.centerLat, entry.centerLon, centerLat, centerLon)
                     if (centerDist.isFinite() && centerDist > safeRadius + entry.radiusMeters + TILE_BUCKET_SLACK_METERS) {
@@ -987,7 +1008,7 @@ class OsmFreeSearchClient(
                         continue
                     }
                 }
-                val loaded = synchronized(diskWriteLock) { readTileFromDisk(file, now) } ?: continue
+                val loaded = synchronized(diskWriteLock) { readTileFromDisk(file, now, onlineAllowed) } ?: continue
                 val (_, entry) = loaded
                 if (entry.category !in categories) continue
                 for (item in entry.items) {
@@ -1009,6 +1030,7 @@ class OsmFreeSearchClient(
     ): List<PoiResultItem> {
         if (rawQuery.trim().isEmpty()) return emptyList()
         val now = clockMs()
+        val onlineAllowed = isOnlineAllowedProvider()
         val results = mutableListOf<PoiResultItem>()
         val seenIds = mutableSetOf<String>()
 
@@ -1027,7 +1049,8 @@ class OsmFreeSearchClient(
 
         synchronized(cacheLock) {
             for (entry in cache.values) {
-                if (entry.isExpired(now)) continue
+                val isDownloaded = (entry as? CategoryCacheEntry)?.isDownloadedArea == true
+                if (!isDiskBucketReadable(entry.timestampMs, entry.ttlMs, isDownloaded, now, onlineAllowed)) continue
                 val items = when (entry) {
                     is CategoryCacheEntry -> entry.items
                     is PlacesCacheEntry -> entry.items
@@ -1062,7 +1085,7 @@ class OsmFreeSearchClient(
                 if (singleBucket != null && singleBucket.categoryCode.isNotBlank()) {
                     val cat = OsmPoiCategory.entries.firstOrNull { it.code == singleBucket.categoryCode }
                     val ttl = if (cat != null) ttlForCategory(cat, singleBucket.isDownloadedArea) else DEFAULT_CACHE_TTL_MS
-                    if ((now - singleBucket.timestampMs) < ttl) {
+                    if (isDiskBucketReadable(singleBucket.timestampMs, ttl, singleBucket.isDownloadedArea, now, onlineAllowed)) {
                         for (dto in singleBucket.items) {
                             considerItem(dto.toPoiResultItem())
                         }
@@ -1075,7 +1098,7 @@ class OsmFreeSearchClient(
                     for (bucket in envelope.buckets) {
                         val cat = OsmPoiCategory.entries.firstOrNull { it.code == bucket.categoryCode }
                         val ttl = if (cat != null) ttlForCategory(cat, bucket.isDownloadedArea) else DEFAULT_CACHE_TTL_MS
-                        if ((now - bucket.timestampMs) < ttl) {
+                        if (isDiskBucketReadable(bucket.timestampMs, ttl, bucket.isDownloadedArea, now, onlineAllowed)) {
                             for (dto in bucket.items) {
                                 considerItem(dto.toPoiResultItem())
                             }
@@ -1874,6 +1897,38 @@ class OsmFreeSearchClient(
                 )
             }
 
+        fun persistIncrementalCategories(cats: Collection<OsmPoiCategory>) {
+            for (cat in cats) {
+                val rawItems = rawByCategory[cat].orEmpty()
+                if (rawItems.isEmpty()) continue
+                val deduped = mergeAndDeduplicatePois(rawItems, sortByDetour = false)
+                if (deduped.isNotEmpty()) {
+                    storeCategoryCache(
+                        category = cat,
+                        centerLat = centerLat,
+                        centerLon = centerLon,
+                        radiusMeters = safeRadius,
+                        items = deduped,
+                        isDownloadedArea = true,
+                        persistDisk = true
+                    )
+                }
+            }
+        }
+
+        for (cat in targetCategories) {
+            val existingCached = getCachedPoisInRadius(
+                categories = setOf(cat),
+                centerLat = centerLat,
+                centerLon = centerLon,
+                radiusMeters = safeRadius,
+                limit = 500
+            )
+            if (existingCached.isNotEmpty()) {
+                rawByCategory.getValue(cat) += existingCached
+            }
+        }
+
         // Stage 1: All local offline `.map` files (works even in Full Offline Mode)
         val localByCategory = try {
             offlinePoiProvider?.extractAllLocalMapsInRadius(
@@ -1899,6 +1954,7 @@ class OsmFreeSearchClient(
         }
         if (localCount > 0) {
             sourcesUsed.add("Local offline maps")
+            persistIncrementalCategories(targetCategories)
         }
         onProgress?.invoke(localCount, "Local maps: $localCount POIs")
 
@@ -1937,10 +1993,8 @@ class OsmFreeSearchClient(
                 // Source 2a: Overpass parallel mirror race
                 launch(Dispatchers.IO) {
                     val batches = targetCategories.chunked(4)
-                    val perCat = targetCategories.associateWith { mutableListOf<PoiResultItem>() }
                     var overpassSucceeded = false
                     var overpassCount = 0
-                    val perPointLock = Mutex()
                     coroutineScope {
                         for ((ptLat, ptLon) in samplePoints) {
                             launch(Dispatchers.IO) {
@@ -1950,14 +2004,25 @@ class OsmFreeSearchClient(
                                     val raw = executeOverpassParallelRace(query)
                                     if (!raw.isNullOrBlank()) {
                                         val parsed = parseCombinedOverpassResponse(raw, batch, ptLat, ptLon)
-                                        perPointLock.withLock {
+                                        val newlyAppendedCats = LinkedHashSet<OsmPoiCategory>()
+                                        val batchItemsByCat = mutableMapOf<OsmPoiCategory, List<PoiResultItem>>()
+                                        for ((cat, items) in parsed) {
+                                            val within = filterToRadius(items)
+                                            if (within.isNotEmpty()) {
+                                                batchItemsByCat[cat] = within
+                                                newlyAppendedCats += cat
+                                            }
+                                        }
+                                        collectMutex.withLock {
                                             overpassSucceeded = true
-                                            for ((cat, items) in parsed) {
-                                                val within = filterToRadius(items)
-                                                if (within.isNotEmpty()) {
-                                                    perCat.getValue(cat) += within
-                                                    overpassCount += within.size
-                                                }
+                                            anyOnlineSourceSucceeded = true
+                                            for ((cat, within) in batchItemsByCat) {
+                                                rawByCategory.getValue(cat) += within
+                                                overpassCount += within.size
+                                            }
+                                            if (newlyAppendedCats.isNotEmpty()) {
+                                                sourcesUsed.add("Overpass")
+                                                persistIncrementalCategories(newlyAppendedCats)
                                             }
                                         }
                                     }
@@ -1966,10 +2031,10 @@ class OsmFreeSearchClient(
                         }
                     }
                     collectMutex.withLock {
-                        for ((cat, items) in perCat) {
-                            if (items.isNotEmpty()) rawByCategory.getValue(cat) += items
+                        if (overpassCount > 0) {
+                            sourcesUsed.add("Overpass")
+                            persistIncrementalCategories(targetCategories)
                         }
-                        if (overpassCount > 0) sourcesUsed.add("Overpass")
                         if (overpassSucceeded) anyOnlineSourceSucceeded = true
                         val totalSoFar = rawByCategory.values.sumOf { it.size }
                         onProgress?.invoke(totalSoFar, "Overpass + Nominatim + Photon: Overpass $totalSoFar POIs")
@@ -2012,12 +2077,19 @@ class OsmFreeSearchClient(
                         }
                     }
                     collectMutex.withLock {
+                        val mergedCats = LinkedHashSet<OsmPoiCategory>()
                         for ((cat, items) in perCat) {
-                            if (items.isNotEmpty()) rawByCategory.getValue(cat) += items
+                            if (items.isNotEmpty()) {
+                                rawByCategory.getValue(cat) += items
+                                mergedCats += cat
+                            }
                         }
                         if (nomCount > 0) {
                             sourcesUsed.add("Nominatim")
                             anyOnlineSourceSucceeded = true
+                        }
+                        if (mergedCats.isNotEmpty()) {
+                            persistIncrementalCategories(mergedCats)
                         }
                         val totalSoFar = rawByCategory.values.sumOf { it.size }
                         onProgress?.invoke(totalSoFar, "Overpass + Nominatim + Photon: Nominatim $totalSoFar POIs")
@@ -2063,11 +2135,18 @@ class OsmFreeSearchClient(
                         }
                     }
                     collectMutex.withLock {
+                        val mergedCats = LinkedHashSet<OsmPoiCategory>()
                         for ((cat, items) in perCat) {
-                            if (items.isNotEmpty()) rawByCategory.getValue(cat) += items
+                            if (items.isNotEmpty()) {
+                                rawByCategory.getValue(cat) += items
+                                mergedCats += cat
+                            }
                         }
                         if (photonCount > 0) sourcesUsed.add("Photon")
                         if (photonSucceeded) anyOnlineSourceSucceeded = true
+                        if (mergedCats.isNotEmpty()) {
+                            persistIncrementalCategories(mergedCats)
+                        }
                         val totalSoFar = rawByCategory.values.sumOf { it.size }
                         onProgress?.invoke(totalSoFar, "Overpass + Nominatim + Photon: Photon $totalSoFar POIs")
                     }
@@ -2608,7 +2687,8 @@ class OsmFreeSearchClient(
         const val MAX_CACHE_ENTRIES = 120
         const val DEFAULT_CACHE_TTL_MS = 900_000L
         const val CORE_CACHE_TTL_MS = 21_600_000L
-        const val DOWNLOADED_AREA_CACHE_TTL_MS = 2_592_000_000L
+        const val DOWNLOADED_AREA_CACHE_TTL_MS = 31_536_000_000L
+        const val PERSISTENT_OFFLINE_DISK_TTL_MS = 31_536_000_000L
         const val CORRIDOR_CACHE_TTL_MS = 300_000L
         const val REVERSE_CACHE_TTL_MS = 1_800_000L
         const val MIN_DISK_CACHE_MB = 16

@@ -78,6 +78,8 @@ import com.motogeek.telemetry.domain.routing.TerrainBreakdown
 import com.motogeek.telemetry.ui.components.MapMarkerIcons
 import com.motogeek.telemetry.ui.components.MapPinCategory
 import com.motogeek.telemetry.ui.theme.AppLang
+import okhttp3.MediaType.Companion.toMediaType
+import okio.buffer
 import java.util.Locale
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
@@ -3770,5 +3772,262 @@ class NavigationAndVehicleFeaturesTest {
                 activeJobCount = 0
             )
         )
+    }
+
+    @Test
+    fun testPersistentStorageNoMediaAndMigration() {
+        val root = createTempDir(prefix = "kurve_persist_test_")
+        try {
+            val legacy = File(root, "legacy").apply { mkdirs() }
+            val target = File(root, "target").apply { mkdirs() }
+            File(legacy, "sub").mkdirs()
+            File(legacy, "sub/a.map").writeText("map-bytes")
+            File(legacy, "conflict.map").writeText("old-version")
+            File(target, "conflict.map").writeText("newer-version")
+            com.motogeek.telemetry.domain.maps.PersistentStorageManager.ensureNoMedia(legacy)
+            assertTrue(File(legacy, ".nomedia").exists())
+
+            val migrated = com.motogeek.telemetry.domain.maps.PersistentStorageManager.migrateDirectoryContentsIfNeeded(
+                legacyDir = legacy,
+                targetDir = target
+            )
+            assertEquals(1, migrated)
+            assertEquals("map-bytes", File(target, "sub/a.map").readText())
+            assertEquals("newer-version", File(target, "conflict.map").readText())
+            assertFalse(File(legacy, "sub/a.map").exists())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun testResumableFileDownloaderIncrementalRangeAnd416() {
+        assertEquals(500L, com.motogeek.telemetry.domain.maps.ResumableFileDownloader.parseContentRangeTotal("bytes 100-199/500"))
+        assertEquals(1024L, com.motogeek.telemetry.domain.maps.ResumableFileDownloader.parseContentRangeTotal("bytes */1024"))
+        assertEquals(-1L, com.motogeek.telemetry.domain.maps.ResumableFileDownloader.parseContentRangeTotal("invalid"))
+
+        val fullPayload = "PMTiles_HEADER_0123456789_RESUMED_TAIL_END".toByteArray(Charsets.UTF_8)
+        val splitOffset = 15
+        var attempt = 0
+        val octetStream = "application/octet-stream".toMediaType()
+        val client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                attempt++
+                val req = chain.request()
+                val rangeHeader = req.header("Range")
+                when (attempt) {
+                    1 -> {
+                        // First attempt returns partial bytes then fails mid-stream via IOException after writing
+                        val partial = fullPayload.copyOfRange(0, splitOffset)
+                        okhttp3.Response.Builder()
+                            .request(req)
+                            .protocol(okhttp3.Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .header("ETag", "\"v1\"")
+                            .header("Content-Length", fullPayload.size.toString())
+                            .body(
+                                object : okhttp3.ResponseBody() {
+                                    override fun contentType() = octetStream
+                                    override fun contentLength() = fullPayload.size.toLong()
+                                    override fun source(): okio.BufferedSource {
+                                        val failing = object : okio.Source {
+                                            var sent = false
+                                            override fun read(sink: okio.Buffer, byteCount: Long): Long {
+                                                if (!sent) {
+                                                    sent = true
+                                                    sink.write(partial)
+                                                    return partial.size.toLong()
+                                                }
+                                                throw java.io.IOException("Simulated mid-stream drop")
+                                            }
+                                            override fun timeout() = okio.Timeout.NONE
+                                            override fun close() {}
+                                        }
+                                        return failing.buffer()
+                                    }
+                                }
+                            )
+                            .build()
+                    }
+                    2 -> {
+                        // Second attempt must send Range: bytes=15- and receive 206 Partial Content
+                        assertEquals("bytes=$splitOffset-", rangeHeader)
+                        val tail = fullPayload.copyOfRange(splitOffset, fullPayload.size)
+                        okhttp3.Response.Builder()
+                            .request(req)
+                            .protocol(okhttp3.Protocol.HTTP_1_1)
+                            .code(206)
+                            .message("Partial Content")
+                            .header("ETag", "\"v1\"")
+                            .header("Content-Range", "bytes $splitOffset-${fullPayload.size - 1}/${fullPayload.size}")
+                            .body(tail.toResponseBody(octetStream))
+                            .build()
+                    }
+                    else -> {
+                        // Third attempt simulates 416 when partFile is already full length
+                        okhttp3.Response.Builder()
+                            .request(req)
+                            .protocol(okhttp3.Protocol.HTTP_1_1)
+                            .code(416)
+                            .message("Range Not Satisfiable")
+                            .header("Content-Range", "bytes */${fullPayload.size}")
+                            .body(ByteArray(0).toResponseBody(octetStream))
+                            .build()
+                    }
+                }
+            }
+            .build()
+
+        val tempDir = createTempDir(prefix = "kurve_resume_test_")
+        try {
+            val partFile = File(tempDir, "test.pmtiles.part")
+            val url = "https://example.test/test.pmtiles"
+
+            // Attempt 1 fails mid-stream -> .part and .meta MUST remain on disk!
+            var failedAsExpected = false
+            try {
+                com.motogeek.telemetry.domain.maps.ResumableFileDownloader.downloadWithResume(
+                    httpClient = client,
+                    url = url,
+                    partFile = partFile,
+                    expectedHeaderMagic = "PMTiles"
+                )
+            } catch (_: java.io.IOException) {
+                failedAsExpected = true
+            }
+            assertTrue(failedAsExpected)
+            assertTrue(partFile.exists())
+            assertEquals(splitOffset.toLong(), partFile.length())
+            assertTrue(com.motogeek.telemetry.domain.maps.ResumableFileDownloader.metaFileFor(partFile).exists())
+
+            // Attempt 2 resumes from byte 15 via HTTP 206 and completes full payload!
+            val res2 = com.motogeek.telemetry.domain.maps.ResumableFileDownloader.downloadWithResume(
+                httpClient = client,
+                url = url,
+                partFile = partFile,
+                expectedHeaderMagic = "PMTiles"
+            )
+            assertEquals(splitOffset.toLong(), res2.resumedFromBytes)
+            assertEquals(fullPayload.size.toLong(), res2.bytesDownloaded)
+            assertArrayEquals(fullPayload, partFile.readBytes())
+            assertFalse(com.motogeek.telemetry.domain.maps.ResumableFileDownloader.metaFileFor(partFile).exists())
+
+            // Attempt 3 handles HTTP 416 already-complete cleanly
+            val res3 = com.motogeek.telemetry.domain.maps.ResumableFileDownloader.downloadWithResume(
+                httpClient = client,
+                url = url,
+                partFile = partFile,
+                expectedHeaderMagic = "PMTiles"
+            )
+            assertEquals(fullPayload.size.toLong(), res3.bytesDownloaded)
+            assertEquals(fullPayload.size.toLong(), res3.resumedFromBytes)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun testCircularTripDistanceToleranceAndWorthyPoiDetours() {
+        // Step 1: X ± 50% distance tolerance
+        assertTrue(RoundtripPlannerEngine.isWithinDistanceTolerance(50.0, 100))
+        assertTrue(RoundtripPlannerEngine.isWithinDistanceTolerance(100.0, 100))
+        assertTrue(RoundtripPlannerEngine.isWithinDistanceTolerance(150.0, 100))
+        assertFalse(RoundtripPlannerEngine.isWithinDistanceTolerance(49.0, 100))
+        assertFalse(RoundtripPlannerEngine.isWithinDistanceTolerance(151.0, 100))
+
+        // Circular polygon waypoints start and end at exact start spot
+        val startLat = 48.1486
+        val startLon = 17.1077
+        val cwWps = RoundtripPlannerEngine.buildCircularLoopWaypoints(
+            startLat = startLat,
+            startLon = startLon,
+            targetDistanceKm = 100,
+            directionBearingDeg = 45.0,
+            clockwise = true
+        )
+        val ccwWps = RoundtripPlannerEngine.buildCircularLoopWaypoints(
+            startLat = startLat,
+            startLon = startLon,
+            targetDistanceKm = 100,
+            directionBearingDeg = 45.0,
+            clockwise = false
+        )
+        assertEquals(5, cwWps.size) // Start + 3 circular vertices + Return to Start
+        assertEquals(startLat, cwWps.first().latitude, 1e-5)
+        assertEquals(startLat, cwWps.last().latitude, 1e-5)
+        assertTrue(GeoUtils.distanceMeters(cwWps[1].latitude, cwWps[1].longitude, ccwWps[1].latitude, ccwWps[1].longitude) > 5_000.0)
+
+        // Step 2: Worthiness evaluation near route
+        val worthyViewpoint = PoiResultItem(
+            id = "vp_worthy",
+            name = "Kamzík Panorama Viewpoint",
+            category = "Viewpoint",
+            address = "Bratislava",
+            latitude = cwWps[1].latitude + 0.004,
+            longitude = cwWps[1].longitude,
+            source = PoiLayerSource.OSM_FREE_SEARCH,
+            rating = 4.7
+        )
+        val worthyCastle = PoiResultItem(
+            id = "castle_worthy",
+            name = "Devín Castle Ruins",
+            category = "Sights",
+            address = "Devín",
+            latitude = cwWps[2].latitude,
+            longitude = cwWps[2].longitude + 0.005,
+            source = PoiLayerSource.OSM_FREE_SEARCH,
+            wikipediaTag = "en:Devín Castle"
+        )
+        val genericUnnamed = PoiResultItem(
+            id = "generic_vp",
+            name = "Viewpoint",
+            category = "Viewpoint",
+            address = "",
+            latitude = cwWps[1].latitude,
+            longitude = cwWps[1].longitude,
+            source = PoiLayerSource.OSM_FREE_SEARCH
+        )
+        val unworthyFuel = PoiResultItem(
+            id = "fuel_1",
+            name = "Shell Station",
+            category = "Fuel",
+            address = "",
+            latitude = cwWps[2].latitude,
+            longitude = cwWps[2].longitude,
+            source = PoiLayerSource.OSM_FREE_SEARCH
+        )
+
+        assertTrue(RoundtripPlannerEngine.evaluatePoiWorthiness(worthyViewpoint, 0.5, 4.0).isWorthy)
+        assertTrue(RoundtripPlannerEngine.evaluatePoiWorthiness(worthyCastle, 0.6, 4.0).isWorthy)
+        assertFalse(RoundtripPlannerEngine.evaluatePoiWorthiness(genericUnnamed, 0.2, 4.0).isWorthy)
+        assertFalse(RoundtripPlannerEngine.evaluatePoiWorthiness(unworthyFuel, 0.2, 4.0).isWorthy)
+        assertFalse(RoundtripPlannerEngine.evaluatePoiWorthiness(worthyViewpoint, 6.0, 4.0).isWorthy)
+
+        // Step 3: Select worthy POIs along circular polyline and insert as short detours
+        val syntheticCircle = cwWps.map { RoutePoint(it.latitude, it.longitude) }
+        val selected = RoundtripPlannerEngine.selectWorthyRouteDetourPois(
+            routePoints = syntheticCircle,
+            routeDistanceKm = 100.0,
+            startLat = startLat,
+            startLon = startLon,
+            candidates = listOf(worthyCastle, genericUnnamed, unworthyFuel, worthyViewpoint),
+            maxCorridorKm = 4.0,
+            maxStops = 2
+        )
+        assertEquals(2, selected.size)
+        // Must be ordered along route progression: viewpoint (near wp1) before castle (near wp2)
+        assertEquals("vp_worthy", selected[0].first.id)
+        assertEquals("castle_worthy", selected[1].first.id)
+
+        val mergedWps = RoundtripPlannerEngine.insertDetourPoisIntoCircularWaypoints(
+            baseWaypoints = cwWps,
+            routePoints = syntheticCircle,
+            detourPoisWithIndex = selected
+        )
+        assertEquals("Start", mergedWps.first().name)
+        assertEquals("Return to Start", mergedWps.last().name)
+        assertTrue(mergedWps.any { it.name == "Kamzík Panorama Viewpoint" && !it.isShapingPoint })
+        assertTrue(mergedWps.any { it.name == "Devín Castle Ruins" && !it.isShapingPoint })
     }
 }

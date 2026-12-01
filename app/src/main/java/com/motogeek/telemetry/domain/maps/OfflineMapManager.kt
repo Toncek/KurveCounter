@@ -41,11 +41,13 @@ import org.w3c.dom.Element
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.zip.ZipException
 import java.util.zip.ZipInputStream
 import javax.xml.parsers.DocumentBuilderFactory
 import kotlin.math.PI
@@ -697,15 +699,7 @@ class OfflineMapManager(private val context: Context) {
         }
     }
 
-    fun mapsRootDir(): File {
-        val useSd = TelemetryPreferences(context).useSdCardForMaps
-        val base = if (useSd) {
-            context.getExternalFilesDirs(null).drop(1).firstOrNull { it != null } ?: context.filesDir
-        } else {
-            context.filesDir
-        }
-        return File(base, "maps").apply { mkdirs() }
-    }
+    fun mapsRootDir(): File = PersistentStorageManager.mapsRootDir(context)
 
     fun pmtilesDir(): File = File(mapsRootDir(), "pmtiles").apply { mkdirs() }
     fun mapsforgeDir(): File = File(mapsRootDir(), "mapsforge").apply { mkdirs() }
@@ -860,7 +854,7 @@ class OfflineMapManager(private val context: Context) {
         return file?.let { mapsforgeTileServer.readMapMetadata(it) }
     }
 
-    internal fun cleanupStalePartFiles(maxAgeMs: Long = 10L * 60L * 1000L): Int {
+    internal fun cleanupStalePartFiles(maxAgeMs: Long = 7L * 24L * 60L * 60L * 1000L): Int {
         val inFlight = inFlightFileTargets.toSet()
         return cleanupStalePartFilesInDir(mapsforgeDir(), "mapsforge", inFlight, maxAgeMs) +
             cleanupStalePartFilesInDir(pmtilesDir(), "pmtiles", inFlight, maxAgeMs)
@@ -1227,11 +1221,19 @@ class OfflineMapManager(private val context: Context) {
         MapDownloadVersion.OPENTOPOMAP_TOPO -> "https://tile.opentopomap.org/{z}/{x}/{y}.png"
     }
 
-    private fun nativeRegionNameFor(country: CountryMapSpec, version: MapDownloadVersion): String? = when (version) {
+    fun nativeRegionNameFor(country: CountryMapSpec, version: MapDownloadVersion): String? = when (version) {
         MapDownloadVersion.OUTDOOR_TOURING -> "${country.nameEn} (Outdoor Touring)"
         MapDownloadVersion.OPENFREEMAP_VECTOR -> "${country.nameEn} (OpenFreeMap Liberty)"
         MapDownloadVersion.OPENFREEMAP_BRIGHT -> "${country.nameEn} (OpenFreeMap Bright)"
         MapDownloadVersion.OPENFREEMAP_POSITRON -> "${country.nameEn} (OpenFreeMap Positron)"
+        else -> null
+    }
+
+    fun nativeAreaRegionNameFor(sourceId: String, regionName: String): String? = when (sourceId) {
+        MapStyleBuilder.SOURCE_OPENFREEMAP_BRIGHT -> "$regionName (OpenFreeMap Bright)"
+        MapStyleBuilder.SOURCE_OPENFREEMAP_POSITRON -> "$regionName (OpenFreeMap Positron)"
+        MapStyleBuilder.SOURCE_OUTDOOR_TOURING, "" -> "$regionName (Outdoor Touring)"
+        MapStyleBuilder.SOURCE_OPENFREEMAP_LIBERTY -> "$regionName (OpenFreeMap Liberty)"
         else -> null
     }
 
@@ -1506,62 +1508,20 @@ class OfflineMapManager(private val context: Context) {
                     forceRedownload = forceRedownload
                 ).map { it }
             }
-            MapStyleBuilder.SOURCE_OPENFREEMAP_BRIGHT -> {
-                val maxSpan = maxOf(abs(north - south), abs(east - west))
-                val areaMaxZoom = if (maxSpan <= 1.2) 14.0 else 13.0
-                startNativeTilePyramidDownload(
-                    regionName = "$regionName (OpenFreeMap Bright)",
-                    north = north,
-                    south = south,
-                    east = east,
-                    west = west,
-                    minZoom = 5.0,
-                    maxZoom = areaMaxZoom,
-                    theme = MapVisualTheme.DAY,
-                    styleUrlOverride = "https://tiles.openfreemap.org/styles/bright",
-                    forceRedownload = forceRedownload
-                )
-                Result.success(null)
-            }
-            MapStyleBuilder.SOURCE_OPENFREEMAP_POSITRON -> {
-                val maxSpan = maxOf(abs(north - south), abs(east - west))
-                val areaMaxZoom = if (maxSpan <= 1.2) 14.0 else 13.0
-                startNativeTilePyramidDownload(
-                    regionName = "$regionName (OpenFreeMap Positron)",
-                    north = north,
-                    south = south,
-                    east = east,
-                    west = west,
-                    minZoom = 5.0,
-                    maxZoom = areaMaxZoom,
-                    theme = MapVisualTheme.DAY,
-                    styleUrlOverride = "https://tiles.openfreemap.org/styles/positron",
-                    forceRedownload = forceRedownload
-                )
-                Result.success(null)
-            }
-            MapStyleBuilder.SOURCE_OUTDOOR_TOURING, "" -> {
-                val maxSpan = maxOf(abs(north - south), abs(east - west))
-                val areaMaxZoom = if (maxSpan <= 1.2) 14.0 else 13.0
-                startNativeTilePyramidDownload(
-                    regionName = "$regionName (Outdoor Touring)",
-                    north = north,
-                    south = south,
-                    east = east,
-                    west = west,
-                    minZoom = 5.0,
-                    maxZoom = areaMaxZoom,
-                    theme = MapVisualTheme.DAY,
-                    styleUrlOverride = "https://tiles.openfreemap.org/styles/liberty",
-                    forceRedownload = forceRedownload
-                )
-                Result.success(null)
-            }
+            MapStyleBuilder.SOURCE_OPENFREEMAP_BRIGHT,
+            MapStyleBuilder.SOURCE_OPENFREEMAP_POSITRON,
+            MapStyleBuilder.SOURCE_OUTDOOR_TOURING,
+            "",
             MapStyleBuilder.SOURCE_OPENFREEMAP_LIBERTY -> {
                 val maxSpan = maxOf(abs(north - south), abs(east - west))
                 val areaMaxZoom = if (maxSpan <= 1.2) 14.0 else 13.0
+                val styleUrl = when (sourceId) {
+                    MapStyleBuilder.SOURCE_OPENFREEMAP_BRIGHT -> "https://tiles.openfreemap.org/styles/bright"
+                    MapStyleBuilder.SOURCE_OPENFREEMAP_POSITRON -> "https://tiles.openfreemap.org/styles/positron"
+                    else -> "https://tiles.openfreemap.org/styles/liberty"
+                }
                 startNativeTilePyramidDownload(
-                    regionName = "$regionName (OpenFreeMap Liberty)",
+                    regionName = nativeAreaRegionNameFor(sourceId, regionName) ?: "$regionName (Outdoor Touring)",
                     north = north,
                     south = south,
                     east = east,
@@ -1569,7 +1529,7 @@ class OfflineMapManager(private val context: Context) {
                     minZoom = 5.0,
                     maxZoom = areaMaxZoom,
                     theme = MapVisualTheme.DAY,
-                    styleUrlOverride = "https://tiles.openfreemap.org/styles/liberty",
+                    styleUrlOverride = styleUrl,
                     forceRedownload = forceRedownload
                 )
                 Result.success(null)
@@ -1719,9 +1679,37 @@ class OfflineMapManager(private val context: Context) {
         val totalTiles = tiles.size.coerceAtLeast(1)
         val completedTiles = AtomicInteger(0)
         val succeededTiles = AtomicInteger(0)
+        val newlySavedTiles = AtomicInteger(0)
         val bytesOnDisk = AtomicLong(0L)
         val lastEmitMs = AtomicLong(0L)
         val progressLock = Any()
+        val manifestWriteLock = Any()
+
+        fun persistManifestSnapshot(useDiskWalk: Boolean = false) {
+            synchronized(manifestWriteLock) {
+                val sizeBytes = if (useDiskWalk) {
+                    packDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+                } else {
+                    bytesOnDisk.get().coerceAtLeast(0L)
+                }
+                writeTilePackManifest(
+                    packDir,
+                    TilePackManifest(
+                        packId = safePackId,
+                        title = title,
+                        north = nLat,
+                        south = sLat,
+                        east = eLon,
+                        west = wLon,
+                        minZoom = safeMinZoom,
+                        maxZoom = effectiveMaxZoom,
+                        fallbackUrlTemplate = tileUrlTemplates.firstOrNull(),
+                        tileCount = succeededTiles.get(),
+                        sizeBytes = sizeBytes
+                    )
+                )
+            }
+        }
 
         _pmtilesDownloads.value = _pmtilesDownloads.value + (id to PmtilesDownloadState(
             id = id,
@@ -1759,6 +1747,9 @@ class OfflineMapManager(private val context: Context) {
                                                 sibTile.copyTo(tileFile, overwrite = true)
                                                 bytesOnDisk.addAndGet(tileFile.length())
                                                 succeededTiles.incrementAndGet()
+                                                if (newlySavedTiles.incrementAndGet() % 50 == 0) {
+                                                    persistManifestSnapshot()
+                                                }
                                                 copiedFromSibling = true
                                                 break
                                             } catch (_: Exception) {
@@ -1797,6 +1788,9 @@ class OfflineMapManager(private val context: Context) {
                                                         }
                                                         bytesOnDisk.addAndGet(bytes.size.toLong())
                                                         succeededTiles.incrementAndGet()
+                                                        if (newlySavedTiles.incrementAndGet() % 50 == 0) {
+                                                            persistManifestSnapshot()
+                                                        }
                                                         saved = true
                                                     }
                                                 }
@@ -1852,23 +1846,7 @@ class OfflineMapManager(private val context: Context) {
                 return@withContext Result.failure(IllegalStateException(err))
             }
 
-            val initialSizeBytes = packDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
-            writeTilePackManifest(
-                packDir,
-                TilePackManifest(
-                    packId = safePackId,
-                    title = title,
-                    north = nLat,
-                    south = sLat,
-                    east = eLon,
-                    west = wLon,
-                    minZoom = safeMinZoom,
-                    maxZoom = effectiveMaxZoom,
-                    fallbackUrlTemplate = tileUrlTemplates.firstOrNull(),
-                    tileCount = succeededTiles.get(),
-                    sizeBytes = initialSizeBytes
-                )
-            )
+            persistManifestSnapshot(useDiskWalk = true)
             val totalSizeBytes = packDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
             _pmtilesDownloads.value = _pmtilesDownloads.value + (id to PmtilesDownloadState(
                 id = id,
@@ -1898,6 +1876,9 @@ class OfflineMapManager(private val context: Context) {
             ))
             Result.failure(e)
         } finally {
+            if (succeededTiles.get() > 0) {
+                persistManifestSnapshot(useDiskWalk = true)
+            }
             activeDownloadJobs.remove(id)
         }
     }
@@ -1956,69 +1937,55 @@ class OfflineMapManager(private val context: Context) {
                 return@withContext Result.failure(IllegalStateException(msg))
             }
             _pmtilesDownloads.value = _pmtilesDownloads.value + (id to PmtilesDownloadState(id, safeName, isDownloading = true))
-            val req = Request.Builder().url(url).header("User-Agent", "KurveCounter-Android/1.0").build()
-            val call = httpClient.newCall(req)
-            activeDownloadCalls[id] = call
-            call.execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    val err = "HTTP ${resp.code} (${resp.message.ifBlank { "download failed" }})"
-                    _pmtilesDownloads.value = _pmtilesDownloads.value + (id to PmtilesDownloadState(id, safeName, error = err))
-                    return@withContext Result.failure(IllegalStateException("Map download failed: $err"))
+            ResumableFileDownloader.downloadWithResume(
+                httpClient = httpClient,
+                url = url,
+                partFile = tmpDownload,
+                forceRedownload = forceRedownload,
+                registerCall = { activeDownloadCalls[id] = it },
+                onProgress = { downloaded, total ->
+                    val frac = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+                    _pmtilesDownloads.value = _pmtilesDownloads.value + (id to PmtilesDownloadState(
+                        id = id,
+                        filename = safeName,
+                        isDownloading = true,
+                        progressFraction = frac,
+                        bytesDownloaded = downloaded,
+                        totalBytes = total
+                    ))
                 }
-                val body = resp.body ?: throw IllegalStateException("Empty response body")
-                val total = body.contentLength()
-                var downloaded = 0L
-                var lastEmitMs = 0L
-                body.byteStream().use { input ->
-                    FileOutputStream(tmpDownload).use { output ->
-                        val buf = ByteArray(64 * 1024)
-                        while (true) {
-                            val read = input.read(buf)
-                            if (read <= 0) break
-                            output.write(buf, 0, read)
-                            downloaded += read
-                            val now = System.currentTimeMillis()
-                            if (now - lastEmitMs >= 180L || (total > 0L && downloaded >= total)) {
-                                lastEmitMs = now
-                                val frac = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
-                                _pmtilesDownloads.value = _pmtilesDownloads.value + (id to PmtilesDownloadState(
-                                    id = id,
-                                    filename = safeName,
-                                    isDownloading = true,
-                                    progressFraction = frac,
-                                    bytesDownloaded = downloaded,
-                                    totalBytes = total
-                                ))
-                            }
-                        }
-                    }
-                }
-            }
+            )
 
             if (isZip) {
                 val extractedTmp = File(mapsforgeDir(), "$safeName.unzip.part")
                 var foundMap = false
-                tmpDownload.inputStream().use { fis ->
-                    ZipInputStream(fis).use { zis ->
-                        var entry = zis.nextEntry
-                        while (entry != null) {
-                            if (!entry.isDirectory && entry.name.endsWith(".map", ignoreCase = true)) {
-                                FileOutputStream(extractedTmp).use { out ->
-                                    val buf = ByteArray(64 * 1024)
-                                    while (true) {
-                                        val r = zis.read(buf)
-                                        if (r <= 0) break
-                                        out.write(buf, 0, r)
+                try {
+                    tmpDownload.inputStream().use { fis ->
+                        ZipInputStream(fis).use { zis ->
+                            var entry = zis.nextEntry
+                            while (entry != null) {
+                                if (!entry.isDirectory && entry.name.endsWith(".map", ignoreCase = true)) {
+                                    FileOutputStream(extractedTmp).use { out ->
+                                        val buf = ByteArray(64 * 1024)
+                                        while (true) {
+                                            val r = zis.read(buf)
+                                            if (r <= 0) break
+                                            out.write(buf, 0, r)
+                                        }
                                     }
+                                    foundMap = true
+                                    break
                                 }
-                                foundMap = true
-                                break
+                                entry = zis.nextEntry
                             }
-                            entry = zis.nextEntry
                         }
                     }
+                } catch (ze: ZipException) {
+                    ResumableFileDownloader.deletePartialAndMeta(tmpDownload)
+                    extractedTmp.delete()
+                    throw IllegalStateException("Downloaded ZIP did not contain a valid Mapsforge .map file", ze)
                 }
-                tmpDownload.delete()
+                ResumableFileDownloader.deletePartialAndMeta(tmpDownload)
                 if (!foundMap || !isValidMapsforgeFile(extractedTmp)) {
                     extractedTmp.delete()
                     throw IllegalStateException("Downloaded ZIP did not contain a valid Mapsforge .map file")
@@ -2030,13 +1997,15 @@ class OfflineMapManager(private val context: Context) {
                 }
             } else {
                 if (!isValidMapsforgeFile(tmpDownload)) {
-                    tmpDownload.delete()
+                    ResumableFileDownloader.deletePartialAndMeta(tmpDownload)
                     throw IllegalStateException("Downloaded file is not a valid Mapsforge binary OSM .map archive")
                 }
                 if (target.exists()) target.delete()
                 if (!tmpDownload.renameTo(target)) {
                     tmpDownload.copyTo(target, overwrite = true)
-                    tmpDownload.delete()
+                    ResumableFileDownloader.deletePartialAndMeta(tmpDownload)
+                } else {
+                    ResumableFileDownloader.metaFileFor(tmpDownload).delete()
                 }
             }
 
@@ -2057,8 +2026,14 @@ class OfflineMapManager(private val context: Context) {
                     sizeBytes = target.length()
                 )
             )
+        } catch (ce: CancellationException) {
+            _pmtilesDownloads.value = _pmtilesDownloads.value - id
+            throw ce
+        } catch (e: IOException) {
+            _pmtilesDownloads.value = _pmtilesDownloads.value + (id to PmtilesDownloadState(id, safeName, error = e.message))
+            Result.failure(e)
         } catch (e: Exception) {
-            tmpDownload.delete()
+            ResumableFileDownloader.deletePartialAndMeta(tmpDownload)
             _pmtilesDownloads.value = _pmtilesDownloads.value + (id to PmtilesDownloadState(id, safeName, error = e.message))
             Result.failure(e)
         } finally {
@@ -2103,54 +2078,33 @@ class OfflineMapManager(private val context: Context) {
         val tmp = File(pmtilesDir(), "$safeName.part")
         _pmtilesDownloads.value = _pmtilesDownloads.value + (id to PmtilesDownloadState(id, safeName, isDownloading = true))
         try {
-            val req = Request.Builder().url(url).header("User-Agent", "KurveCounter-Android/1.0").build()
-            val call = httpClient.newCall(req)
-            activeDownloadCalls[id] = call
-            call.execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    val err = "HTTP ${resp.code}"
-                    _pmtilesDownloads.value = _pmtilesDownloads.value + (id to PmtilesDownloadState(id, safeName, error = err))
-                    return@withContext Result.failure(IllegalStateException("Download failed: $err"))
+            ResumableFileDownloader.downloadWithResume(
+                httpClient = httpClient,
+                url = url,
+                partFile = tmp,
+                forceRedownload = forceRedownload,
+                maxBytes = 4_000_000_000L,
+                expectedHeaderMagic = "PMTiles",
+                registerCall = { activeDownloadCalls[id] = it },
+                onProgress = { downloaded, total ->
+                    val frac = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+                    _pmtilesDownloads.value = _pmtilesDownloads.value + (id to PmtilesDownloadState(
+                        id = id,
+                        filename = safeName,
+                        isDownloading = true,
+                        progressFraction = frac,
+                        bytesDownloaded = downloaded,
+                        totalBytes = total
+                    ))
                 }
-                val body = resp.body ?: throw IllegalStateException("Empty response")
-                val total = body.contentLength()
-                if (total > 4_000_000_000L) {
-                    val err = "Archive too large (${total / (1024 * 1024)} MB). Use a regional extract .pmtiles URL or TilePyramid."
-                    _pmtilesDownloads.value = _pmtilesDownloads.value + (id to PmtilesDownloadState(id, safeName, error = err))
-                    return@withContext Result.failure(IllegalStateException(err))
-                }
-                var downloaded = 0L
-                var headerChecked = false
-                body.byteStream().use { input ->
-                    FileOutputStream(tmp).use { output ->
-                        val buf = ByteArray(64 * 1024)
-                        while (true) {
-                            val read = input.read(buf)
-                            if (read <= 0) break
-                            if (!headerChecked) {
-                                headerChecked = true
-                                val magic = if (read >= 7) String(buf, 0, 7, Charsets.US_ASCII) else ""
-                                if (magic != "PMTiles") {
-                                    throw IllegalStateException("Remote file is not a valid PMTiles v3 archive")
-                                }
-                            }
-                            output.write(buf, 0, read)
-                            downloaded += read
-                            val frac = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
-                            _pmtilesDownloads.value = _pmtilesDownloads.value + (id to PmtilesDownloadState(
-                                id = id,
-                                filename = safeName,
-                                isDownloading = true,
-                                progressFraction = frac,
-                                bytesDownloaded = downloaded,
-                                totalBytes = total
-                            ))
-                        }
-                    }
-                }
-            }
+            )
             if (target.exists()) target.delete()
-            tmp.renameTo(target)
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                ResumableFileDownloader.deletePartialAndMeta(tmp)
+            } else {
+                ResumableFileDownloader.metaFileFor(tmp).delete()
+            }
             _pmtilesDownloads.value = _pmtilesDownloads.value + (id to PmtilesDownloadState(
                 id = id,
                 filename = safeName,
@@ -2168,8 +2122,14 @@ class OfflineMapManager(private val context: Context) {
                     pmtilesUri = "pmtiles://file://${target.absolutePath}"
                 )
             )
+        } catch (ce: CancellationException) {
+            _pmtilesDownloads.value = _pmtilesDownloads.value - id
+            throw ce
+        } catch (e: IOException) {
+            _pmtilesDownloads.value = _pmtilesDownloads.value + (id to PmtilesDownloadState(id, safeName, error = e.message))
+            Result.failure(e)
         } catch (e: Exception) {
-            tmp.delete()
+            ResumableFileDownloader.deletePartialAndMeta(tmp)
             _pmtilesDownloads.value = _pmtilesDownloads.value + (id to PmtilesDownloadState(id, safeName, error = e.message))
             Result.failure(e)
         } finally {
@@ -2569,6 +2529,75 @@ class OfflineMapManager(private val context: Context) {
         })
     }
 
+    /**
+     * Polls MapLibre offline pack state until [regionName] completes, pauses, errors, or is cancelled.
+     * On cancellation, pauses any active matching pack so downloaded tiles remain incremental in `mbgl-offline.db`.
+     */
+    suspend fun awaitNativePackDownload(
+        regionName: String,
+        onProgress: (Float, String) -> Unit = { _, _ -> }
+    ): Result<Unit> {
+        val targetName = regionName.trim()
+        _nativePackError.value = null
+        var seenPack = false
+        var seenActive = false
+        val appearDeadlineMs = System.currentTimeMillis() + 15_000L
+
+        try {
+            while (true) {
+                val err = _nativePackError.value
+                if (err != null) {
+                    return Result.failure(IllegalStateException(err))
+                }
+
+                val pack = _nativePacks.value.firstOrNull {
+                    it.name.trim().equals(targetName, ignoreCase = true)
+                }
+
+                if (pack != null) {
+                    seenPack = true
+                    if (pack.isActive) {
+                        seenActive = true
+                    }
+                    val frac = if (pack.requiredResources > 0L) {
+                        (pack.completedResources.toFloat() / pack.requiredResources.toFloat()).coerceIn(0f, 1f)
+                    } else if (pack.isComplete) {
+                        1f
+                    } else {
+                        0f
+                    }
+                    val pct = (frac * 100f).toInt()
+                    val mb = String.format(Locale.US, "%.1f", pack.completedBytes / (1024.0 * 1024.0))
+                    onProgress(frac, "$regionName: $pct% ($mb MB)")
+
+                    if (pack.isComplete) {
+                        return Result.success(Unit)
+                    }
+                    if (seenActive && !pack.isActive) {
+                        return Result.success(Unit)
+                    }
+                } else {
+                    if (seenPack) {
+                        return Result.failure(IllegalStateException("Offline region $regionName was removed"))
+                    }
+                    if (System.currentTimeMillis() >= appearDeadlineMs) {
+                        return Result.failure(IllegalStateException("Timed out waiting for offline region $regionName"))
+                    }
+                }
+
+                delay(400L)
+            }
+        } catch (ce: CancellationException) {
+            val activePack = _nativePacks.value.firstOrNull {
+                it.name.trim().equals(targetName, ignoreCase = true) && it.isActive && !it.isComplete
+            }
+            if (activePack != null) {
+                setNativePackPaused(activePack.regionId, paused = true)
+            }
+            throw ce
+        }
+    }
+
     fun deleteNativePack(regionId: Long) {
         MapLibreInitializer.ensureInitialized(context)
         File(nativePacksMetaDir(), "$regionId.json").delete()
@@ -2654,6 +2683,10 @@ class OfflineMapManager(private val context: Context) {
                     .removeSuffix(".part")
                 val targetKey = "$keyPrefix:$baseName"
                 if (targetKey !in inFlightKeys && file.delete()) {
+                    try {
+                        File("${file.absolutePath}.meta").delete()
+                    } catch (_: Exception) {
+                    }
                     deleted++
                 }
             }

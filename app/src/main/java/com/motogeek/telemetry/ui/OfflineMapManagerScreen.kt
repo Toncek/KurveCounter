@@ -1267,23 +1267,28 @@ fun OfflineMapManagerScreen(viewModel: MainViewModel, navController: NavControll
                             )
                             fun startCountryDownload(forceRedownload: Boolean) {
                                 if (isVectorPackVersion) {
-                                    scope.launch {
+                                    val expectedRegionName = viewModel.offlineMapManager.nativeRegionNameFor(
+                                        selectedCountry,
+                                        selectedVersion
+                                    ) ?: "$countryLabel ($versionLabel)"
+                                    enqueueBackgroundDownload(
+                                        taskId = dlKey,
+                                        title = "$countryLabel ($versionLabel)"
+                                    ) { updateProgress ->
                                         val res = viewModel.offlineMapManager.downloadCountryMap(
                                             selectedCountry,
                                             selectedVersion,
                                             forceRedownload = forceRedownload
                                         )
                                         if (res.isFailure) {
-                                            snackbarHostState.showSnackbar(
-                                                res.exceptionOrNull()?.message ?: appLang.pick("Download failed", "Sťahovanie zlyhalo")
-                                            )
-                                        } else {
-                                            snackbarHostState.showSnackbar(
-                                                appLang.pick(
-                                                    "Started $countryLabel ($versionLabel) download",
-                                                    "Spustené sťahovanie $countryLabel ($versionLabel)"
-                                                )
-                                            )
+                                            throw res.exceptionOrNull() ?: IllegalStateException("Download failed")
+                                        }
+                                        val awaitRes = viewModel.offlineMapManager.awaitNativePackDownload(
+                                            regionName = expectedRegionName,
+                                            onProgress = updateProgress
+                                        )
+                                        if (awaitRes.isFailure) {
+                                            throw awaitRes.exceptionOrNull() ?: IllegalStateException("Download failed")
                                         }
                                     }
                                     return
@@ -1602,26 +1607,32 @@ fun OfflineMapManagerScreen(viewModel: MainViewModel, navController: NavControll
                                     val sLat = (centerLat - latDelta).coerceIn(-85.0, 85.0)
                                     val eLon = (centerLon + lonDelta).coerceIn(-180.0, 180.0)
                                     val wLon = (centerLon - lonDelta).coerceIn(-180.0, 180.0)
-                                    scope.launch {
+                                    val areaTitle = "Area ${radiusKm}km"
+                                    val expectedRegionName = viewModel.offlineMapManager.nativeAreaRegionNameFor(
+                                        activeOnlineVectorSource,
+                                        areaTitle
+                                    ) ?: areaTitle
+                                    enqueueBackgroundDownload(
+                                        taskId = "vector_area_$radiusKm",
+                                        title = areaTitle
+                                    ) { updateProgress ->
                                         val res = viewModel.offlineMapManager.downloadActiveOnlineMapArea(
                                             sourceId = activeOnlineVectorSource,
-                                            regionName = "Area ${radiusKm}km",
+                                            regionName = areaTitle,
                                             north = nLat,
                                             south = sLat,
                                             east = eLon,
                                             west = wLon
                                         )
                                         if (res.isFailure) {
-                                            snackbarHostState.showSnackbar(
-                                                res.exceptionOrNull()?.message ?: appLang.pick("Download failed", "Sťahovanie zlyhalo")
-                                            )
-                                        } else {
-                                            snackbarHostState.showSnackbar(
-                                                appLang.pick(
-                                                    "Started $radiusKm km vector area download",
-                                                    "Spustené sťahovanie vektorovej oblasti $radiusKm km"
-                                                )
-                                            )
+                                            throw res.exceptionOrNull() ?: IllegalStateException("Download failed")
+                                        }
+                                        val awaitRes = viewModel.offlineMapManager.awaitNativePackDownload(
+                                            regionName = expectedRegionName,
+                                            onProgress = updateProgress
+                                        )
+                                        if (awaitRes.isFailure) {
+                                            throw awaitRes.exceptionOrNull() ?: IllegalStateException("Download failed")
                                         }
                                     }
                                 },
@@ -1705,7 +1716,27 @@ fun OfflineMapManagerScreen(viewModel: MainViewModel, navController: NavControll
                                                 color = TelemetryIceCyan
                                             )
                                         }
-                                        TextButton(onClick = { viewModel.offlineMapManager.setNativePackPaused(pack.regionId, pack.isActive) }) {
+                                        TextButton(
+                                            onClick = {
+                                                if (!pack.isActive && !pack.isComplete) {
+                                                    enqueueBackgroundDownload(
+                                                        taskId = "native_pack_${pack.regionId}",
+                                                        title = pack.name
+                                                    ) { updateProgress ->
+                                                        viewModel.offlineMapManager.setNativePackPaused(pack.regionId, false)
+                                                        val awaitRes = viewModel.offlineMapManager.awaitNativePackDownload(
+                                                            pack.name,
+                                                            updateProgress
+                                                        )
+                                                        if (awaitRes.isFailure) {
+                                                            throw awaitRes.exceptionOrNull() ?: IllegalStateException("Download failed")
+                                                        }
+                                                    }
+                                                } else {
+                                                    viewModel.offlineMapManager.setNativePackPaused(pack.regionId, pack.isActive)
+                                                }
+                                            }
+                                        ) {
                                             Text(if (pack.isActive) tr("Pause", "Pozastaviť") else tr("Resume", "Pokračovať"))
                                         }
                                         TextButton(onClick = { viewModel.offlineMapManager.deleteNativePack(pack.regionId) }) {

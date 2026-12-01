@@ -4,10 +4,24 @@
         <include domain="file" path="."/>
         <include domain="database" path="."/>
         <include domain="sharedpref" path="."/>
+        <exclude domain="file" path="maps"/>
+        <exclude domain="file" path="brouter"/>
+        <exclude domain="file" path="poi_cache_tiles"/>
+        <exclude domain="file" path="mbgl-offline.db"/>
+        <exclude domain="file" path="mbgl-offline.db-journal"/>
+        <exclude domain="file" path="mbgl-offline.db-wal"/>
+        <exclude domain="file" path="mbgl-offline.db-shm"/>
     </cloud-backup>
     <device-transfer>
         <include domain="file" path="."/>
         <include domain="database" path="."/>
         <include domain="sharedpref" path="."/>
+        <exclude domain="file" path="maps"/>
+        <exclude domain="file" path="brouter"/>
+        <exclude domain="file" path="poi_cache_tiles"/>
+        <exclude domain="file" path="mbgl-offline.db"/>
+        <exclude domain="file" path="mbgl-offline.db-journal"/>
+        <exclude domain="file" path="mbgl-offline.db-wal"/>
+        <exclude domain="file" path="mbgl-offline.db-shm"/>
     </device-transfer>
 </data-extraction-rules>

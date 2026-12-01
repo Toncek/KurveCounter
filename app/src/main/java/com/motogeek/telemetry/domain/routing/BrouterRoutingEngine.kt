@@ -6,8 +6,11 @@ import btools.router.OsmNodeNamed
 import btools.router.OsmTrack
 import btools.router.RoutingContext
 import btools.router.RoutingEngine
+import com.motogeek.telemetry.domain.maps.PersistentStorageManager
+import com.motogeek.telemetry.domain.maps.ResumableFileDownloader
 import com.motogeek.telemetry.service.NetworkCheckResult
 import com.motogeek.telemetry.service.NetworkPolicyGuard
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -21,6 +24,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -67,7 +71,7 @@ data class Rd5TileInfo(
 object BrouterAssetInstaller {
     private const val ASSET_DIR = "brouter/profiles2"
 
-    fun baseDir(context: Context): File = File(context.filesDir, "brouter").apply { mkdirs() }
+    fun baseDir(context: Context): File = PersistentStorageManager.brouterRootDir(context)
     fun profilesDir(context: Context): File = File(baseDir(context), "profiles2").apply { mkdirs() }
     fun segmentsDir(context: Context): File = File(baseDir(context), "segments4").apply { mkdirs() }
 
@@ -1326,41 +1330,32 @@ object BrouterSegmentManager {
             val tmpFile = File(segDir, "$filename.part")
             updateState(filename, Rd5DownloadState(filename, isDownloading = true))
             try {
-                val req = Request.Builder().url("$BASE_URL$filename").build()
-                httpClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) {
-                        val err = "HTTP ${resp.code} downloading $filename"
-                        updateState(filename, Rd5DownloadState(filename, isDownloading = false, error = err))
-                        return@withLock Result.failure(IllegalStateException(err))
+                ResumableFileDownloader.downloadWithResume(
+                    httpClient = httpClient,
+                    url = "$BASE_URL$filename",
+                    partFile = tmpFile,
+                    forceRedownload = forceRedownload,
+                    onProgress = { downloaded, total ->
+                        val frac = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+                        updateState(
+                            filename,
+                            Rd5DownloadState(
+                                filename = filename,
+                                isDownloading = true,
+                                progressFraction = frac,
+                                bytesDownloaded = downloaded,
+                                totalBytes = total
+                            )
+                        )
                     }
-                    val body = resp.body ?: throw IllegalStateException("Empty response body")
-                    val total = body.contentLength()
-                    var downloaded = 0L
-                    body.byteStream().use { input ->
-                        FileOutputStream(tmpFile).use { output ->
-                            val buf = ByteArray(32 * 1024)
-                            while (true) {
-                                val read = input.read(buf)
-                                if (read <= 0) break
-                                output.write(buf, 0, read)
-                                downloaded += read
-                                val frac = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
-                                updateState(
-                                    filename,
-                                    Rd5DownloadState(
-                                        filename = filename,
-                                        isDownloading = true,
-                                        progressFraction = frac,
-                                        bytesDownloaded = downloaded,
-                                        totalBytes = total
-                                    )
-                                )
-                            }
-                        }
-                    }
-                }
+                )
                 if (outFile.exists()) outFile.delete()
-                tmpFile.renameTo(outFile)
+                if (!tmpFile.renameTo(outFile)) {
+                    tmpFile.copyTo(outFile, overwrite = true)
+                    ResumableFileDownloader.deletePartialAndMeta(tmpFile)
+                } else {
+                    ResumableFileDownloader.metaFileFor(tmpFile).delete()
+                }
                 updateState(
                     filename,
                     Rd5DownloadState(
@@ -1372,8 +1367,14 @@ object BrouterSegmentManager {
                     )
                 )
                 Result.success(outFile)
+            } catch (ce: CancellationException) {
+                updateState(filename, Rd5DownloadState(filename, isDownloading = false))
+                throw ce
+            } catch (e: IOException) {
+                updateState(filename, Rd5DownloadState(filename, isDownloading = false, error = e.message))
+                Result.failure(e)
             } catch (e: Exception) {
-                tmpFile.delete()
+                ResumableFileDownloader.deletePartialAndMeta(tmpFile)
                 updateState(filename, Rd5DownloadState(filename, isDownloading = false, error = e.message))
                 Result.failure(e)
             }

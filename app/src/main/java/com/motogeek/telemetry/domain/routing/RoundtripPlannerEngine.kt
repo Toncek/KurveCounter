@@ -125,6 +125,13 @@ class RoundtripPlannerEngine(
         .callTimeout(8, TimeUnit.SECONDS)
         .build()
 ) {
+    data class WorthyPoiDecision(
+        val isWorthy: Boolean,
+        val score: Double,
+        val distanceToRouteKm: Double,
+        val reason: String
+    )
+
     private data class ScenicHarvestCacheEntry(
         val items: List<PoiResultItem>,
         val timestampMs: Long
@@ -257,6 +264,9 @@ class RoundtripPlannerEngine(
         val sorted = successes.sortedWith(
             compareBy<RoundtripOption> { option ->
                 if (avoidBorders && option.route.borderAnalysis?.crossesBorder == true) 1 else 0
+            }.thenBy { option ->
+                val actualKm = option.route.distanceMeters / 1000.0
+                if (isWithinDistanceTolerance(actualKm, clampedTargetKm)) 0 else 1
             }.thenBy { option ->
                 val overlap = option.plannedRoute?.overlapPercentage ?: 0.0
                 if (LoopOverlapAnalyzer.exceedsOverlapLimit(overlap)) 1 else 0
@@ -1123,24 +1133,17 @@ class RoundtripPlannerEngine(
     ): Result<RoundtripOption> {
         val dirLabel = compassLabel(bearingDeg)
         val routeName = "${style.labelEn} ${targetKm} km $dirLabel #${optionIndex + 1}"
+        val clockwise = (optionIndex % 2 == 0)
+        val initialRadiusKm = computeTargetLoopRadiusKm(targetKm)
 
-        val anchorPoi = selectScenicAnchorPoi(
-            startLat = startLat,
-            startLon = startLon,
-            targetKm = targetKm,
-            bearingDeg = bearingDeg,
-            candidates = scenicCandidates,
-            borderDetector = borderDetector,
-            allowedCountryCodes = allowedCountryCodes,
-            avoidBorders = avoidBorders
-        )
-
-        val (initialWaypoints, initialStops) = selectScenicLoopStops(
+        // Step 1: Generate a clean circular loop starting/ending at start within X +/- 50%
+        val initialWaypoints = buildCircularLoopWaypoints(
             startLat = startLat,
             startLon = startLon,
             targetDistanceKm = targetKm,
             directionBearingDeg = bearingDeg,
-            candidates = scenicCandidates,
+            loopRadiusKm = initialRadiusKm,
+            clockwise = clockwise,
             borderDetector = borderDetector,
             allowedCountryCodes = allowedCountryCodes
         )
@@ -1158,20 +1161,24 @@ class RoundtripPlannerEngine(
 
         var chosenRoute = initialRes.getOrThrow()
         var chosenWaypoints = chosenRoute.waypoints.ifEmpty { initialWaypoints }
-        var chosenStops = initialStops
+        var activeRouteStyle = style.routeStyle
 
         val actualKm = chosenRoute.distanceMeters / 1000.0
-        if (actualKm > 0.5 && (actualKm < 0.65 * targetKm || actualKm > 1.45 * targetKm)) {
-            val scale = (targetKm / actualKm).coerceIn(0.6, 1.55)
-            val calibratedTargetKm = (targetKm * scale).toInt()
-            val calibratedRadiusKm = computeTargetLoopRadiusKm(targetKm) * scale
-            val (retryWaypoints, retryStops) = selectScenicLoopStopsWithRadius(
+        if (actualKm > 0.5 && (
+                actualKm < 0.65 * targetKm ||
+                    actualKm > 1.35 * targetKm ||
+                    !isWithinDistanceTolerance(actualKm, targetKm)
+                )
+        ) {
+            val scale = (targetKm / actualKm).coerceIn(0.55, 1.75)
+            val rescaledRadiusKm = initialRadiusKm * scale
+            val retryWaypoints = buildCircularLoopWaypoints(
                 startLat = startLat,
                 startLon = startLon,
-                targetDistanceKm = calibratedTargetKm,
-                loopRadiusKm = calibratedRadiusKm,
+                targetDistanceKm = targetKm,
                 directionBearingDeg = bearingDeg,
-                candidates = scenicCandidates,
+                loopRadiusKm = rescaledRadiusKm,
+                clockwise = clockwise,
                 borderDetector = borderDetector,
                 allowedCountryCodes = allowedCountryCodes
             )
@@ -1184,14 +1191,19 @@ class RoundtripPlannerEngine(
             )
             if (retryRes.isSuccess) {
                 val retryRoute = retryRes.getOrThrow()
-                val retryErr = abs((retryRoute.distanceMeters / 1000.0) - targetKm)
+                val retryKm = retryRoute.distanceMeters / 1000.0
+                val retryErr = abs(retryKm - targetKm)
                 val initialErr = abs(actualKm - targetKm)
                 val initialCrosses = avoidBorders && chosenRoute.borderAnalysis?.crossesBorder == true
                 val retryCrosses = avoidBorders && retryRoute.borderAnalysis?.crossesBorder == true
-                if ((!retryCrosses && initialCrosses) || (retryCrosses == initialCrosses && retryErr < initialErr)) {
+                val initialInTol = isWithinDistanceTolerance(actualKm, targetKm)
+                val retryInTol = isWithinDistanceTolerance(retryKm, targetKm)
+                if ((!retryCrosses && initialCrosses) ||
+                    (retryCrosses == initialCrosses && retryInTol && !initialInTol) ||
+                    (retryCrosses == initialCrosses && retryInTol == initialInTol && retryErr < initialErr)
+                ) {
                     chosenRoute = retryRoute
                     chosenWaypoints = retryRoute.waypoints.ifEmpty { retryWaypoints }
-                    chosenStops = retryStops
                 }
             }
         }
@@ -1213,28 +1225,28 @@ class RoundtripPlannerEngine(
                 ) {
                     chosenRoute = hardRoute
                     chosenWaypoints = hardRoute.waypoints.ifEmpty { chosenWaypoints }
+                    activeRouteStyle = RoutePreviewStyle.HARD_ENDURO
                 }
             }
         }
 
         var splitIdx = LoopOverlapAnalyzer.findOutboundSplitIndex(
             points = chosenRoute.points,
-            anchorLat = anchorPoi?.latitude,
-            anchorLon = anchorPoi?.longitude
+            anchorLat = null,
+            anchorLon = null
         )
         var overlapPct = LoopOverlapAnalyzer.computeOutboundReturnOverlapPercent(
             points = chosenRoute.points,
             splitIndex = splitIdx
         )
 
-        // Enforce <= 20% overlap on scenic loops via up to 2 perpendicular-return reroutes
+        // Enforce <= 20% overlap on circular loops via up to 2 perpendicular-return reroutes
         if (LoopOverlapAnalyzer.exceedsOverlapLimit(overlapPct) && chosenRoute.points.size >= 4) {
             val splitPt = chosenRoute.points[splitIdx.coerceIn(0, chosenRoute.points.lastIndex)]
-            val anchorLat = anchorPoi?.latitude ?: splitPt.latitude
-            val anchorLon = anchorPoi?.longitude ?: splitPt.longitude
-            val anchorName = anchorPoi?.name?.ifBlank { anchorPoi.localName } ?: "Scenic Turnaround"
+            val anchorLat = splitPt.latitude
+            val anchorLon = splitPt.longitude
             val startWp = RouteWaypoint("roundtrip_start", startLat, startLon, "Start", isShapingPoint = false)
-            val anchorWp = RouteWaypoint("roundtrip_anchor", anchorLat, anchorLon, anchorName, isShapingPoint = false)
+            val anchorWp = RouteWaypoint("roundtrip_anchor", anchorLat, anchorLon, "Scenic Turnaround", isShapingPoint = false)
             val finishWp = RouteWaypoint("roundtrip_return", startLat, startLon, "Return to Start", isShapingPoint = false)
             val nogos = LoopOverlapAnalyzer.buildOutboundMidpointNogos(
                 points = chosenRoute.points,
@@ -1269,10 +1281,13 @@ class RoundtripPlannerEngine(
                     val rerouteOverlap = LoopOverlapAnalyzer.computeOutboundReturnOverlapPercent(reroute.points, rerouteSplit)
                     val currCrosses = avoidBorders && chosenRoute.borderAnalysis?.crossesBorder == true
                     val newCrosses = avoidBorders && reroute.borderAnalysis?.crossesBorder == true
-                    if ((!newCrosses && currCrosses) || (newCrosses == currCrosses && rerouteOverlap < overlapPct)) {
+                    val currInTol = isWithinDistanceTolerance(chosenRoute.distanceMeters / 1000.0, targetKm)
+                    val newInTol = isWithinDistanceTolerance(reroute.distanceMeters / 1000.0, targetKm)
+                    if ((!newCrosses && currCrosses) ||
+                        (newCrosses == currCrosses && (!currInTol || newInTol) && rerouteOverlap < overlapPct)
+                    ) {
                         chosenRoute = reroute
                         chosenWaypoints = reroute.waypoints.ifEmpty { rerouteWps }
-                        chosenStops = listOfNotNull(anchorPoi)
                         splitIdx = rerouteSplit
                         overlapPct = rerouteOverlap
                         if (!LoopOverlapAnalyzer.exceedsOverlapLimit(overlapPct) && !newCrosses) break
@@ -1281,12 +1296,103 @@ class RoundtripPlannerEngine(
             }
         }
 
+        // Step 2: Search POIs near the routed circle & decide worthiness
+        val maxCorridorKm = (targetKm * 0.05).coerceIn(1.5, 4.5)
+        val maxDetourStops = when {
+            targetKm < 45 -> 1
+            targetKm <= 130 -> 2
+            else -> 3
+        }
+        val corridorCachedPois = harvestRouteCorridorPois(chosenRoute.points, maxCorridorKm)
+        val corridorPool = OsmFreeSearchClient.mergeAndDeduplicatePois(
+            scenicCandidates + corridorCachedPois,
+            sortByDetour = false
+        )
+        val baseRoutePoints = chosenRoute.points
+        val baseKm = chosenRoute.distanceMeters / 1000.0
+        val worthyDetours = selectWorthyRouteDetourPois(
+            routePoints = baseRoutePoints,
+            routeDistanceKm = baseKm,
+            startLat = startLat,
+            startLon = startLon,
+            candidates = corridorPool,
+            maxCorridorKm = maxCorridorKm,
+            maxStops = maxDetourStops,
+            borderDetector = borderDetector,
+            allowedCountryCodes = allowedCountryCodes,
+            avoidBorders = avoidBorders
+        )
+
+        // Step 3: Insert worthy POIs as short detours while staying within X +/- 50%
+        var chosenStops: List<PoiResultItem> = emptyList()
+        if (worthyDetours.isNotEmpty()) {
+            val currCrosses = avoidBorders && chosenRoute.borderAnalysis?.crossesBorder == true
+            val maxDetourBudgetKm = maxOf(5.0, targetKm * 0.22)
+
+            suspend fun tryApplyDetours(detours: List<Pair<PoiResultItem, Int>>): Boolean {
+                val detourWaypoints = insertDetourPoisIntoCircularWaypoints(
+                    baseWaypoints = chosenWaypoints,
+                    routePoints = baseRoutePoints,
+                    detourPoisWithIndex = detours
+                )
+                val detourRes = routePlannerEngine.planRouteForStyle(
+                    waypoints = detourWaypoints,
+                    style = activeRouteStyle,
+                    routeName = routeName,
+                    scenicCandidates = corridorPool,
+                    avoidBorders = avoidBorders
+                )
+                if (detourRes.isFailure) return false
+
+                val detourRoute = detourRes.getOrThrow()
+                val detourKm = detourRoute.distanceMeters / 1000.0
+                val borderOk = !avoidBorders || detourRoute.borderAnalysis?.crossesBorder != true || currCrosses
+                val withinTol = isWithinDistanceTolerance(detourKm, targetKm)
+                val shortDetour = (detourKm - baseKm) <= maxDetourBudgetKm
+                if (!borderOk || !withinTol || !shortDetour) return false
+
+                chosenStops = detours.map { (poi, _) ->
+                    val (distToBaseKm, _) = distanceToPolylineKm(poi.latitude, poi.longitude, baseRoutePoints)
+                    val detourMeters = if (distToBaseKm.isFinite()) (distToBaseKm * 1000.0).coerceAtLeast(0.0) else null
+                    poi.copy(
+                        detourDistanceMeters = detourMeters ?: poi.detourDistanceMeters,
+                        detourMeters = detourMeters ?: poi.detourMeters
+                    )
+                }
+                chosenRoute = detourRoute
+                chosenWaypoints = detourRoute.waypoints.ifEmpty { detourWaypoints }
+                splitIdx = LoopOverlapAnalyzer.findOutboundSplitIndex(
+                    points = chosenRoute.points,
+                    anchorLat = null,
+                    anchorLon = null
+                )
+                return true
+            }
+
+            val appliedAll = tryApplyDetours(worthyDetours)
+            if (!appliedAll && worthyDetours.size > 1) {
+                val topDetour = worthyDetours.maxByOrNull { (poi, _) ->
+                    val (distKm, _) = distanceToPolylineKm(poi.latitude, poi.longitude, baseRoutePoints)
+                    evaluatePoiWorthiness(poi, distKm, maxCorridorKm).score
+                }
+                if (topDetour != null) {
+                    tryApplyDetours(listOf(topDetour))
+                }
+            }
+        }
+
+        val finalScenicPool = if (chosenStops.isNotEmpty()) {
+            (chosenStops + corridorPool).distinctBy { "${it.id}_${it.latitude}_${it.longitude}" }
+        } else {
+            corridorPool
+        }
+
         return Result.success(
             finalizeRoundtripOption(
                 route = chosenRoute,
                 initialWaypoints = chosenWaypoints,
                 initialStops = chosenStops,
-                scenicCandidates = scenicCandidates,
+                scenicCandidates = finalScenicPool,
                 directionLabel = dirLabel,
                 targetKm = targetKm,
                 mainDestination = null,
@@ -1294,6 +1400,37 @@ class RoundtripPlannerEngine(
                 routeTitle = routeName
             )
         )
+    }
+
+    private suspend fun harvestRouteCorridorPois(
+        routePoints: List<RoutePoint>,
+        maxCorridorKm: Double
+    ): List<PoiResultItem> = withContext(Dispatchers.IO) {
+        if (routePoints.size < 2) return@withContext emptyList()
+        val sampleCount = minOf(5, routePoints.size)
+        val queryRadiusM = (maxCorridorKm * 1800.0).roundToInt().coerceIn(3_000, 25_000)
+        val categories = setOf(
+            OsmPoiCategory.VIEWPOINT,
+            OsmPoiCategory.SIGHTS,
+            OsmPoiCategory.CAFE,
+            OsmPoiCategory.RESTAURANT
+        )
+        val collected = mutableListOf<PoiResultItem>()
+        for (i in 1..sampleCount) {
+            val idx = ((i.toDouble() / (sampleCount + 1)) * routePoints.lastIndex)
+                .roundToInt()
+                .coerceIn(0, routePoints.lastIndex)
+            val pt = routePoints[idx]
+            if (!isValidCoord(pt.latitude, pt.longitude)) continue
+            collected += osmSearchClient.getCachedPoisInRadius(
+                categories = categories,
+                centerLat = pt.latitude,
+                centerLon = pt.longitude,
+                radiusMeters = queryRadiusM,
+                limit = 40
+            )
+        }
+        OsmFreeSearchClient.mergeAndDeduplicatePois(collected, sortByDetour = false)
     }
 
     private fun finalizeRoundtripOption(
@@ -1835,6 +1972,9 @@ class RoundtripPlannerEngine(
     }
 
     companion object {
+        const val DISTANCE_TOLERANCE_FRACTION = 0.50
+        const val WORTHY_POI_MIN_SCORE = 42.0
+
         private const val EARTH_RADIUS_KM = 6_371.0
         private const val HARVEST_CACHE_TTL_MS = 900_000L
         private const val TORTUOSITY_DIVISOR = 8.4
@@ -1843,6 +1983,412 @@ class RoundtripPlannerEngine(
 
         private val COMPASS_LABELS = listOf("N", "NE", "E", "SE", "S", "SW", "W", "NW")
         private val DIRECTION_SEED_OFFSETS = listOf(0.0, 18.0, -18.0, 30.0, -30.0)
+        private val GENERIC_POI_NAMES = setOf(
+            "viewpoint", "cafe", "café", "restaurant", "sights", "sight",
+            "attraction", "poi", "point of interest", "food", "fuel", "parking"
+        )
+
+        fun isWithinDistanceTolerance(
+            actualKm: Double,
+            targetKm: Int,
+            toleranceFraction: Double = DISTANCE_TOLERANCE_FRACTION
+        ): Boolean {
+            if (!actualKm.isFinite() || actualKm <= 0.0 || targetKm <= 0) return false
+            if (!toleranceFraction.isFinite() || toleranceFraction < 0.0) return false
+            val minKm = targetKm * (1.0 - toleranceFraction)
+            val maxKm = targetKm * (1.0 + toleranceFraction)
+            return actualKm in minKm..maxKm
+        }
+
+        /**
+         * Builds a true circular polygon `[Start, CirclePt1, CirclePt2, CirclePt3, (CirclePt4 for >= 120 km), Return to Start]`
+         * around the offset circle center at [directionBearingDeg] with evenly spaced vertices
+         * (90°/180°/270° or 72°/144°/216°/288° clockwise or counter-clockwise), nudged inside
+         * [allowedCountryCodes] when border avoidance is active.
+         */
+        fun buildCircularLoopWaypoints(
+            startLat: Double,
+            startLon: Double,
+            targetDistanceKm: Int,
+            directionBearingDeg: Double,
+            loopRadiusKm: Double = computeTargetLoopRadiusKm(targetDistanceKm),
+            clockwise: Boolean = true,
+            borderDetector: BorderCrossingDetector? = null,
+            allowedCountryCodes: Set<String> = emptySet()
+        ): List<RouteWaypoint> {
+            val clampedKm = clampTargetDistanceKm(targetDistanceKm)
+            val safeRadiusKm = (if (loopRadiusKm.isFinite() && loopRadiusKm > 0.0) {
+                loopRadiusKm
+            } else {
+                computeTargetLoopRadiusKm(clampedKm)
+            }).coerceAtLeast(1.8)
+            val (centerLat, centerLon) = offsetLatLon(startLat, startLon, safeRadiusKm, directionBearingDeg)
+            val vertexCount = if (clampedKm >= 120) 4 else 3
+            val startBearingFromCenter = normalizeBearing(directionBearingDeg + 180.0)
+            val stepDeg = 360.0 / (vertexCount + 1)
+            val dirSign = if (clockwise) 1.0 else -1.0
+            val enforceCountry = borderDetector != null && allowedCountryCodes.size == 1
+
+            return buildList(vertexCount + 2) {
+                add(
+                    RouteWaypoint(
+                        id = "roundtrip_start",
+                        latitude = startLat,
+                        longitude = startLon,
+                        name = "Start",
+                        isShapingPoint = false
+                    )
+                )
+                for (i in 1..vertexCount) {
+                    val vertexBearing = normalizeBearing(startBearingFromCenter + dirSign * stepDeg * i)
+                    val (rawLat, rawLon) = offsetLatLon(centerLat, centerLon, safeRadiusKm, vertexBearing)
+                    val (ptLat, ptLon) = if (enforceCountry) {
+                        nudgeInsideAllowedCountry(
+                            startLat = startLat,
+                            startLon = startLon,
+                            targetLat = rawLat,
+                            targetLon = rawLon,
+                            borderDetector = borderDetector!!,
+                            allowedCountryCodes = allowedCountryCodes
+                        )
+                    } else {
+                        rawLat to rawLon
+                    }
+                    add(
+                        RouteWaypoint(
+                            id = "roundtrip_circle_$i",
+                            latitude = ptLat,
+                            longitude = ptLon,
+                            name = "Loop Point $i",
+                            isShapingPoint = true
+                        )
+                    )
+                }
+                add(
+                    RouteWaypoint(
+                        id = "roundtrip_return",
+                        latitude = startLat,
+                        longitude = startLon,
+                        name = "Return to Start",
+                        isShapingPoint = false
+                    )
+                )
+            }
+        }
+
+        /**
+         * Returns `(minDistanceKm, closestPointIndex)` from `([lat], [lon])` to [polyline],
+         * subsampling gracefully with local full-resolution refinement when `polyline.size > 600`.
+         */
+        fun distanceToPolylineKm(
+            lat: Double,
+            lon: Double,
+            polyline: List<RoutePoint>
+        ): Pair<Double, Int> {
+            if (!lat.isFinite() || !lon.isFinite() || polyline.isEmpty()) {
+                return Double.MAX_VALUE to -1
+            }
+            if (polyline.size == 1) {
+                val distKm = GeoUtils.distanceMeters(lat, lon, polyline[0].latitude, polyline[0].longitude) / 1000.0
+                return distKm to 0
+            }
+            if (polyline.size <= 600) {
+                val (distMeters, idx) = GeoUtils.minDistanceToPolylineMeters(lat, lon, polyline)
+                return (distMeters / 1000.0) to idx.coerceIn(0, polyline.lastIndex)
+            }
+
+            val step = (polyline.size + 499) / 500
+            val sampledIndices = ArrayList<Int>(502)
+            var idx = 0
+            while (idx < polyline.size) {
+                sampledIndices.add(idx)
+                idx += step
+            }
+            if (sampledIndices.last() != polyline.lastIndex) {
+                sampledIndices.add(polyline.lastIndex)
+            }
+            val sampledPoints = sampledIndices.map { polyline[it] }
+            val (_, coarseSampledIdx) = GeoUtils.minDistanceToPolylineMeters(lat, lon, sampledPoints)
+            val approxOrigIdx = sampledIndices.getOrElse(coarseSampledIdx) { 0 }
+            val windowStart = (approxOrigIdx - step * 2).coerceAtLeast(0)
+            val windowEnd = (approxOrigIdx + step * 2).coerceAtMost(polyline.lastIndex)
+            val (refinedMeters, localIdx) = GeoUtils.minDistanceToPolylineMeters(
+                lat,
+                lon,
+                polyline.subList(windowStart, windowEnd + 1)
+            )
+            return (refinedMeters / 1000.0) to (windowStart + localIdx).coerceIn(0, polyline.lastIndex)
+        }
+
+        /**
+         * Evaluates whether a POI near the circular route is worthy of a short detour.
+         */
+        fun evaluatePoiWorthiness(
+            poi: PoiResultItem,
+            distanceToRouteKm: Double,
+            maxCorridorKm: Double
+        ): WorthyPoiDecision {
+            if (!isValidCoord(poi.latitude, poi.longitude)) {
+                return WorthyPoiDecision(
+                    isWorthy = false,
+                    score = 0.0,
+                    distanceToRouteKm = distanceToRouteKm,
+                    reason = "Invalid coordinates"
+                )
+            }
+            if (!distanceToRouteKm.isFinite() || distanceToRouteKm < 0.0 ||
+                !maxCorridorKm.isFinite() || maxCorridorKm <= 0.0 ||
+                distanceToRouteKm > maxCorridorKm
+            ) {
+                return WorthyPoiDecision(
+                    isWorthy = false,
+                    score = 0.0,
+                    distanceToRouteKm = distanceToRouteKm,
+                    reason = "Outside route corridor"
+                )
+            }
+
+            val trimmedName = poi.name.trim()
+            val trimmedCategory = poi.category.trim()
+            if (trimmedName.isBlank() ||
+                (trimmedCategory.isNotEmpty() && trimmedName.equals(trimmedCategory, ignoreCase = true)) ||
+                trimmedName.lowercase(Locale.ROOT) in GENERIC_POI_NAMES
+            ) {
+                return WorthyPoiDecision(
+                    isWorthy = false,
+                    score = 0.0,
+                    distanceToRouteKm = distanceToRouteKm,
+                    reason = "Generic or unnamed POI"
+                )
+            }
+
+            val catAndName = buildString {
+                append(poi.category).append(' ')
+                append(poi.name).append(' ')
+                append(poi.localName).append(' ')
+                append(poi.englishName.orEmpty())
+            }.lowercase(Locale.ROOT)
+            if (containsAny(
+                    catAndName,
+                    "fuel", "parking", "atm", "hospital", "clinic", "pharmacy", "repair", "supermarket"
+                )
+            ) {
+                return WorthyPoiDecision(
+                    isWorthy = false,
+                    score = 0.0,
+                    distanceToRouteKm = distanceToRouteKm,
+                    reason = "Utility POI excluded"
+                )
+            }
+
+            val fullDescriptor = buildString {
+                append(catAndName).append(' ')
+                append(poi.description.orEmpty())
+            }.lowercase(Locale.ROOT)
+            val hasScenicKeyword = containsAny(
+                fullDescriptor,
+                "viewpoint", "lookout", "panorama", "scenic", "vyhliad", "rozhľad", "rozhlad",
+                "temple", "wat", "shrine", "sanctuary", "place_of_worship", "place of worship",
+                "monastery", "abbey", "pagoda", "cathedral", "basilica", "church", "chapel",
+                "waterfall", "vodopád", "vodopad", "cascade", "gorge", "canyon", "tiesňava", "roklina",
+                "castle", "fortress", "chateau", "citadel", "ruins", "ruin", "hrad", "zámok", "zamok",
+                "peak", "mountain", "pass", "saddle", "volcano", "ridge", "sedlo", "štít", "stit", "vrch",
+                "sights", "pamiatk", "monument", "memorial", "attraction", "historic", "museum", "heritage", "lake", "cave"
+            )
+            if (!hasScenicKeyword && containsAny(
+                    fullDescriptor,
+                    "fuel", "parking", "atm", "hospital", "clinic", "pharmacy", "repair", "supermarket"
+                )
+            ) {
+                return WorthyPoiDecision(
+                    isWorthy = false,
+                    score = 0.0,
+                    distanceToRouteKm = distanceToRouteKm,
+                    reason = "Utility POI excluded"
+                )
+            }
+
+            val baseScore = scoreScenicPoi(poi)
+            val proximityBonus = (1.0 - (distanceToRouteKm / maxCorridorKm).coerceIn(0.0, 1.0)) * 15.0
+            val totalScore = baseScore + proximityBonus
+            val ratingQualifies = poi.rating != null && poi.rating.isFinite() &&
+                poi.rating >= 4.3 && baseScore >= 32.0
+            val isWorthy = baseScore >= WORTHY_POI_MIN_SCORE || ratingQualifies
+            val reason = deriveWorthyPoiReason(fullDescriptor, isWorthy)
+            return WorthyPoiDecision(
+                isWorthy = isWorthy,
+                score = totalScore,
+                distanceToRouteKm = distanceToRouteKm,
+                reason = reason
+            )
+        }
+
+        private fun deriveWorthyPoiReason(descriptor: String, isWorthy: Boolean): String {
+            if (!isWorthy) return "Score below scenic threshold"
+            return when {
+                containsAny(descriptor, "viewpoint", "lookout", "panorama", "scenic", "vyhliad", "rozhľad", "rozhlad") ->
+                    "Scenic viewpoint"
+                containsAny(descriptor, "waterfall", "vodopád", "vodopad", "cascade", "gorge", "canyon", "tiesňava", "roklina") ->
+                    "Waterfall / gorge"
+                containsAny(descriptor, "castle", "fortress", "chateau", "citadel", "ruins", "ruin", "hrad", "zámok", "zamok", "zrúcanina", "zrucanina") ->
+                    "Historic castle"
+                containsAny(
+                    descriptor,
+                    "temple", "wat", "shrine", "sanctuary", "place_of_worship", "place of worship",
+                    "monastery", "abbey", "pagoda", "cathedral", "basilica", "church", "chapel",
+                    "mosque", "kláštor", "klastor", "kostol", "chrám", "chram", "kaplnka"
+                ) ->
+                    "Temple / shrine"
+                containsAny(descriptor, "peak", "mountain", "pass", "saddle", "volcano", "ridge", "sedlo", "štít", "stit", "vrch") ->
+                    "Mountain pass / peak"
+                else ->
+                    "Top-rated scenic stop"
+            }
+        }
+
+        /**
+         * Evaluates [candidates] along [routePoints], filters out POIs too close to start or across borders,
+         * greedily selects up to [maxStops] highest-scoring worthy POIs with spacing, and returns them
+         * sorted by ascending `closestPointIndex` along the route.
+         */
+        fun selectWorthyRouteDetourPois(
+            routePoints: List<RoutePoint>,
+            routeDistanceKm: Double,
+            startLat: Double,
+            startLon: Double,
+            candidates: List<PoiResultItem>,
+            maxCorridorKm: Double,
+            maxStops: Int,
+            borderDetector: BorderCrossingDetector? = null,
+            allowedCountryCodes: Set<String> = emptySet(),
+            avoidBorders: Boolean = false
+        ): List<Pair<PoiResultItem, Int>> {
+            if (routePoints.size < 2 || maxStops <= 0 || candidates.isEmpty() ||
+                !isValidCoord(startLat, startLon) || !maxCorridorKm.isFinite() || maxCorridorKm <= 0.0
+            ) {
+                return emptyList()
+            }
+
+            val safeRouteKm = if (routeDistanceKm.isFinite() && routeDistanceKm > 0.0) routeDistanceKm else 0.0
+            val minStartDistKm = maxOf(2.5, safeRouteKm * 0.06)
+            val minInterStopKm = maxOf(4.0, safeRouteKm * 0.14)
+            val enforceCountry = avoidBorders && borderDetector != null && allowedCountryCodes.size == 1
+            val startPolygonLoaded = enforceCountry && borderDetector?.detectCountry(startLat, startLon) != null
+
+            data class WorthyCandidate(
+                val poi: PoiResultItem,
+                val closestIdx: Int,
+                val score: Double
+            )
+
+            val seenKeys = HashSet<String>()
+            val worthyList = mutableListOf<WorthyCandidate>()
+
+            for (poi in candidates) {
+                if (!isValidCoord(poi.latitude, poi.longitude)) continue
+                val key = poi.id.ifBlank { "${poi.latitude}_${poi.longitude}_${poi.name}" }
+                if (!seenKeys.add(key)) continue
+
+                val distFromStartKm = GeoUtils.distanceMeters(startLat, startLon, poi.latitude, poi.longitude) / 1000.0
+                if (!distFromStartKm.isFinite() || distFromStartKm < minStartDistKm) continue
+
+                if (enforceCountry) {
+                    val detectedCode = borderDetector!!.detectCountry(poi.latitude, poi.longitude)?.code
+                    if (detectedCode != null && detectedCode !in allowedCountryCodes) continue
+                    if (startPolygonLoaded && detectedCode == null) continue
+                }
+
+                val (distToRouteKm, closestIdx) = distanceToPolylineKm(poi.latitude, poi.longitude, routePoints)
+                if (closestIdx < 0) continue
+
+                val decision = evaluatePoiWorthiness(poi, distToRouteKm, maxCorridorKm)
+                if (!decision.isWorthy) continue
+
+                worthyList.add(WorthyCandidate(poi, closestIdx, decision.score))
+            }
+
+            if (worthyList.isEmpty()) return emptyList()
+
+            val picked = mutableListOf<WorthyCandidate>()
+            for (cand in worthyList.sortedByDescending { it.score }) {
+                if (picked.size >= maxStops) break
+                val tooCloseToPicked = picked.any { existing ->
+                    (GeoUtils.distanceMeters(
+                        existing.poi.latitude, existing.poi.longitude,
+                        cand.poi.latitude, cand.poi.longitude
+                    ) / 1000.0) < minInterStopKm
+                }
+                if (tooCloseToPicked) continue
+                picked.add(cand)
+            }
+
+            return picked.sortedBy { it.closestIdx }.map { it.poi to it.closestIdx }
+        }
+
+        /**
+         * Inserts worthy detour POIs into [baseWaypoints] ordered along [routePoints], dropping any
+         * intermediate shaping point within 3.0 km of an inserted POI to prevent zigzags.
+         */
+        fun insertDetourPoisIntoCircularWaypoints(
+            baseWaypoints: List<RouteWaypoint>,
+            routePoints: List<RoutePoint>,
+            detourPoisWithIndex: List<Pair<PoiResultItem, Int>>
+        ): List<RouteWaypoint> {
+            if (baseWaypoints.size < 2 || detourPoisWithIndex.isEmpty()) return baseWaypoints
+            val startWp = baseWaypoints.first()
+            val endWp = baseWaypoints.last()
+            val intermediateWps = if (baseWaypoints.size > 2) {
+                baseWaypoints.subList(1, baseWaypoints.lastIndex)
+            } else {
+                emptyList()
+            }
+
+            data class IndexedWaypoint(
+                val waypoint: RouteWaypoint,
+                val routeIndex: Int,
+                val sortOrder: Int
+            )
+
+            val merged = mutableListOf<IndexedWaypoint>()
+            val maxRouteIdx = (routePoints.size - 1).coerceAtLeast(0)
+
+            intermediateWps.forEachIndexed { idx, wp ->
+                val nearDetour = wp.isShapingPoint && detourPoisWithIndex.any { (poi, _) ->
+                    (GeoUtils.distanceMeters(wp.latitude, wp.longitude, poi.latitude, poi.longitude) / 1000.0) < 3.0
+                }
+                if (!nearDetour) {
+                    val routeIdx = if (routePoints.isNotEmpty()) {
+                        distanceToPolylineKm(wp.latitude, wp.longitude, routePoints).second.coerceIn(0, maxRouteIdx)
+                    } else {
+                        idx
+                    }
+                    merged.add(IndexedWaypoint(wp, routeIdx, 0))
+                }
+            }
+
+            detourPoisWithIndex.forEachIndexed { idx, (poi, rawRouteIdx) ->
+                val clampedIdx = if (routePoints.isNotEmpty()) {
+                    rawRouteIdx.coerceIn(0, maxRouteIdx)
+                } else {
+                    idx
+                }
+                val wp = RouteWaypoint(
+                    id = "roundtrip_detour_${idx}_${poi.id.ifBlank { "${poi.latitude}_${poi.longitude}" }}",
+                    latitude = poi.latitude,
+                    longitude = poi.longitude,
+                    name = poi.name.ifBlank { poi.localName }.ifBlank { "Scenic Stop ${idx + 1}" },
+                    isShapingPoint = false,
+                    iconCategory = poi.category.takeIf { it.isNotBlank() }
+                )
+                merged.add(IndexedWaypoint(wp, clampedIdx, 1 + idx))
+            }
+
+            val orderedMiddle = merged
+                .sortedWith(compareBy<IndexedWaypoint> { it.routeIndex }.thenBy { it.sortOrder })
+                .map { it.waypoint }
+
+            return listOf(startWp) + orderedMiddle + listOf(endWp)
+        }
 
         fun clampTargetDistanceKm(km: Int): Int = km.coerceIn(20, 600)
 

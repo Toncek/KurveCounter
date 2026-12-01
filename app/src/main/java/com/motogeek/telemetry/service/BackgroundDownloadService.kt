@@ -8,10 +8,12 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -48,6 +50,12 @@ class BackgroundDownloadService : Service() {
     @Volatile
     private var hasEnteredForeground: Boolean = false
 
+    @Volatile
+    private var wakeLock: PowerManager.WakeLock? = null
+
+    @Volatile
+    private var wifiLock: WifiManager.WifiLock? = null
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
@@ -73,6 +81,7 @@ class BackgroundDownloadService : Service() {
                 startForeground(NOTIF_ID, notification)
             }
             hasEnteredForeground = true
+            acquireBackgroundLocks()
         } catch (_: SecurityException) {
             hasEnteredForeground = false
             stopSelf(startId)
@@ -85,6 +94,7 @@ class BackgroundDownloadService : Service() {
 
         val shouldStop = intent?.action == ACTION_STOP || synchronized(stateLock) { activeJobs.isEmpty() }
         if (shouldStop) {
+            releaseBackgroundLocks()
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             hasEnteredForeground = false
             stopSelf(startId)
@@ -93,6 +103,7 @@ class BackgroundDownloadService : Service() {
     }
 
     override fun onDestroy() {
+        releaseBackgroundLocks()
         hasEnteredForeground = false
         if (activeService === this) {
             activeService = null
@@ -103,9 +114,69 @@ class BackgroundDownloadService : Service() {
     private fun stopIfIdle() {
         val activeCount = synchronized(stateLock) { activeJobs.size }
         if (canStopServiceDirectly(hasActiveService = true, hasEnteredForeground = hasEnteredForeground, activeJobCount = activeCount)) {
+            releaseBackgroundLocks()
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             hasEnteredForeground = false
             stopSelf()
+        }
+    }
+
+    @Synchronized
+    private fun acquireBackgroundLocks() {
+        try {
+            if (wakeLock?.isHeld != true) {
+                val pm = getSystemService(PowerManager::class.java)
+                if (pm != null) {
+                    wakeLock = pm.newWakeLock(
+                        PowerManager.PARTIAL_WAKE_LOCK,
+                        "KurveCounter::BgDownloadWakeLock"
+                    ).apply {
+                        setReferenceCounted(false)
+                        acquire(6L * 60L * 60L * 1000L)
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+
+        try {
+            if (wifiLock?.isHeld != true) {
+                val wm = applicationContext.getSystemService(WifiManager::class.java)
+                if (wm != null) {
+                    @Suppress("DEPRECATION")
+                    val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                    } else {
+                        WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                    }
+                    wifiLock = wm.createWifiLock(mode, "KurveCounter::BgDownloadWifiLock").apply {
+                        setReferenceCounted(false)
+                        acquire()
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    @Synchronized
+    private fun releaseBackgroundLocks() {
+        try {
+            val wl = wakeLock
+            wakeLock = null
+            if (wl != null && wl.isHeld) {
+                wl.release()
+            }
+        } catch (_: Exception) {
+        }
+
+        try {
+            val wfl = wifiLock
+            wifiLock = null
+            if (wfl != null && wfl.isHeld) {
+                wfl.release()
+            }
+        } catch (_: Exception) {
         }
     }
 

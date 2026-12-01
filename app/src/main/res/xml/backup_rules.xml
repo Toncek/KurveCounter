@@ -1,2 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<full-backup-content xmlns:android="http://schemas.android.com/apk/res/android" />
+<full-backup-content xmlns:android="http://schemas.android.com/apk/res/android">
+    <exclude domain="file" path="maps" />
+    <exclude domain="file" path="brouter" />
+    <exclude domain="file" path="poi_cache_tiles" />
+    <exclude domain="file" path="mbgl-offline.db" />
+    <exclude domain="file" path="mbgl-offline.db-journal" />
+    <exclude domain="file" path="mbgl-offline.db-wal" />
+    <exclude domain="file" path="mbgl-offline.db-shm" />
+    <exclude domain="external" path="maps" />
+    <exclude domain="external" path="brouter" />
+    <exclude domain="external" path="poi_cache_tiles" />
+</full-backup-content>
