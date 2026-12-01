@@ -287,7 +287,7 @@ fun MaintenanceHistoryReviewDialog(
                         )
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
-                                text = if (draft.purchaseCondition == BikePurchaseCondition.NEW) {
+                                text = if (condition == BikePurchaseCondition.NEW) {
                                     tr(
                                         "New Motorcycle Schedule Baseline",
                                         "Východiskový plán nového motocykla",
@@ -305,7 +305,7 @@ fun MaintenanceHistoryReviewDialog(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = if (draft.purchaseCondition == BikePurchaseCondition.NEW) {
+                                text = if (condition == BikePurchaseCondition.NEW) {
                                     tr(
                                         "Starting a fresh maintenance schedule from ${currentOdo.toInt()} km. Review break-in and interval items below before saving.",
                                         "Začíname nový servisný plán od stavu ${currentOdo.toInt()} km. Pred uložením skontrolujte zábehové a pravidelné úkony.",
