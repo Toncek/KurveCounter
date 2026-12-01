@@ -65,7 +65,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import java.util.UUID
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun RoutePlannerScreen(viewModel: MainViewModel, navController: NavController) {
     val scope = rememberCoroutineScope()
@@ -621,17 +621,14 @@ fun RoutePlannerScreen(viewModel: MainViewModel, navController: NavController) {
                     }
                 }
 
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .horizontalScroll(rememberScrollState()),
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         FilterChip(
                             selected = addAsShapingPoint,
@@ -647,7 +644,9 @@ fun RoutePlannerScreen(viewModel: MainViewModel, navController: NavController) {
                                 Text(
                                     text = if (addAsShapingPoint) tr("Shaping", "Tvarovací")
                                     else tr("Waypoint", "Prejazdný"),
-                                    fontSize = 11.sp
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                         )
@@ -676,7 +675,8 @@ fun RoutePlannerScreen(viewModel: MainViewModel, navController: NavController) {
                                 Text(
                                     text = trRes(R.string.nav_border_avoid_enabled),
                                     fontSize = 11.sp,
-                                    maxLines = 1
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                         )
@@ -695,15 +695,22 @@ fun RoutePlannerScreen(viewModel: MainViewModel, navController: NavController) {
                                         )
                                     )
                                 },
-                                label = { Text(tr("GPS Start", "GPS Štart"), fontSize = 11.sp) }
+                                label = {
+                                    Text(
+                                        text = tr("GPS Start", "GPS Štart"),
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
                             )
                         }
                     }
-                    Spacer(modifier = Modifier.width(8.dp))
                     Button(
                         onClick = { calculateRouteOptions() },
                         enabled = waypoints.size >= 2 && !isCalculating,
-                        colors = ButtonDefaults.buttonColors(containerColor = RacingAmberPrimary)
+                        colors = ButtonDefaults.buttonColors(containerColor = RacingAmberPrimary),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         if (isCalculating) {
                             CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
@@ -1368,25 +1375,36 @@ private fun formatPlannerDuration(durationSeconds: Long): String {
 private fun parseHexColor(hex: String, fallback: Color): Color =
     runCatching { Color(android.graphics.Color.parseColor(hex)) }.getOrDefault(fallback)
 
+private class ElevationPathCache {
+    var width: Float = -1f
+    var height: Float = -1f
+    val path: Path = Path()
+}
+
 @Composable
 private fun ElevationProfileCanvas(elevationsMeters: List<Double>, modifier: Modifier = Modifier) {
     val clean = remember(elevationsMeters) {
         elevationsMeters.filter { it.isFinite() }
     }
+    val cache = remember(clean) { ElevationPathCache() }
     Canvas(modifier = modifier.background(CarbonObsidianBg, RoundedCornerShape(6.dp))) {
         if (clean.size < 2) return@Canvas
-        val minE = clean.minOrNull() ?: 0.0
-        val maxE = clean.maxOrNull() ?: (minE + 10.0)
-        val span = (maxE - minE).coerceAtLeast(1.0)
-        val path = Path()
-        clean.forEachIndexed { idx, ele ->
-            val x = (idx.toFloat() / (clean.size - 1).toFloat()) * size.width
-            val normY = ((ele - minE) / span).toFloat().coerceIn(0f, 1f)
-            val y = size.height - 6f - normY * (size.height - 12f)
-            val safeX = x.takeIf { it.isFinite() } ?: 0f
-            val safeY = y.takeIf { it.isFinite() } ?: size.height * 0.5f
-            if (idx == 0) path.moveTo(safeX, safeY) else path.lineTo(safeX, safeY)
+        if (cache.width != size.width || cache.height != size.height) {
+            cache.path.reset()
+            val minE = clean.minOrNull() ?: 0.0
+            val maxE = clean.maxOrNull() ?: (minE + 10.0)
+            val span = (maxE - minE).coerceAtLeast(1.0)
+            clean.forEachIndexed { idx, ele ->
+                val x = (idx.toFloat() / (clean.size - 1).toFloat()) * size.width
+                val normY = ((ele - minE) / span).toFloat().coerceIn(0f, 1f)
+                val y = size.height - 6f - normY * (size.height - 12f)
+                val safeX = x.takeIf { it.isFinite() } ?: 0f
+                val safeY = y.takeIf { it.isFinite() } ?: size.height * 0.5f
+                if (idx == 0) cache.path.moveTo(safeX, safeY) else cache.path.lineTo(safeX, safeY)
+            }
+            cache.width = size.width
+            cache.height = size.height
         }
-        drawPath(path, color = Color(0xFF00E5FF), style = Stroke(width = 3f))
+        drawPath(cache.path, color = Color(0xFF00E5FF), style = Stroke(width = 3f))
     }
 }

@@ -34,5 +34,5 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x gradlew
 
-      - name: Run unit tests, lint, and release build
-        run: ./gradlew testDebugUnitTest lintDebug assembleRelease
+      - name: Run unit tests, androidTest compile check, lint, and release build
+        run: ./gradlew testDebugUnitTest compileDebugAndroidTestKotlin lintDebug assembleRelease

@@ -37,7 +37,9 @@ import com.motogeek.telemetry.domain.toSafeDouble
 import com.motogeek.telemetry.domain.toSafeInt
 import com.motogeek.telemetry.service.*
 import com.motogeek.telemetry.ui.theme.*
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -50,13 +52,23 @@ fun SettingsScreen(viewModel: MainViewModel, navController: NavController) {
     val syncStatus by DriveSyncScheduler.status.collectAsState()
     val appLang = LocalAppLang.current
 
-    var pairedDevices by remember { mutableStateOf(BluetoothAutoStartManager.listPairedBluetoothDevices(context)) }
+    var pairedDevices by remember { mutableStateOf<List<PairedBtDeviceInfo>>(emptyList()) }
     var showBtBindDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        pairedDevices = withContext(Dispatchers.IO) {
+            BluetoothAutoStartManager.listPairedBluetoothDevices(context)
+        }
+    }
 
     val btPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
-        pairedDevices = BluetoothAutoStartManager.listPairedBluetoothDevices(context)
+        scope.launch {
+            pairedDevices = withContext(Dispatchers.IO) {
+                BluetoothAutoStartManager.listPairedBluetoothDevices(context)
+            }
+        }
     }
 
     val cdmLauncher = rememberLauncherForActivityResult(
@@ -130,37 +142,37 @@ fun SettingsScreen(viewModel: MainViewModel, navController: NavController) {
                 Spacer(modifier = Modifier.height(10.dp))
 
                 ChipSelectorRow(
-                    label = tr("Distance", "Vzdialenosť"),
+                    label = tr("Distance", "Vzdialenosť", "ระยะทาง"),
                     options = DistanceUnit.entries.map { it.label to (settings.distanceUnit == it) },
                     onSelect = { idx -> viewModel.updateSettings { it.distanceUnit = DistanceUnit.entries[idx] } }
                 )
                 ChipSelectorRow(
-                    label = tr("Speed", "Rýchlosť"),
+                    label = tr("Speed", "Rýchlosť", "ความเร็ว"),
                     options = SpeedUnit.entries.map { it.label to (settings.speedUnit == it) },
                     onSelect = { idx -> viewModel.updateSettings { it.speedUnit = SpeedUnit.entries[idx] } }
                 )
                 ChipSelectorRow(
-                    label = tr("Consumption", "Spotreba"),
+                    label = tr("Consumption", "Spotreba", "อัตราสิ้นเปลือง"),
                     options = ConsumptionUnit.entries.map { it.label to (settings.consumptionUnit == it) },
                     onSelect = { idx -> viewModel.updateSettings { it.consumptionUnit = ConsumptionUnit.entries[idx] } }
                 )
                 ChipSelectorRow(
-                    label = tr("Pressure", "Tlak"),
+                    label = tr("Pressure", "Tlak", "แรงดันลมยาง"),
                     options = PressureUnit.entries.map { it.label to (settings.pressureUnit == it) },
                     onSelect = { idx -> viewModel.updateSettings { it.pressureUnit = PressureUnit.entries[idx] } }
                 )
                 ChipSelectorRow(
-                    label = tr("Altitude", "Výška"),
+                    label = tr("Altitude", "Výška", "ระดับความสูง"),
                     options = AltitudeUnit.entries.map { it.label to (settings.altitudeUnit == it) },
                     onSelect = { idx -> viewModel.updateSettings { it.altitudeUnit = AltitudeUnit.entries[idx] } }
                 )
                 ChipSelectorRow(
-                    label = tr("Temperature", "Teplota"),
+                    label = tr("Temperature", "Teplota", "อุณหภูมิ"),
                     options = TemperatureUnit.entries.map { it.label to (settings.temperatureUnit == it) },
                     onSelect = { idx -> viewModel.updateSettings { it.temperatureUnit = TemperatureUnit.entries[idx] } }
                 )
                 ChipSelectorRow(
-                    label = tr("Language", "Jazyk"),
+                    label = tr("Language", "Jazyk", "ภาษา"),
                     options = AppLang.entries.map { "${it.flagEmoji} ${it.displayName}" to (appLang == it) },
                     onSelect = { idx -> viewModel.setAppLanguage(AppLang.entries[idx]) }
                 )
@@ -172,7 +184,7 @@ fun SettingsScreen(viewModel: MainViewModel, navController: NavController) {
                         currencyInput = it
                         if (it.isNotBlank()) viewModel.updateSettings { p -> p.currencySymbol = it.trim() }
                     },
-                    label = { Text(tr("Currency Symbol", "Symbol meny")) },
+                    label = { Text(tr("Currency Symbol", "Symbol meny", "สัญลักษณ์สกุลเงิน")) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -180,14 +192,15 @@ fun SettingsScreen(viewModel: MainViewModel, navController: NavController) {
 
             // OFFLINE & DOWNLOAD NETWORK MODE
             SettingsSectionCard(
-                title = tr("Offline & Download Network Mode", "Offline režim a sieť sťahovania"),
+                title = tr("Offline & Download Network Mode", "Offline režim a sieť sťahovania", "โหมดออฟไลน์และการดาวน์โหลด"),
                 icon = Icons.Default.WifiOff,
                 accent = WarningGold
             ) {
                 SettingsSwitchRow(
                     title = tr(
                         "Full Offline Mode (disable all online map/POI/route traffic)",
-                        "Plný offline režim (zakázať online prenos dát)"
+                        "Plný offline režim (zakázať online prenos dát)",
+                        "โหมดออฟไลน์เต็มรูปแบบ (ปิดการเชื่อมต่อแผนที่/POI/เส้นทางออนไลน์)"
                     ),
                     checked = settings.fullOfflineMode,
                     onCheckedChange = { v -> viewModel.updateSettings { it.fullOfflineMode = v } }
@@ -195,7 +208,8 @@ fun SettingsScreen(viewModel: MainViewModel, navController: NavController) {
                 SettingsSwitchRow(
                     title = tr(
                         "Download maps & POIs on Wi-Fi only",
-                        "Sťahovať mapy a POI len cez Wi-Fi"
+                        "Sťahovať mapy a POI len cez Wi-Fi",
+                        "ดาวน์โหลดแผนที่และ POI ผ่าน Wi-Fi เท่านั้น"
                     ),
                     checked = settings.downloadsWifiOnly,
                     onCheckedChange = { v -> viewModel.updateSettings { it.downloadsWifiOnly = v } }
@@ -211,26 +225,26 @@ fun SettingsScreen(viewModel: MainViewModel, navController: NavController) {
                 val signedAccount = remember { viewModel.googleAuthManager.getSignedInAccount() }
                 Text(
                     text = if (signedAccount != null) {
-                        "${tr("Google Account", "Google účet")}: ${signedAccount.email} (${syncStatus.phase.name})"
+                        "${tr("Google Account", "Google účet", "บัญชี Google")}: ${signedAccount.email} (${syncStatus.phase.name})"
                     } else {
-                        tr("Not signed in to Google Account", "Neprihlásený Google účet")
+                        tr("Not signed in to Google Account", "Neprihlásený Google účet", "ยังไม่ได้ลงชื่อเข้าใช้บัญชี Google")
                     },
                     color = Color.LightGray,
                     fontSize = 12.sp
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 SettingsSwitchRow(
-                    title = tr("Auto-sync garage & planned routes", "Automatický sync garáže a trás"),
+                    title = tr("Auto-sync garage & planned routes", "Automatický sync garáže a trás", "ซิงค์โรงรถและเส้นทางอัตโนมัติ"),
                     checked = settings.autoSyncGarageAndRoutes,
                     onCheckedChange = { v -> viewModel.updateSettings { it.autoSyncGarageAndRoutes = v } }
                 )
                 SettingsSwitchRow(
-                    title = tr("Sync on Wi-Fi only", "Synchronizovať len na Wi-Fi"),
+                    title = tr("Sync on Wi-Fi only", "Synchronizovať len na Wi-Fi", "ซิงค์ผ่าน Wi-Fi เท่านั้น"),
                     checked = settings.syncWifiOnly,
                     onCheckedChange = { v -> viewModel.updateSettings { it.syncWifiOnly = v } }
                 )
                 SettingsSwitchRow(
-                    title = tr("Auto local safety backup before import", "Automatická lokálna záloha pred importom"),
+                    title = tr("Auto local safety backup before import", "Automatická lokálna záloha pred importom", "สำรองข้อมูลในเครื่องอัตโนมัติก่อนนำเข้า"),
                     checked = settings.autoBackupBeforeImport,
                     onCheckedChange = { v -> viewModel.updateSettings { it.autoBackupBeforeImport = v } }
                 )
@@ -241,7 +255,7 @@ fun SettingsScreen(viewModel: MainViewModel, navController: NavController) {
                         border = BorderStroke(1.dp, TitaniumBorder),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text(tr("Backup & Restore", "Záloha a obnova"), color = Color.White, fontSize = 12.sp)
+                        Text(tr("Backup & Restore", "Záloha a obnova", "สำรองและกู้คืน"), color = Color.White, fontSize = 12.sp)
                     }
                     Button(
                         onClick = {
@@ -249,9 +263,13 @@ fun SettingsScreen(viewModel: MainViewModel, navController: NavController) {
                             scope.launch {
                                 snackbarHostState.showSnackbar(
                                     if (syncStatus.phase == DriveSyncPhase.NEEDS_PERMISSION) {
-                                        appLang.pick("Authorize Google Drive in Backup screen", "Povoľte prístup na Drive v obrazovke Zálohy")
+                                        appLang.pick(
+                                            "Authorize Google Drive in Backup screen",
+                                            "Povoľte prístup na Drive v obrazovke Zálohy",
+                                            "อนุญาต Google Drive ในหน้าจอสำรองข้อมูล"
+                                        )
                                     } else {
-                                        appLang.pick("Cloud sync queued", "Cloud synchronizácia spustená")
+                                        appLang.pick("Cloud sync queued", "Cloud synchronizácia spustená", "เริ่มคิวซิงค์คลาวด์แล้ว")
                                     }
                                 )
                             }
@@ -259,7 +277,7 @@ fun SettingsScreen(viewModel: MainViewModel, navController: NavController) {
                         colors = ButtonDefaults.buttonColors(containerColor = ApexEmeraldGreen),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text(tr("Sync Now", "Synchronizovať"), color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Text(tr("Sync Now", "Synchronizovať", "ซิงค์ทันที"), color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                     }
                 }
             }
@@ -271,7 +289,7 @@ fun SettingsScreen(viewModel: MainViewModel, navController: NavController) {
                 accent = RacingAmberPrimary
             ) {
                 SettingsSwitchRow(
-                    title = tr("Auto-start ride > 20 km/h", "Auto-štart jazdy > 20 km/h"),
+                    title = tr("Auto-start ride > 20 km/h", "Auto-štart jazdy > 20 km/h", "เริ่มบันทึกอัตโนมัติ > 20 กม./ชม."),
                     checked = settings.autoStartAbove5Kmh,
                     onCheckedChange = { v ->
                         viewModel.updateSettings { it.autoStartAbove5Kmh = v }
@@ -286,7 +304,7 @@ fun SettingsScreen(viewModel: MainViewModel, navController: NavController) {
                     }
                 )
                 SettingsSwitchRow(
-                    title = tr("Run on Phone Boot", "Spustiť po štarte telefónu"),
+                    title = tr("Run on Phone Boot", "Spustiť po štarte telefónu", "ทำงานเมื่อเปิดเครื่อง"),
                     checked = settings.startOnBoot,
                     onCheckedChange = { v ->
                         viewModel.updateSettings { it.startOnBoot = v }
@@ -301,12 +319,12 @@ fun SettingsScreen(viewModel: MainViewModel, navController: NavController) {
                     }
                 )
                 SettingsSwitchRow(
-                    title = tr("Show one-tap start notification on BT connect", "Notifikácia jedným klikom pri BT pripojení"),
+                    title = tr("Show one-tap start notification on BT connect", "Notifikácia jedným klikom pri BT pripojení", "แจ้งเตือนเริ่มขับขี่เมื่อเชื่อมต่อ BT"),
                     checked = settings.autoStartOnBluetooth,
                     onCheckedChange = { v -> viewModel.updateSettings { it.autoStartOnBluetooth = v } }
                 )
                 SettingsSwitchRow(
-                    title = tr("Auto-switch to Car profile on Android Auto", "Prepnúť profil na Auto pri Android Auto"),
+                    title = tr("Auto-switch to Car profile on Android Auto", "Prepnúť profil na Auto pri Android Auto", "สลับเป็นโปรไฟล์รถยนต์อัตโนมัติบน Android Auto"),
                     checked = settings.autoSwitchCarOnAndroidAuto,
                     onCheckedChange = { v -> viewModel.updateSettings { it.autoSwitchCarOnAndroidAuto = v } }
                 )
@@ -319,14 +337,18 @@ fun SettingsScreen(viewModel: MainViewModel, navController: NavController) {
                         val parsed = it.toSafeDouble(-1.0)
                         if (parsed >= 0.0) viewModel.updateSettings { p -> p.autoPauseSpeedKmh = parsed }
                     },
-                    label = { Text(tr("Auto-pause speed threshold (km/h)", "Prah Auto-Pause rýchlosti (km/h)")) },
+                    label = { Text(tr("Auto-pause speed threshold (km/h)", "Prah Auto-Pause rýchlosti (km/h)", "เกณฑ์ความเร็วหยุดชั่วคราวอัตโนมัติ (km/h)")) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
 
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = tr("Bluetooth Vehicle Bindings (${settings.bluetoothBindings.size})", "Väzby Bluetooth na vozidlá (${settings.bluetoothBindings.size})"),
+                    text = tr(
+                        "Bluetooth Vehicle Bindings (${settings.bluetoothBindings.size})",
+                        "Väzby Bluetooth na vozidlá (${settings.bluetoothBindings.size})",
+                        "การผูกอุปกรณ์ Bluetooth กับรถ (${settings.bluetoothBindings.size})"
+                    ),
                     color = Color.White,
                     fontWeight = FontWeight.Bold,
                     fontSize = 12.sp
@@ -343,7 +365,7 @@ fun SettingsScreen(viewModel: MainViewModel, navController: NavController) {
                             Text("→ $vehicleName", color = Color.Gray, fontSize = 11.sp)
                         }
                         IconButton(onClick = { viewModel.updateSettings { it.removeBluetoothBinding(binding.deviceAddress) } }) {
-                            Icon(Icons.Default.Delete, contentDescription = null, tint = RedlineCrimson)
+                            Icon(Icons.Default.Delete, contentDescription = tr("Delete", "Vymazať", "ลบ"), tint = RedlineCrimson)
                         }
                     }
                 }
@@ -355,14 +377,18 @@ fun SettingsScreen(viewModel: MainViewModel, navController: NavController) {
                             ) {
                                 btPermLauncher.launch(arrayOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN))
                             } else {
-                                pairedDevices = BluetoothAutoStartManager.listPairedBluetoothDevices(context)
-                                showBtBindDialog = true
+                                scope.launch {
+                                    pairedDevices = withContext(Dispatchers.IO) {
+                                        BluetoothAutoStartManager.listPairedBluetoothDevices(context)
+                                    }
+                                    showBtBindDialog = true
+                                }
                             }
                         },
                         border = BorderStroke(1.dp, RacingAmberPrimary),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text(tr("Bind Paired BT", "Priradiť BT"), color = RacingAmberPrimary, fontSize = 12.sp)
+                        Text(tr("Bind Paired BT", "Priradiť BT", "ผูกอุปกรณ์ BT"), color = RacingAmberPrimary, fontSize = 12.sp)
                     }
                     OutlinedButton(
                         onClick = {
@@ -379,7 +405,7 @@ fun SettingsScreen(viewModel: MainViewModel, navController: NavController) {
                         border = BorderStroke(1.dp, TelemetryIceCyan),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text(tr("Companion Pair", "Companion BT"), color = TelemetryIceCyan, fontSize = 12.sp)
+                        Text(tr("Companion Pair", "Companion BT", "จับคู่ Companion"), color = TelemetryIceCyan, fontSize = 12.sp)
                     }
                 }
             }
@@ -391,17 +417,17 @@ fun SettingsScreen(viewModel: MainViewModel, navController: NavController) {
                 accent = TelemetryIceCyan
             ) {
                 SettingsSwitchRow(
-                    title = tr("Auto-record GPX during navigation", "Automatický GPX záznam pri navigácii"),
+                    title = tr("Auto-record GPX during navigation", "Automatický GPX záznam pri navigácii", "บันทึก GPX อัตโนมัติระหว่างนำทาง"),
                     checked = settings.autoRecordGpxOnNav,
                     onCheckedChange = { v -> viewModel.updateSettings { it.autoRecordGpxOnNav = v } }
                 )
                 SettingsSwitchRow(
-                    title = tr("Store offline maps on SD Card (if available)", "Ukladať offline mapy na SD kartu"),
+                    title = tr("Store offline maps on SD Card (if available)", "Ukladať offline mapy na SD kartu", "เก็บแผนที่ออฟไลน์บนการ์ด SD (ถ้ามี)"),
                     checked = settings.useSdCardForMaps,
                     onCheckedChange = { v -> viewModel.updateSettings { it.useSdCardForMaps = v } }
                 )
                 SettingsSwitchRow(
-                    title = tr("Auto-recalculate when off-route", "Automaticky prepočítať pri vybočení"),
+                    title = tr("Auto-recalculate when off-route", "Automaticky prepočítať pri vybočení", "คำนวณเส้นทางใหม่อัตโนมัติเมื่อออกนอกเส้นทาง"),
                     checked = settings.autoRecalculateRoute,
                     onCheckedChange = { v -> viewModel.updateSettings { it.autoRecalculateRoute = v } }
                 )
@@ -414,7 +440,7 @@ fun SettingsScreen(viewModel: MainViewModel, navController: NavController) {
                         val v = it.toSafeInt(-1)
                         if (v >= 100) viewModel.updateSettings { p -> p.poiDetourThresholdMeters = v }
                     },
-                    label = { Text(tr("POI corridor / detour threshold (m)", "Prah zachádzky POI (m)")) },
+                    label = { Text(tr("POI corridor / detour threshold (m)", "Prah zachádzky POI (m)", "ระยะเบี่ยงเส้นทางค้นหา POI (ม.)")) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -427,13 +453,13 @@ fun SettingsScreen(viewModel: MainViewModel, navController: NavController) {
                         val v = it.toSafeInt(-1)
                         if (v >= 15) viewModel.updateSettings { p -> p.offTrackAlertMeters = v }
                     },
-                    label = { Text(tr("Off-track GPX alert threshold (m)", "Upozornenie na opustenie stopy (m)")) },
+                    label = { Text(tr("Off-track GPX alert threshold (m)", "Upozornenie na opustenie stopy (m)", "ระยะแจ้งเตือนออกนอกเส้นทาง GPX (ม.)")) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 ChipSelectorRow(
-                    label = tr("Default Routing Profile", "Predvolený smerovací profil"),
+                    label = tr("Default Routing Profile", "Predvolený smerovací profil", "โปรไฟล์เส้นทางเริ่มต้น"),
                     options = RoutingProfile.entries.map {
                         it.name.replace("_", " ") to (settings.defaultRoutingProfile == it.code)
                     },
@@ -483,7 +509,7 @@ fun SettingsScreen(viewModel: MainViewModel, navController: NavController) {
                 ) {
                     Icon(Icons.Default.DownloadForOffline, contentDescription = null, tint = Color.Black)
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text(tr("Open Offline OSM & BRouter Manager", "Otvoriť správcu offline máp a BRoutera"), color = Color.Black, fontWeight = FontWeight.Bold)
+                    Text(tr("Open Offline OSM & BRouter Manager", "Otvoriť správcu offline máp a BRoutera", "เปิดจัดการแผนที่ออฟไลน์ OSM และ BRouter"), color = Color.Black, fontWeight = FontWeight.Bold)
                 }
             }
 
@@ -494,22 +520,22 @@ fun SettingsScreen(viewModel: MainViewModel, navController: NavController) {
                 accent = WarningGold
             ) {
                 ChipSelectorRow(
-                    label = tr("Orientation Lock", "Zámok orientácie"),
+                    label = tr("Orientation Lock", "Zámok orientácie", "ล็อกการหมุนหน้าจอ"),
                     options = OrientationLockMode.entries.map { it.code to (settings.orientationLock == it) },
                     onSelect = { idx -> viewModel.updateSettings { it.orientationLock = OrientationLockMode.entries[idx] } }
                 )
                 ChipSelectorRow(
-                    label = tr("Theme Mode", "Denný / Nočný režim"),
+                    label = tr("Theme Mode", "Denný / Nočný režim", "โหมดธีม"),
                     options = ThemeMode.entries.map { it.code to (settings.themeMode == it) },
                     onSelect = { idx -> viewModel.updateSettings { it.themeMode = ThemeMode.entries[idx] } }
                 )
                 SettingsSwitchRow(
-                    title = tr("Keep screen on during ride/navigation", "Trvalo rozsvietený displej počas jazdy"),
+                    title = tr("Keep screen on during ride/navigation", "Trvalo rozsvietený displej počas jazdy", "เปิดหน้าจอค้างไว้ขณะขับขี่/นำทาง"),
                     checked = settings.keepScreenOnDuringRide,
                     onCheckedChange = { v -> viewModel.updateSettings { it.keepScreenOnDuringRide = v } }
                 )
                 SettingsSwitchRow(
-                    title = tr("Demo Simulation Mode (Stationary Test)", "Simulačný režim jazdy (bez pohybu)"),
+                    title = tr("Demo Simulation Mode (Stationary Test)", "Simulačný režim jazdy (bez pohybu)", "โหมดจำลองการขับขี่ (ทดสอบอยู่กับที่)"),
                     checked = settings.simulationModeEnabled,
                     onCheckedChange = { v ->
                         viewModel.updateSettings { it.simulationModeEnabled = v }
@@ -517,7 +543,7 @@ fun SettingsScreen(viewModel: MainViewModel, navController: NavController) {
                     }
                 )
                 SettingsSwitchRow(
-                    title = tr("100 Hz Fall / Crash Detector & SOS", "Detektor pádu (100 Hz) a SOS maják"),
+                    title = tr("100 Hz Fall / Crash Detector & SOS", "Detektor pádu (100 Hz) a SOS maják", "ตรวจจับการล้ม/ชน 100 Hz และ SOS"),
                     checked = settings.crashDetectionEnabled,
                     onCheckedChange = { v -> viewModel.updateSettings { it.crashDetectionEnabled = v } }
                 )
@@ -529,7 +555,7 @@ fun SettingsScreen(viewModel: MainViewModel, navController: NavController) {
                             sosPhone = it
                             viewModel.updateSettings { p -> p.sosContactNumber = it }
                         },
-                        label = { Text(tr("Emergency SOS Phone Number", "Núdzové SOS telefónne číslo")) },
+                        label = { Text(tr("Emergency SOS Phone Number", "Núdzové SOS telefónne číslo", "เบอร์โทรฉุกเฉิน SOS")) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -542,7 +568,7 @@ fun SettingsScreen(viewModel: MainViewModel, navController: NavController) {
                 ) {
                     Icon(Icons.Default.Gamepad, contentDescription = null, tint = WarningGold)
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text(tr("Handlebar BT/HID Controller Mapping", "Mapovanie BT/HID ovládača na riadidlách"), color = WarningGold, fontWeight = FontWeight.Bold)
+                    Text(tr("Handlebar BT/HID Controller Mapping", "Mapovanie BT/HID ovládača na riadidlách", "ตั้งค่าปุ่มรีโมท BT/HID บนแฮนด์"), color = WarningGold, fontWeight = FontWeight.Bold)
                 }
             }
 

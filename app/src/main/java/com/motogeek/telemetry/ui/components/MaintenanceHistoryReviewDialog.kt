@@ -287,19 +287,37 @@ fun MaintenanceHistoryReviewDialog(
                         )
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
-                                text = tr(
-                                    "Service Book Baseline Assumption",
-                                    "Predpoklad podľa servisnej knižky"
-                                ),
+                                text = if (draft.purchaseCondition == BikePurchaseCondition.NEW) {
+                                    tr(
+                                        "New Motorcycle Schedule Baseline",
+                                        "Východiskový plán nového motocykla",
+                                        "ฐานตารางบำรุงรักษารถใหม่"
+                                    )
+                                } else {
+                                    tr(
+                                        "Service Book Baseline Assumption",
+                                        "Predpoklad podľa servisnej knižky",
+                                        "สมมติฐานตามสมุดคู่มือบริการ"
+                                    )
+                                },
                                 color = Color.White,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = tr(
-                                    "We assumed all important scheduled maintenance was completed on time according to the service book up to ${currentOdo.toInt()} km. Review each item below and update any mileage, date, or mark tasks as not done yet.",
-                                    "Predpokladali sme, že všetka dôležitá predpísaná údržba bola vykonaná včas podľa servisnej knižky do stavu ${currentOdo.toInt()} km. Skontrolujte jednotlivé úkony a upravte km, dátum alebo označte úkony, ktoré ešte neboli vykonané."
-                                ),
+                                text = if (draft.purchaseCondition == BikePurchaseCondition.NEW) {
+                                    tr(
+                                        "Starting a fresh maintenance schedule from ${currentOdo.toInt()} km. Review break-in and interval items below before saving.",
+                                        "Začíname nový servisný plán od stavu ${currentOdo.toInt()} km. Pred uložením skontrolujte zábehové a pravidelné úkony.",
+                                        "เริ่มต้นตารางบำรุงรักษาใหม่จากระยะทาง ${currentOdo.toInt()} กม. ตรวจสอบรายการช่วงรันอินและรอบระยะด้านล่างก่อนบันทึก"
+                                    )
+                                } else {
+                                    tr(
+                                        "We assumed all important scheduled maintenance was completed on time according to the service book up to ${currentOdo.toInt()} km. Review each item below and update any mileage, date, or mark tasks as not done yet.",
+                                        "Predpokladali sme, že všetka dôležitá predpísaná údržba bola vykonaná včas podľa servisnej knižky do stavu ${currentOdo.toInt()} km. Skontrolujte jednotlivé úkony a upravte km, dátum alebo označte úkony, ktoré ešte neboli vykonané.",
+                                        "ระบบตั้งสมมติฐานว่าได้ทำการบำรุงรักษาตามกำหนดในสมุดบริการครบถ้วนแล้วจนถึงระยะทาง ${currentOdo.toInt()} กม. ตรวจสอบแต่ละรายการและแก้ไขระยะทาง วันที่ หรือทำเครื่องหมายว่ายังไม่ได้ทำ"
+                                    )
+                                },
                                 color = Color.LightGray,
                                 fontSize = 12.sp,
                                 lineHeight = 16.sp

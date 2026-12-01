@@ -13,6 +13,7 @@ import android.net.Uri
 import android.os.Looper
 import android.util.LruCache
 import android.view.WindowManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
@@ -127,6 +128,13 @@ import com.motogeek.telemetry.service.UnitFormatter
 import com.motogeek.telemetry.ui.components.KurveMapLibreView
 import com.motogeek.telemetry.ui.components.MapCameraCommand
 import com.motogeek.telemetry.ui.components.MapPinCategory
+import com.motogeek.telemetry.ui.map.MapOverlayPalette
+import com.motogeek.telemetry.ui.map.MapTopOverlayActions
+import com.motogeek.telemetry.ui.map.MapTopOverlaySearchState
+import com.motogeek.telemetry.ui.map.MapTopOverlayUiState
+import com.motogeek.telemetry.ui.map.MapTopOverlays
+import com.motogeek.telemetry.ui.map.maneuverIcon
+import com.motogeek.telemetry.ui.map.parseHexColorSafe
 import com.motogeek.telemetry.ui.theme.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -168,64 +176,6 @@ private data class SelectedMapTarget(
     val wikipediaTag: String? = null,
     val sourcePoi: PoiResultItem? = null
 )
-
-private data class MapOverlayPalette(
-    val isDayMap: Boolean,
-    val surface: Color,
-    val surfaceElevated: Color,
-    val surfaceSolid: Color,
-    val chipInactiveBg: Color,
-    val border: Color,
-    val chipBorder: Color,
-    val textPrimary: Color,
-    val textSecondary: Color,
-    val textMuted: Color,
-    val accentCyan: Color,
-    val accentEmerald: Color,
-    val accentAmber: Color,
-    val shadowElevation: Dp,
-    val fadeEdgeColor: Color
-) {
-    companion object {
-        fun from(isDayMap: Boolean): MapOverlayPalette = if (isDayMap) {
-            MapOverlayPalette(
-                isDayMap = true,
-                surface = Color(0xF5FFFFFF),
-                surfaceElevated = Color(0xFFF1F5F9),
-                surfaceSolid = Color(0xFFFFFFFF),
-                chipInactiveBg = Color(0xFFFFFFFF),
-                border = Color(0xFFDCE3EC),
-                chipBorder = Color(0xFFCBD5E1),
-                textPrimary = Color(0xFF0F172A),
-                textSecondary = Color(0xFF475569),
-                textMuted = Color(0xFF64748B),
-                accentCyan = Color(0xFF0284C7),
-                accentEmerald = Color(0xFF059669),
-                accentAmber = Color(0xFFD97706),
-                shadowElevation = 6.dp,
-                fadeEdgeColor = Color(0xFFF8FAFC)
-            )
-        } else {
-            MapOverlayPalette(
-                isDayMap = false,
-                surface = Color(0xEB151B26),
-                surfaceElevated = Color(0xFF1E2430),
-                surfaceSolid = Color(0xFF1E2430),
-                chipInactiveBg = Color(0xFF1E2430),
-                border = Color(0xFF334155),
-                chipBorder = Color(0xFF334155),
-                textPrimary = Color(0xFFF8FAFC),
-                textSecondary = Color(0xFFCBD5E1),
-                textMuted = Color(0xFF94A3B8),
-                accentCyan = TelemetryIceCyan,
-                accentEmerald = ApexEmeraldGreen,
-                accentAmber = RacingAmberPrimary,
-                shadowElevation = 6.dp,
-                fadeEdgeColor = Color(0xFF151B26)
-            )
-        }
-    }
-}
 
 @OptIn(ExperimentalMaterial3WindowSizeClassApi::class, ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -530,6 +480,26 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
     val enabledAutoPoiCategories = remember(settings.autoShowPoiCategoriesJson) {
         TelemetryPreferences.parseAutoShowPoiCategories(settings.autoShowPoiCategoriesJson)
             .mapNotNull { code -> OsmPoiCategory.entries.firstOrNull { it.code == code } }
+    }
+
+    BackHandler(
+        enabled = showPoiSheet ||
+            showMapConfigSheet ||
+            showRoadTripDetailsSheet ||
+            showNearbyTripsSheet ||
+            showFavoritesSheet ||
+            showRoadbookPanel ||
+            selectedTarget != null
+    ) {
+        when {
+            showPoiSheet -> showPoiSheet = false
+            showMapConfigSheet -> showMapConfigSheet = false
+            showRoadTripDetailsSheet -> showRoadTripDetailsSheet = false
+            showNearbyTripsSheet -> showNearbyTripsSheet = false
+            showFavoritesSheet -> showFavoritesSheet = false
+            showRoadbookPanel -> showRoadbookPanel = false
+            selectedTarget != null -> selectedTarget = null
+        }
     }
 
     // Inject offline Mapsforge .map + Vector Pack POI provider into OsmFreeSearchClient
@@ -1563,163 +1533,166 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
 
     val overlayContent: @Composable BoxScope.() -> Unit = {
         MapTopOverlays(
-            navState = navState,
-            bleState = bleState,
-            routingStatus = routingStatus,
-            distanceUnit = settings.distanceUnit,
-            isSk = isSk,
-            isLandscape = isLandscape,
-            overlayPalette = overlayPalette,
-            mapBearingDeg = mapBearingDeg,
-            searchQuery = searchQuery,
-            isSearching = isSearching,
-            searchResults = searchResults,
-            activePoiCategory = activePoiCategory,
-            osmMapPoisCount = osmMapPois.size,
-            showPoiResultsList = showPoiResultsList,
-            canSearchThisArea = canSearchThisArea,
-            showInNavSearch = showInNavSearch,
-            hasSelectedTarget = selectedTarget != null,
-            hasPreviewRoutes = previewRoutes.isNotEmpty(),
-            onToggleInNavSearch = {
-                showInNavSearch = !showInNavSearch
-                if (!showInNavSearch) {
+            state = MapTopOverlayUiState(
+                navState = navState,
+                bleState = bleState,
+                routingStatus = routingStatus,
+                distanceUnit = settings.distanceUnit,
+                speedUnit = settings.speedUnit,
+                pressureUnit = settings.pressureUnit,
+                temperatureUnit = settings.temperatureUnit,
+                isLandscape = isLandscape,
+                overlayPalette = overlayPalette,
+                mapBearingDeg = mapBearingDeg,
+                search = MapTopOverlaySearchState(
+                    searchQuery = searchQuery,
+                    isSearching = isSearching,
+                    searchResults = searchResults,
+                    activePoiCategory = activePoiCategory,
+                    osmMapPoisCount = osmMapPois.size,
+                    showPoiResultsList = showPoiResultsList,
+                    canSearchThisArea = canSearchThisArea,
+                    showInNavSearch = showInNavSearch
+                ),
+                hasSelectedTarget = selectedTarget != null,
+                hasPreviewRoutes = previewRoutes.isNotEmpty(),
+                followUser = followUser,
+                showToolsMenu = showToolsMenu,
+                is3dFollow = is3dFollow,
+                hasRoundtripActive = activeRoundtripOptions.isNotEmpty()
+            ),
+            actions = MapTopOverlayActions(
+                onToggleInNavSearch = {
+                    showInNavSearch = !showInNavSearch
+                    if (!showInNavSearch) {
+                        searchResults = emptyList()
+                        showPoiResultsList = false
+                    }
+                },
+                onSearchQueryChange = {
+                    searchQuery = it
+                    if (it.isBlank() && activePoiCategory == null) {
+                        searchResults = emptyList()
+                        showPoiResultsList = false
+                    }
+                },
+                onSubmitSearch = { executeFreePlaceSearch(searchQuery) },
+                onClearSearch = {
+                    activePoiSearchJob?.cancel()
+                    isSearching = false
+                    searchQuery = ""
+                    searchResults = emptyList()
+                    osmMapPois = emptyList()
+                    activePoiCategory = null
+                    lastPoiSearchFocus = null
+                    lastPoiSearchZoom = Double.NaN
+                    showPoiResultsList = false
+                },
+                onQuickCategory = { executeCategorySearch(it) },
+                onSearchThisArea = {
+                    val cat = activePoiCategory
+                    if (cat != null) {
+                        executeCategorySearch(cat, continueArea = true)
+                    } else if (searchQuery.isNotBlank()) {
+                        executeFreePlaceSearch(searchQuery, continueArea = true)
+                    }
+                },
+                onTogglePoiResultsList = { showPoiResultsList = it },
+                onClearMapPois = {
+                    activePoiSearchJob?.cancel()
+                    isSearching = false
+                    osmMapPois = emptyList()
+                    searchResults = emptyList()
+                    activePoiCategory = null
+                    lastPoiSearchFocus = null
+                    lastPoiSearchZoom = Double.NaN
+                    showPoiResultsList = false
+                },
+                onSelectSearchResult = { poi ->
+                    followUser = false
+                    userHasManuallyMovedMap = true
+                    showPoiResultsList = false
+                    showInNavSearch = false
+                    previewRoutes = emptyList()
+                    selectedPreviewRouteId = null
+                    if (!navState.isNavigating) {
+                        activeRoundtripOptions = emptyList()
+                        roundtripScenicStopPois = emptyList()
+                    }
+                    val bilingual = poi.formattedBilingualName()
+                    searchQuery = bilingual
+                    selectedTarget = buildTargetFromPoi(poi)
+                    mapFocusLat = poi.latitude
+                    mapFocusLon = poi.longitude
+                    cameraCommand = MapCameraCommand(
+                        id = System.nanoTime(),
+                        flyToLat = poi.latitude,
+                        flyToLon = poi.longitude,
+                        flyToZoom = preferredFlyZoomForPlace(poi)
+                    )
+                },
+                onQuickAddStop = { poi, strategy ->
                     searchResults = emptyList()
                     showPoiResultsList = false
+                    showInNavSearch = false
+                    scope.launch {
+                        viewModel.navigationController.addStopWhileRiding(
+                            poi.formattedBilingualName(), poi.latitude, poi.longitude,
+                            strategy, curLat, curLon
+                        )
+                        snackbarHostState.showSnackbar(
+                            appLang.pick("Added stop: ${poi.formattedBilingualName()}", "Pridaná zastávka: ${poi.formattedBilingualName()}")
+                        )
+                    }
+                },
+                onToggleToolsMenu = { showToolsMenu = !showToolsMenu },
+                onOpenMapConfig = { showMapConfigSheet = true },
+                onToggle3d = { is3dFollow = !is3dFollow },
+                onToggleBleScan = {
+                    if (bleState.isScanning) viewModel.bleTelemetryManager.stopScanning()
+                    else viewModel.bleTelemetryManager.startScanning()
+                },
+                onToggleRoadbook = {
+                    showToolsMenu = false
+                    showRoadbookPanel = !showRoadbookPanel
+                },
+                onOpenOfflineMaps = {
+                    showToolsMenu = false
+                    navController.navigate("offline_maps")
+                },
+                onOpenPlanner = {
+                    showToolsMenu = false
+                    navController.navigate("planner")
+                },
+                onToggleRainLock = {
+                    showToolsMenu = false
+                    viewModel.navigationController.toggleRainLock()
+                },
+                onOpenAutoPoiSheet = {
+                    showToolsMenu = false
+                    showAutoPoiSheet = true
+                },
+                onOpenFavoritesSheet = {
+                    showToolsMenu = false
+                    showFavoritesSheet = true
+                },
+                onOpenNearbyTripsSheet = {
+                    showToolsMenu = false
+                    nearbyTripOrigin = null
+                    nearbyTripOriginLabel = null
+                    showNearbyTripsSheet = true
+                },
+                onOffRouteAction = { action ->
+                    viewModel.navigationController.handleOffRouteAction(action, curLat, curLon)
+                },
+                onRecenter = {
+                    followUser = true
+                    cameraCommand = MapCameraCommand(System.nanoTime(), recenter = true)
+                },
+                onResetNorth = {
+                    cameraCommand = MapCameraCommand(id = System.nanoTime(), resetNorth = true)
                 }
-            },
-            onSearchQueryChange = {
-                searchQuery = it
-                if (it.isBlank() && activePoiCategory == null) {
-                    searchResults = emptyList()
-                    showPoiResultsList = false
-                }
-            },
-            onSubmitSearch = { executeFreePlaceSearch(searchQuery) },
-            onClearSearch = {
-                activePoiSearchJob?.cancel()
-                isSearching = false
-                searchQuery = ""
-                searchResults = emptyList()
-                osmMapPois = emptyList()
-                activePoiCategory = null
-                lastPoiSearchFocus = null
-                lastPoiSearchZoom = Double.NaN
-                showPoiResultsList = false
-            },
-            onQuickCategory = { executeCategorySearch(it) },
-            onSearchThisArea = {
-                val cat = activePoiCategory
-                if (cat != null) {
-                    executeCategorySearch(cat, continueArea = true)
-                } else if (searchQuery.isNotBlank()) {
-                    executeFreePlaceSearch(searchQuery, continueArea = true)
-                }
-            },
-            onTogglePoiResultsList = { showPoiResultsList = it },
-            onClearMapPois = {
-                activePoiSearchJob?.cancel()
-                isSearching = false
-                osmMapPois = emptyList()
-                searchResults = emptyList()
-                activePoiCategory = null
-                lastPoiSearchFocus = null
-                lastPoiSearchZoom = Double.NaN
-                showPoiResultsList = false
-            },
-            onSelectSearchResult = { poi ->
-                followUser = false
-                userHasManuallyMovedMap = true
-                showPoiResultsList = false
-                showInNavSearch = false
-                previewRoutes = emptyList()
-                selectedPreviewRouteId = null
-                if (!navState.isNavigating) {
-                    activeRoundtripOptions = emptyList()
-                    roundtripScenicStopPois = emptyList()
-                }
-                val bilingual = poi.formattedBilingualName()
-                searchQuery = bilingual
-                selectedTarget = buildTargetFromPoi(poi)
-                mapFocusLat = poi.latitude
-                mapFocusLon = poi.longitude
-                cameraCommand = MapCameraCommand(
-                    id = System.nanoTime(),
-                    flyToLat = poi.latitude,
-                    flyToLon = poi.longitude,
-                    flyToZoom = preferredFlyZoomForPlace(poi)
-                )
-            },
-            onQuickAddStop = { poi, strategy ->
-                searchResults = emptyList()
-                showPoiResultsList = false
-                showInNavSearch = false
-                scope.launch {
-                    viewModel.navigationController.addStopWhileRiding(
-                        poi.formattedBilingualName(), poi.latitude, poi.longitude,
-                        strategy, curLat, curLon
-                    )
-                    snackbarHostState.showSnackbar(
-                        appLang.pick("Added stop: ${poi.formattedBilingualName()}", "Pridaná zastávka: ${poi.formattedBilingualName()}")
-                    )
-                }
-            },
-            followUser = followUser,
-            showToolsMenu = showToolsMenu,
-            is3dFollow = is3dFollow,
-            onToggleToolsMenu = { showToolsMenu = !showToolsMenu },
-            onOpenMapConfig = { showMapConfigSheet = true },
-            onToggle3d = { is3dFollow = !is3dFollow },
-            onToggleBleScan = {
-                if (bleState.isScanning) viewModel.bleTelemetryManager.stopScanning()
-                else viewModel.bleTelemetryManager.startScanning()
-            },
-            onToggleRoadbook = {
-                showToolsMenu = false
-                showRoadbookPanel = !showRoadbookPanel
-            },
-            onOpenOfflineMaps = {
-                showToolsMenu = false
-                navController.navigate("offline_maps")
-            },
-            onOpenPlanner = {
-                showToolsMenu = false
-                navController.navigate("planner")
-            },
-            onSuggestGasStation = {
-                poiInitialQuery = if (isSk) "čerpacia stanica" else "gas station"
-                if (navState.isNavigating) showInNavSearch = true
-                executeCategorySearch(OsmPoiCategory.FUEL)
-            },
-            onToggleRainLock = {
-                showToolsMenu = false
-                viewModel.navigationController.toggleRainLock()
-            },
-            onOpenAutoPoiSheet = {
-                showToolsMenu = false
-                showAutoPoiSheet = true
-            },
-            onOpenFavoritesSheet = {
-                showToolsMenu = false
-                showFavoritesSheet = true
-            },
-            hasRoundtripActive = activeRoundtripOptions.isNotEmpty(),
-            onOpenNearbyTripsSheet = {
-                showToolsMenu = false
-                nearbyTripOrigin = null
-                nearbyTripOriginLabel = null
-                showNearbyTripsSheet = true
-            },
-            onOffRouteAction = { action ->
-                viewModel.navigationController.handleOffRouteAction(action, curLat, curLon)
-            },
-            onRecenter = {
-                followUser = true
-                cameraCommand = MapCameraCommand(System.nanoTime(), recenter = true)
-            },
-            onResetNorth = {
-                cameraCommand = MapCameraCommand(id = System.nanoTime(), resetNorth = true)
-            }
+            )
         )
 
         // Dropped Pin / Search Destination Card with rich POI metadata, thumbnail, Favorite/Home actions, icon picker, and Navigate / + Stop buttons
@@ -1829,7 +1802,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                         }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            horizontalArrangement = Arrangement.spacedBy(0.dp)
                         ) {
                             PoiThumbnailImage(
                                 photoUrl = target.photoUrl,
@@ -1860,17 +1833,22 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                                         }
                                     }
                                 },
-                                modifier = Modifier.size(28.dp)
+                                modifier = Modifier.size(48.dp)
                             ) {
                                 Icon(
                                     imageVector = if (isFavoriteSaved) Icons.Default.Star else Icons.Default.StarBorder,
                                     contentDescription = trRes(R.string.nav_favorites_title),
                                     tint = if (isFavoriteSaved) WarningGold else overlayPalette.textSecondary,
-                                    modifier = Modifier.size(18.dp)
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
-                            IconButton(onClick = { selectedTarget = null }, modifier = Modifier.size(28.dp)) {
-                                Icon(Icons.Default.Close, contentDescription = null, tint = overlayPalette.textMuted, modifier = Modifier.size(18.dp))
+                            IconButton(onClick = { selectedTarget = null }, modifier = Modifier.size(48.dp)) {
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = tr("Close", "Zavrieť", "ปิด"),
+                                    tint = overlayPalette.textMuted,
+                                    modifier = Modifier.size(20.dp)
+                                )
                             }
                         }
                     }
@@ -2360,8 +2338,13 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                                     }
                                 }
                             }
-                            IconButton(onClick = { pendingPreviewStop = null }, modifier = Modifier.size(28.dp)) {
-                                Icon(Icons.Default.Close, contentDescription = null, tint = overlayPalette.textMuted, modifier = Modifier.size(18.dp))
+                            IconButton(onClick = { pendingPreviewStop = null }, modifier = Modifier.size(48.dp)) {
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = tr("Close", "Zavrieť", "ปิด"),
+                                    tint = overlayPalette.textMuted,
+                                    modifier = Modifier.size(20.dp)
+                                )
                             }
                         }
 
@@ -2721,8 +2704,12 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                 Column(modifier = Modifier.padding(12.dp).fillMaxSize()) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text("RALLY ROADBOOK & TRIP", color = RacingAmberPrimary, fontWeight = FontWeight.Black, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
-                        IconButton(onClick = { showRoadbookPanel = false }) {
-                            Icon(Icons.Default.Close, contentDescription = null, tint = Color.White)
+                        IconButton(onClick = { showRoadbookPanel = false }, modifier = Modifier.size(48.dp)) {
+                            Icon(
+                                Icons.Default.Close,
+                                contentDescription = tr("Close roadbook", "Zavrieť roadbook", "ปิดสมุดนำทาง"),
+                                tint = Color.White
+                            )
                         }
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -4213,885 +4200,6 @@ private fun PinCategoryPickerRow(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun BoxScope.MapTopOverlays(
-    navState: com.motogeek.telemetry.domain.navigation.ActiveNavigationUiState,
-    bleState: BleTelemetrySnapshot,
-    routingStatus: String?,
-    distanceUnit: DistanceUnit,
-    isSk: Boolean,
-    isLandscape: Boolean,
-    overlayPalette: MapOverlayPalette,
-    mapBearingDeg: Double,
-    searchQuery: String,
-    isSearching: Boolean,
-    searchResults: List<PoiResultItem>,
-    activePoiCategory: OsmPoiCategory?,
-    osmMapPoisCount: Int,
-    showPoiResultsList: Boolean,
-    canSearchThisArea: Boolean,
-    showInNavSearch: Boolean,
-    hasSelectedTarget: Boolean,
-    hasPreviewRoutes: Boolean,
-    onToggleInNavSearch: () -> Unit,
-    onSearchQueryChange: (String) -> Unit,
-    onSubmitSearch: () -> Unit,
-    onClearSearch: () -> Unit,
-    onQuickCategory: (OsmPoiCategory) -> Unit,
-    onSearchThisArea: () -> Unit,
-    onTogglePoiResultsList: (Boolean) -> Unit,
-    onClearMapPois: () -> Unit,
-    onSelectSearchResult: (PoiResultItem) -> Unit,
-    onQuickAddStop: (PoiResultItem, StopInsertStrategy) -> Unit,
-    followUser: Boolean,
-    showToolsMenu: Boolean,
-    is3dFollow: Boolean,
-    onToggleToolsMenu: () -> Unit,
-    onOpenMapConfig: () -> Unit,
-    onToggle3d: () -> Unit,
-    onToggleBleScan: () -> Unit,
-    onToggleRoadbook: () -> Unit,
-    onOpenOfflineMaps: () -> Unit,
-    onOpenPlanner: () -> Unit,
-    onSuggestGasStation: () -> Unit,
-    onToggleRainLock: () -> Unit,
-    onOpenAutoPoiSheet: () -> Unit,
-    onOpenFavoritesSheet: () -> Unit,
-    hasRoundtripActive: Boolean,
-    onOpenNearbyTripsSheet: () -> Unit,
-    onOffRouteAction: (OffRouteAction) -> Unit,
-    onRecenter: () -> Unit,
-    onResetNorth: () -> Unit
-) {
-    var isSearchFocused by remember { mutableStateOf(false) }
-    val isSearchIdle = !isSearchFocused && searchQuery.isBlank() && !showPoiResultsList && searchResults.isEmpty()
-    val landscapeSearchFraction by animateFloatAsState(
-        targetValue = if (isSearchIdle) 0.33f else 0.45f,
-        label = "landscapeSearchWidth"
-    )
-    val landscapeTopBannerModifier = if (isLandscape) {
-        Modifier.fillMaxWidth(0.42f).widthIn(min = 240.dp, max = 380.dp)
-    } else {
-        Modifier.fillMaxWidth()
-    }
-    val searchContainerModifier = if (isLandscape) {
-        Modifier
-            .fillMaxWidth(landscapeSearchFraction)
-            .widthIn(min = 210.dp, max = if (isSearchIdle) 320.dp else 420.dp)
-    } else {
-        Modifier.fillMaxWidth()
-    }
-
-    Column(
-        modifier = Modifier
-            .align(if (isLandscape) Alignment.TopStart else Alignment.TopCenter)
-            .zIndex(20f)
-            .fillMaxWidth()
-            .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 4.dp),
-        horizontalAlignment = Alignment.Start,
-        verticalArrangement = Arrangement.spacedBy(5.dp)
-    ) {
-        if (navState.isNavigating) {
-            Surface(
-                color = overlayPalette.surface,
-                border = BorderStroke(1.5.dp, overlayPalette.accentAmber),
-                shape = RoundedCornerShape(16.dp),
-                shadowElevation = overlayPalette.shadowElevation,
-                modifier = landscapeTopBannerModifier
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                        Surface(
-                            color = overlayPalette.accentAmber.copy(alpha = 0.16f),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.size(42.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = maneuverIcon(navState.nextInstruction?.turnType),
-                                    contentDescription = null,
-                                    tint = overlayPalette.accentAmber,
-                                    modifier = Modifier.size(28.dp)
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column {
-                            Text(
-                                text = navState.nextInstruction?.text ?: tr("Follow route", "Pokračujte po trase"),
-                                color = overlayPalette.textPrimary,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 15.sp,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "${PoiResultItem.formatMetersCompact(navState.distanceToNextManeuverMeters, distanceUnit)} • ${navState.nextInstruction?.roadName.orEmpty().ifBlank { navState.routeName }}",
-                                color = overlayPalette.accentCyan,
-                                fontSize = 12.sp,
-                                fontFamily = FontFamily.Monospace,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (navState.isRecalculating) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = overlayPalette.accentAmber)
-                            Spacer(modifier = Modifier.width(6.dp))
-                        }
-                        // Search Along Current Road toggle — enabled EVEN DURING ACTIVE NAVIGATION!
-                        FilledTonalIconButton(
-                            onClick = onToggleInNavSearch,
-                            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                containerColor = if (showInNavSearch) TelemetryIceCyan else overlayPalette.surfaceElevated,
-                                contentColor = if (showInNavSearch) Color.Black else overlayPalette.accentCyan
-                            ),
-                            modifier = Modifier.size(40.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (showInNavSearch) Icons.Default.Close else Icons.Default.Search,
-                                contentDescription = trRes(R.string.nav_search_along_route)
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (navState.showOffRouteOptions) {
-                val offRouteCardModifier = if (isLandscape) {
-                    Modifier.fillMaxWidth(0.44f).widthIn(min = 250.dp, max = 420.dp)
-                } else {
-                    Modifier.fillMaxWidth()
-                }
-                Surface(
-                    color = overlayPalette.surface,
-                    border = BorderStroke(1.5.dp, WarningGold),
-                    shape = RoundedCornerShape(14.dp),
-                    shadowElevation = overlayPalette.shadowElevation,
-                    modifier = offRouteCardModifier
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Warning,
-                                    contentDescription = null,
-                                    tint = WarningGold,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = trRes(R.string.nav_off_route_title, navState.offTrackMeters.roundToInt()),
-                                    color = WarningGold,
-                                    fontWeight = FontWeight.Black,
-                                    fontSize = 13.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            navState.offRouteAutoRecalcSecondsLeft?.let { secs ->
-                                Surface(
-                                    color = RacingAmberPrimary.copy(alpha = 0.2f),
-                                    border = BorderStroke(1.dp, RacingAmberPrimary),
-                                    shape = RoundedCornerShape(8.dp)
-                                ) {
-                                    Text(
-                                        text = "${secs}s",
-                                        color = RacingAmberPrimary,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Black,
-                                        fontFamily = FontFamily.Monospace,
-                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                                    )
-                                }
-                            }
-                        }
-
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Button(
-                                onClick = { onOffRouteAction(OffRouteAction.REJOIN_ORIGINAL) },
-                                colors = ButtonDefaults.buttonColors(containerColor = ApexEmeraldGreen),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                modifier = Modifier.heightIn(min = 38.dp)
-                            ) {
-                                Text(trRes(R.string.nav_off_route_rejoin), color = Color.Black, fontWeight = FontWeight.Black, fontSize = 11.5.sp)
-                            }
-                            Button(
-                                onClick = { onOffRouteAction(OffRouteAction.NEW_ROUTE) },
-                                colors = ButtonDefaults.buttonColors(containerColor = TelemetryIceCyan),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                modifier = Modifier.heightIn(min = 38.dp)
-                            ) {
-                                Text(trRes(R.string.nav_off_route_new_route), color = Color.Black, fontWeight = FontWeight.Black, fontSize = 11.5.sp)
-                            }
-                            OutlinedButton(
-                                onClick = { onOffRouteAction(OffRouteAction.RETURN_TO_MISSED) },
-                                border = BorderStroke(1.dp, RacingAmberPrimary),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                modifier = Modifier.heightIn(min = 38.dp)
-                            ) {
-                                Text(trRes(R.string.nav_off_route_return), color = RacingAmberPrimary, fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
-                            }
-                            if (navState.canSkipNextWaypoint) {
-                                OutlinedButton(
-                                    onClick = { onOffRouteAction(OffRouteAction.SKIP_WAYPOINT) },
-                                    border = BorderStroke(1.dp, WarningGold),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                    modifier = Modifier.heightIn(min = 38.dp)
-                                ) {
-                                    Text(trRes(R.string.nav_off_route_skip_stop), color = WarningGold, fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
-                                }
-                            }
-                            OutlinedButton(
-                                onClick = { onOffRouteAction(OffRouteAction.KEEP_ORIGINAL) },
-                                border = BorderStroke(1.dp, TitaniumBorder),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                modifier = Modifier.heightIn(min = 38.dp)
-                            ) {
-                                Text(trRes(R.string.nav_off_route_keep), color = Color.LightGray, fontWeight = FontWeight.SemiBold, fontSize = 11.5.sp)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Show Search Bar + Quick Category Chips in Browse mode (unless choosing preview route) OR when expanded during Active Navigation!
-        if ((!navState.isNavigating && !hasPreviewRoutes) || (navState.isNavigating && showInNavSearch)) {
-            DisposableEffect(Unit) {
-                onDispose { isSearchFocused = false }
-            }
-            Column(
-                modifier = searchContainerModifier,
-                verticalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                Surface(
-                    color = overlayPalette.surface,
-                    border = BorderStroke(
-                        1.dp,
-                        if (navState.isNavigating) overlayPalette.accentCyan else overlayPalette.border
-                    ),
-                    shape = RoundedCornerShape(999.dp),
-                    shadowElevation = overlayPalette.shadowElevation,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(38.dp)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            Icons.Default.Search,
-                            contentDescription = null,
-                            tint = overlayPalette.accentCyan,
-                            modifier = Modifier.size(17.dp)
-                        )
-                        BasicTextField(
-                            value = searchQuery,
-                            onValueChange = onSearchQueryChange,
-                            singleLine = true,
-                            textStyle = TextStyle(color = overlayPalette.textPrimary, fontSize = 12.5.sp),
-                            cursorBrush = SolidColor(overlayPalette.textPrimary),
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                            keyboardActions = KeyboardActions(onSearch = { onSubmitSearch() }),
-                            decorationBox = { innerTextField ->
-                                Box(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    contentAlignment = Alignment.CenterStart
-                                ) {
-                                    if (searchQuery.isEmpty()) {
-                                        Text(
-                                            text = if (navState.isNavigating) trRes(R.string.nav_search_along_route) else trRes(R.string.nav_search_placeholder),
-                                            color = overlayPalette.textSecondary.copy(alpha = 0.78f),
-                                            fontSize = 12.5.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    innerTextField()
-                                }
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .onFocusChanged { isSearchFocused = it.isFocused }
-                        )
-                        if (isSearching) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = overlayPalette.accentCyan)
-                        } else if (searchQuery.isNotEmpty()) {
-                            IconButton(onClick = onClearSearch, modifier = Modifier.size(28.dp)) {
-                                Icon(Icons.Default.Close, contentDescription = null, tint = overlayPalette.textMuted, modifier = Modifier.size(16.dp))
-                            }
-                            IconButton(onClick = onSubmitSearch, modifier = Modifier.size(28.dp)) {
-                                Icon(Icons.Default.ArrowForward, contentDescription = "Search", tint = overlayPalette.accentEmerald, modifier = Modifier.size(16.dp))
-                            }
-                        }
-                    }
-                }
-
-                // Quick Zero-API-Key POI Category Chips + 28.dp right-edge scroll fade
-                val chipScrollState = rememberScrollState()
-                val inactiveChipTextColor = if (overlayPalette.isDayMap) Color(0xFF1E293B) else Color(0xFFF1F5F9)
-                Box(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(chipScrollState),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        val tripsActiveFill = Color(0xFF00796B)
-                        val tripsInactiveTint = Color(0xFF00897B)
-                        Surface(
-                            onClick = onOpenNearbyTripsSheet,
-                            shape = RoundedCornerShape(999.dp),
-                            color = if (hasRoundtripActive) tripsActiveFill else overlayPalette.chipInactiveBg,
-                            border = BorderStroke(
-                                if (hasRoundtripActive) 1.25.dp else 1.dp,
-                                if (hasRoundtripActive) tripsActiveFill else tripsInactiveTint.copy(alpha = 0.7f)
-                            ),
-                            shadowElevation = 4.dp,
-                            modifier = Modifier.height(28.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Loop,
-                                    contentDescription = null,
-                                    tint = if (hasRoundtripActive) Color.White else tripsInactiveTint,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    text = trRes(R.string.nav_nearby_trips),
-                                    color = if (hasRoundtripActive) Color.White else inactiveChipTextColor,
-                                    fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1
-                                )
-                            }
-                        }
-                        listOf(
-                            OsmPoiCategory.CAFE,
-                            OsmPoiCategory.FUEL,
-                            OsmPoiCategory.RESTAURANT,
-                            OsmPoiCategory.HOTEL,
-                            OsmPoiCategory.VIEWPOINT,
-                            OsmPoiCategory.SIGHTS,
-                            OsmPoiCategory.MOTO_SHOP,
-                            OsmPoiCategory.PARKING
-                        ).forEach { cat ->
-                            val isActive = activePoiCategory == cat
-                            val pinCat = MapPinCategory.fromOsmCategory(cat)
-                            val catColor = parseHexColorSafe(pinCat.badgeColorHex)
-                            val activeChipFill = Color(0xFFE65100)
-                            Surface(
-                                onClick = { onQuickCategory(cat) },
-                                shape = RoundedCornerShape(999.dp),
-                                color = if (isActive) activeChipFill else overlayPalette.chipInactiveBg,
-                                border = BorderStroke(
-                                    if (isActive) 1.25.dp else 1.dp,
-                                    when {
-                                        isActive -> activeChipFill
-                                        navState.isNavigating -> overlayPalette.accentCyan.copy(alpha = 0.65f)
-                                        else -> overlayPalette.chipBorder
-                                    }
-                                ),
-                                shadowElevation = 4.dp,
-                                modifier = Modifier.height(28.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = pinCat.composeIcon(),
-                                        contentDescription = null,
-                                        tint = if (isActive) Color.White else catColor,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Text(
-                                        text = cat.label(isSk),
-                                        color = if (isActive) Color.White else inactiveChipTextColor,
-                                        fontSize = 10.5.sp,
-                                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.SemiBold,
-                                        maxLines = 1
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    if (chipScrollState.canScrollForward) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.CenterEnd)
-                                .width(28.dp)
-                                .height(28.dp)
-                                .background(
-                                    Brush.horizontalGradient(
-                                        listOf(
-                                            Color.Transparent,
-                                            overlayPalette.fadeEdgeColor.copy(alpha = 0.85f)
-                                        )
-                                    )
-                                )
-                        )
-                    }
-                }
-
-                // Compact map-status pill when POIs are plotted on map (keeps map mostly unobstructed)
-                if (osmMapPoisCount > 0 && !showPoiResultsList) {
-                Surface(
-                    color = overlayPalette.surface,
-                    border = BorderStroke(1.dp, overlayPalette.accentCyan.copy(alpha = 0.65f)),
-                    shape = RoundedCornerShape(20.dp),
-                    shadowElevation = overlayPalette.shadowElevation
-                ) {
-                    Row(
-                        modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        val activeCat = activePoiCategory?.let { MapPinCategory.fromOsmCategory(it) }
-                        if (activeCat != null) {
-                            Icon(
-                                imageVector = activeCat.composeIcon(),
-                                contentDescription = null,
-                                tint = parseHexColorSafe(activeCat.badgeColorHex),
-                                modifier = Modifier.size(14.dp)
-                            )
-                        }
-                        Text(
-                            text = "$osmMapPoisCount POI",
-                            color = overlayPalette.textPrimary,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace
-                        )
-                        if (canSearchThisArea) {
-                            Surface(
-                                onClick = onSearchThisArea,
-                                color = overlayPalette.accentEmerald.copy(alpha = 0.16f),
-                                border = BorderStroke(1.dp, overlayPalette.accentEmerald),
-                                shape = RoundedCornerShape(12.dp)
-                            ) {
-                                Text(
-                                    text = trRes(R.string.nav_search_this_area),
-                                    color = overlayPalette.accentEmerald,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                )
-                            }
-                        }
-                        if (searchResults.isNotEmpty()) {
-                            Surface(
-                                onClick = { onTogglePoiResultsList(true) },
-                                color = overlayPalette.accentCyan.copy(alpha = 0.14f),
-                                border = BorderStroke(1.dp, overlayPalette.accentCyan.copy(alpha = 0.7f)),
-                                shape = RoundedCornerShape(12.dp)
-                            ) {
-                                Text(
-                                    text = trRes(R.string.nav_show_list),
-                                    color = overlayPalette.accentCyan,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                )
-                            }
-                        }
-                        IconButton(
-                            onClick = onClearMapPois,
-                            modifier = Modifier.size(24.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = null,
-                                tint = overlayPalette.textMuted,
-                                modifier = Modifier.size(15.dp)
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Expandable Search Results Dropdown Card (only rendered when user toggles "List")
-            if (showPoiResultsList && searchResults.isNotEmpty()) {
-                Surface(
-                    color = overlayPalette.surface,
-                    border = BorderStroke(1.dp, overlayPalette.accentCyan),
-                    shape = RoundedCornerShape(14.dp),
-                    shadowElevation = 8.dp,
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp)
-                ) {
-                    Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "${searchResults.size} POI",
-                                color = overlayPalette.accentCyan,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                fontFamily = FontFamily.Monospace
-                            )
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Surface(
-                                    onClick = { onTogglePoiResultsList(false) },
-                                    color = overlayPalette.surfaceElevated,
-                                    border = BorderStroke(1.dp, overlayPalette.border),
-                                    shape = RoundedCornerShape(10.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Icon(Icons.Default.Map, contentDescription = null, tint = overlayPalette.accentEmerald, modifier = Modifier.size(13.dp))
-                                        Text(
-                                            text = trRes(R.string.nav_show_map),
-                                            color = overlayPalette.textPrimary,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                    }
-                                }
-                                IconButton(onClick = onClearMapPois, modifier = Modifier.size(24.dp)) {
-                                    Icon(Icons.Default.Close, contentDescription = null, tint = overlayPalette.textMuted, modifier = Modifier.size(15.dp))
-                                }
-                            }
-                        }
-
-                        LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(searchResults, key = { it.id }) { poi ->
-                                val bilingual = poi.formattedBilingualName()
-                                val distTxt = poi.formattedDistance(distanceUnit, includeDetour = navState.isNavigating)
-                                val isOfflinePoi = poi.source == PoiLayerSource.OFFLINE_MAPSFORGE_POI
-                                val poiPinCat = MapPinCategory.resolveForPoi(poi)
-                                val poiCatColor = parseHexColorSafe(poiPinCat.badgeColorHex)
-                                Surface(
-                                    color = overlayPalette.surfaceElevated,
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { onSelectSearchResult(poi) }
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.weight(1f),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Surface(
-                                                color = poiCatColor.copy(alpha = 0.22f),
-                                                shape = CircleShape,
-                                                modifier = Modifier.size(28.dp)
-                                            ) {
-                                                Box(contentAlignment = Alignment.Center) {
-                                                    Icon(
-                                                        imageVector = poiPinCat.composeIcon(),
-                                                        contentDescription = null,
-                                                        tint = poiCatColor,
-                                                        modifier = Modifier.size(15.dp)
-                                                    )
-                                                }
-                                            }
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = bilingual,
-                                                    color = overlayPalette.textPrimary,
-                                                    fontWeight = FontWeight.Bold,
-                                                    fontSize = 13.sp,
-                                                    maxLines = 2,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                val meta = buildList {
-                                                    if (distTxt.isNotBlank()) add(distTxt)
-                                                    if (isOfflinePoi) add(if (isSk) "Offline mapa" else "Offline map")
-                                                    val addr = poi.address.ifBlank { poi.category }
-                                                    if (addr.isNotBlank() && !addr.startsWith("Offline map")) add(addr)
-                                                }.joinToString(" • ")
-                                                if (meta.isNotBlank()) {
-                                                    Text(
-                                                        text = meta,
-                                                        color = if (isOfflinePoi) overlayPalette.accentEmerald else overlayPalette.accentCyan,
-                                                        fontSize = 10.sp,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                }
-                                            }
-                                        }
-                                        if (navState.isNavigating) {
-                                            TextButton(
-                                                onClick = { onQuickAddStop(poi, StopInsertStrategy.OPTIMAL_DETOUR) },
-                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                                            ) {
-                                                Text("+ Stop", color = overlayPalette.accentAmber, fontWeight = FontWeight.Bold, fontSize = 11.sp)
-                                            }
-                                        } else {
-                                            Icon(Icons.Default.Navigation, contentDescription = null, tint = overlayPalette.accentEmerald, modifier = Modifier.size(20.dp))
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            }
-        }
-
-        // BRouter Auto-Download Routing Status Pill
-        if (!routingStatus.isNullOrBlank()) {
-            Surface(color = CarbonObsidianBg.copy(alpha = 0.94f), border = BorderStroke(1.dp, WarningGold), shape = RoundedCornerShape(8.dp), modifier = landscapeTopBannerModifier) {
-                Row(modifier = Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = WarningGold)
-                    Text(routingStatus, color = WarningGold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                }
-            }
-        }
-
-        navState.sharpCurveAlert?.let { alert ->
-            Surface(color = RedlineCrimson.copy(alpha = 0.92f), shape = RoundedCornerShape(8.dp), modifier = landscapeTopBannerModifier) {
-                Text(
-                    text = "${trRes(R.string.nav_sharp_curve_warning)} (${alert.distanceAheadMeters.toInt()}m • ${alert.recommendedSpeedKmh.toInt()} km/h)",
-                    color = Color.White,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 12.sp,
-                    modifier = Modifier.padding(8.dp)
-                )
-            }
-        }
-        navState.passiveTrackAlertMeters?.let { dist ->
-            Surface(color = WarningGold.copy(alpha = 0.92f), shape = RoundedCornerShape(8.dp), modifier = landscapeTopBannerModifier) {
-                Text(
-                    text = "${trRes(R.string.nav_off_track_warning, dist.toInt())} (${navState.passiveTrackAlertName.orEmpty()})",
-                    color = Color.Black,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 12.sp,
-                    modifier = Modifier.padding(8.dp)
-                )
-            }
-        }
-        bleState.warningMessage?.let { warn ->
-            Surface(color = RedlineCrimson.copy(alpha = 0.9f), shape = RoundedCornerShape(8.dp)) {
-                Text("BLE: $warn", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
-            }
-        }
-        if (bleState.frontTpms != null || bleState.rearTpms != null || bleState.obd2 != null) {
-            val summary = buildList {
-                bleState.frontTpms?.let { add("F ${String.format(Locale.US, "%.1f", it.pressurePsi)} PSI") }
-                bleState.rearTpms?.let { add("R ${String.format(Locale.US, "%.1f", it.pressurePsi)} PSI") }
-                bleState.obd2?.coolantTempC?.let { add("${it.toInt()}°C") }
-                bleState.obd2?.batteryVoltageV?.let { add("${String.format(Locale.US, "%.1f", it)}V") }
-            }.joinToString(" • ")
-            Surface(color = CarbonObsidianBg.copy(alpha = 0.85f), border = BorderStroke(1.dp, TelemetryIceCyan), shape = RoundedCornerShape(8.dp)) {
-                Text("BLE: $summary", color = TelemetryIceCyan, fontSize = 10.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
-            }
-        }
-    }
-
-    // Decluttered Unified 48.dp Floating Right Controls (hidden during route preview; shifts cleanly above bottom pill / dropped-pin card)
-    if (!hasPreviewRoutes) {
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(
-                    top = if (navState.isNavigating && showInNavSearch) 152.dp else 84.dp,
-                    end = 12.dp,
-                    bottom = when {
-                        hasSelectedTarget && !isLandscape -> 230.dp
-                        navState.isNavigating -> 80.dp
-                        else -> 6.dp
-                    }
-                ),
-            horizontalAlignment = Alignment.End,
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            if (showToolsMenu) {
-                Surface(
-                    color = overlayPalette.surface,
-                    border = BorderStroke(1.dp, overlayPalette.border),
-                    shape = RoundedCornerShape(14.dp),
-                    shadowElevation = 8.dp,
-                    modifier = Modifier.weight(1f, fill = false)
-                ) {
-                    val menuBtnPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
-                    val menuBtnModifier = Modifier.heightIn(min = 34.dp)
-                    Column(
-                        modifier = Modifier
-                            .padding(6.dp)
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(1.dp)
-                    ) {
-                        TextButton(onClick = onOpenNearbyTripsSheet, contentPadding = menuBtnPadding, modifier = menuBtnModifier) {
-                            Icon(Icons.Default.Loop, contentDescription = null, tint = Color(0xFF00897B), modifier = Modifier.size(15.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(trRes(R.string.nav_nearby_trips), color = Color(0xFF00897B), fontSize = 12.sp, fontWeight = FontWeight.Black)
-                        }
-                        TextButton(onClick = onOpenAutoPoiSheet, contentPadding = menuBtnPadding, modifier = menuBtnModifier) {
-                            Icon(Icons.Default.Place, contentDescription = null, tint = overlayPalette.accentAmber, modifier = Modifier.size(15.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(trRes(R.string.nav_auto_poi_title), color = overlayPalette.accentAmber, fontSize = 12.sp, fontWeight = FontWeight.Black)
-                        }
-                        TextButton(onClick = onOpenFavoritesSheet, contentPadding = menuBtnPadding, modifier = menuBtnModifier) {
-                            Icon(Icons.Default.Star, contentDescription = null, tint = if (overlayPalette.isDayMap) Color(0xFFD97706) else WarningGold, modifier = Modifier.size(15.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(trRes(R.string.nav_favorites_title), color = if (overlayPalette.isDayMap) Color(0xFFD97706) else WarningGold, fontSize = 12.sp, fontWeight = FontWeight.Black)
-                        }
-                        TextButton(onClick = onToggle3d, contentPadding = menuBtnPadding, modifier = menuBtnModifier) {
-                            Text(if (is3dFollow) "3D → 2D" else "2D → 3D", color = overlayPalette.accentCyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        }
-                        TextButton(onClick = onOpenPlanner, contentPadding = menuBtnPadding, modifier = menuBtnModifier) {
-                            Text(tr("Route Planner", "Plánovač trás"), color = overlayPalette.accentEmerald, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        }
-                        TextButton(onClick = onToggleRoadbook, contentPadding = menuBtnPadding, modifier = menuBtnModifier) {
-                            Text(tr("Rally Roadbook", "Rally Roadbook"), color = if (overlayPalette.isDayMap) Color(0xFFD97706) else WarningGold, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        }
-                        TextButton(onClick = onToggleBleScan, contentPadding = menuBtnPadding, modifier = menuBtnModifier) {
-                            Text(
-                                if (bleState.isScanning) tr("Stop BLE Scan", "Zastaviť BLE") else tr("BLE TPMS / OBD2", "BLE TPMS / OBD2"),
-                                color = if (bleState.isScanning) overlayPalette.accentEmerald else overlayPalette.textPrimary,
-                                fontSize = 12.sp
-                            )
-                        }
-                        TextButton(onClick = onToggleRainLock, contentPadding = menuBtnPadding, modifier = menuBtnModifier) {
-                            Text(tr("Rain Lock", "Zámok dažďa"), color = overlayPalette.textPrimary, fontSize = 12.sp)
-                        }
-                        TextButton(onClick = onOpenOfflineMaps, contentPadding = menuBtnPadding, modifier = menuBtnModifier) {
-                            Text(tr("Download Maps", "Stiahnuť mapy"), color = overlayPalette.accentCyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-            }
-
-            // Integrated Compass button (appears only when map is rotated > 2.5° from North)
-            val bearingDeviation = abs(((mapBearingDeg + 180.0) % 360.0 + 360.0) % 360.0 - 180.0)
-            if (bearingDeviation > 2.5) {
-                Surface(
-                    onClick = onResetNorth,
-                    color = overlayPalette.surface,
-                    border = BorderStroke(1.dp, overlayPalette.border),
-                    shape = RoundedCornerShape(14.dp),
-                    shadowElevation = overlayPalette.shadowElevation,
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Canvas(
-                            modifier = Modifier
-                                .size(24.dp)
-                                .graphicsLayer { rotationZ = -mapBearingDeg.toFloat() }
-                        ) {
-                            val cx = size.width / 2f
-                            val cy = size.height / 2f
-                            val tipOffset = size.height * 0.42f
-                            val halfW = size.width * 0.18f
-                            val north = Path().apply {
-                                moveTo(cx, cy - tipOffset)
-                                lineTo(cx + halfW, cy)
-                                lineTo(cx - halfW, cy)
-                                close()
-                            }
-                            val south = Path().apply {
-                                moveTo(cx, cy + tipOffset)
-                                lineTo(cx + halfW, cy)
-                                lineTo(cx - halfW, cy)
-                                close()
-                            }
-                            drawPath(north, Color(0xFFE53935))
-                            drawPath(south, overlayPalette.textSecondary.copy(alpha = 0.7f))
-                            drawCircle(overlayPalette.surfaceSolid, radius = 2.2.dp.toPx(), center = Offset(cx, cy))
-                        }
-                    }
-                }
-            }
-
-            // Unified 48.dp glove-friendly FAB stack
-            Surface(
-                onClick = onOpenMapConfig,
-                color = overlayPalette.surface,
-                border = BorderStroke(1.dp, overlayPalette.accentAmber.copy(alpha = 0.7f)),
-                shape = RoundedCornerShape(14.dp),
-                shadowElevation = overlayPalette.shadowElevation,
-                modifier = Modifier.size(48.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(Icons.Default.Layers, contentDescription = trRes(R.string.maps_switcher_title), tint = overlayPalette.accentAmber)
-                }
-            }
-
-            Surface(
-                onClick = onToggleToolsMenu,
-                color = if (showToolsMenu) RacingAmberPrimary else overlayPalette.surface,
-                border = BorderStroke(1.dp, if (showToolsMenu) RacingAmberPrimary else overlayPalette.border),
-                shape = RoundedCornerShape(14.dp),
-                shadowElevation = overlayPalette.shadowElevation,
-                modifier = Modifier.size(48.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        Icons.Default.Tune,
-                        contentDescription = tr("Tools", "Nástroje"),
-                        tint = if (showToolsMenu) Color.White else overlayPalette.textPrimary
-                    )
-                }
-            }
-
-            Surface(
-                onClick = onRecenter,
-                color = if (followUser) TelemetryIceCyan else overlayPalette.surface,
-                border = BorderStroke(1.dp, if (followUser) TelemetryIceCyan else overlayPalette.border),
-                shape = RoundedCornerShape(14.dp),
-                shadowElevation = overlayPalette.shadowElevation,
-                modifier = Modifier.size(48.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = if (followUser) Icons.Default.MyLocation else Icons.Default.LocationSearching,
-                        contentDescription = if (followUser) trRes(R.string.nav_follow_on) else trRes(R.string.nav_follow_off),
-                        tint = if (followUser) Color.Black else overlayPalette.textSecondary
-                    )
-                }
-            }
-        }
-    }
-}
-
 private fun formatPreviewDuration(durationSeconds: Long): String {
     val totalMin = (durationSeconds / 60L).coerceAtLeast(1L)
     return if (totalMin >= 60L) {
@@ -5311,8 +4419,13 @@ private fun BoxScope.RouteOptionsPreviewCard(
                         )
                     }
                 }
-                IconButton(onClick = onDismiss, modifier = Modifier.size(26.dp)) {
-                    Icon(Icons.Default.Close, contentDescription = null, tint = overlayPalette.textMuted, modifier = Modifier.size(16.dp))
+                IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
+                    Icon(
+                        Icons.Default.Close,
+                        contentDescription = tr("Close", "Zavrieť", "ปิด"),
+                        tint = overlayPalette.textMuted,
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
             }
 
@@ -6464,22 +5577,6 @@ private fun DualLayerPoiSheet(
             }
         }
     }
-}
-
-private fun parseHexColorSafe(hex: String): Color {
-    return try {
-        Color(android.graphics.Color.parseColor(hex))
-    } catch (_: Exception) {
-        Color(0xFF00E5FF)
-    }
-}
-
-private fun maneuverIcon(turnType: String?): ImageVector = when (turnType) {
-    "LEFT", "SHARP_LEFT" -> Icons.Default.TurnLeft
-    "RIGHT", "SHARP_RIGHT" -> Icons.Default.TurnRight
-    "ROUNDABOUT" -> Icons.Default.RoundaboutLeft
-    "ARRIVE" -> Icons.Default.Flag
-    else -> Icons.Default.Straight
 }
 
 private suspend fun loadPdfRoadbookPages(

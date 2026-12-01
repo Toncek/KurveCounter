@@ -165,6 +165,13 @@ fun RideTrajectoryHeatmapCanvas(
     }
 
     val isZoomed = zoom > 1.05f || pan != Offset.Zero
+    val textPaint = remember {
+        android.graphics.Paint().apply {
+            isAntiAlias = true
+            textAlign = android.graphics.Paint.Align.CENTER
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+        }
+    }
 
     Column(modifier = modifier.fillMaxWidth()) {
         // Mode Selector Chips
@@ -335,12 +342,6 @@ fun RideTrajectoryHeatmapCanvas(
                         strokeWidth = 6.5f,
                         cap = StrokeCap.Round
                     )
-                }
-
-                val textPaint = android.graphics.Paint().apply {
-                    isAntiAlias = true
-                    textAlign = android.graphics.Paint.Align.CENTER
-                    typeface = android.graphics.Typeface.DEFAULT_BOLD
                 }
 
                 // 3. Draw Peak Lean Marker

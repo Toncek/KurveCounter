@@ -49,10 +49,12 @@ fun AboutAndDiagnosticsScreen(viewModel: MainViewModel, navController: NavContro
 
     val isCalLocked = telemetryState.calibrationStatus.contains("LOCKED", ignoreCase = true)
     val localizedCalStatus = when (telemetryState.calibrationStatus.uppercase()) {
-        "LOCKED" -> tr("LOCKED", "ZAMKNUTÉ")
-        "MANUAL 0° LOCKED" -> tr("MANUAL 0° LOCKED", "MANUÁLNE 0° ZAMKNUTÉ")
-        "GRAVITY_LOCKED" -> tr("GRAVITY LOCKED", "GRAVITÁCIA ZAMKNUTÁ")
-        "WAITING" -> tr("WAITING", "ČAKÁ SA")
+        "LOCKED" -> tr("LOCKED", "ZAMKNUTÉ", "ล็อกแล้ว")
+        "MANUAL 0° LOCKED" -> tr("MANUAL 0° LOCKED", "MANUÁLNE 0° ZAMKNUTÉ", "ล็อก 0° ด้วยตนเอง")
+        "GRAVITY_LOCKED" -> tr("GRAVITY LOCKED", "GRAVITÁCIA ZAMKNUTÁ", "ล็อกแรงโน้มถ่วงแล้ว")
+        "CALIBRATING POCKET MODE" -> tr("CALIBRATING POCKET MODE", "KALIBRÁCIA REŽIMU VRECKA", "กำลังปรับเทียบโหมดพกพา")
+        "SIMULATOR" -> tr("SIMULATOR", "SIMULÁTOR", "โหมดจำลอง")
+        "WAITING" -> tr("WAITING", "ČAKÁ SA", "กำลังรอ")
         else -> telemetryState.calibrationStatus
     }
 
@@ -62,7 +64,7 @@ fun AboutAndDiagnosticsScreen(viewModel: MainViewModel, navController: NavContro
             TopAppBar(
                 title = {
                     Text(
-                        text = tr("Sensor Diagnostics & About", "Diagnostika senzorov & O aplikácii"),
+                        text = tr("Sensor Diagnostics & About", "Diagnostika senzorov & O aplikácii", "การวินิจฉัยเซ็นเซอร์และเกี่ยวกับ"),
                         color = Color.White,
                         fontWeight = FontWeight.Bold,
                         fontSize = 18.sp
@@ -76,7 +78,7 @@ fun AboutAndDiagnosticsScreen(viewModel: MainViewModel, navController: NavContro
                     }) {
                         Icon(
                             Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = tr("Back", "Späť"),
+                            contentDescription = tr("Back", "Späť", "กลับ"),
                             tint = RacingAmberPrimary
                         )
                     }
@@ -110,7 +112,7 @@ fun AboutAndDiagnosticsScreen(viewModel: MainViewModel, navController: NavContro
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = tr("LIVE SENSOR FUSION ENGINE", "ŽIVÁ FÚZIA SENZOROV"),
+                            text = tr("LIVE SENSOR FUSION ENGINE", "ŽIVÁ FÚZIA SENZOROV", "ระบบประมวลผลเซ็นเซอร์แบบเรียลไทม์"),
                             color = Color(0xFF6B7A99),
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
@@ -135,13 +137,17 @@ fun AboutAndDiagnosticsScreen(viewModel: MainViewModel, navController: NavContro
 
                     Spacer(modifier = Modifier.height(14.dp))
 
+                    val normalizedLean = normalizeNearZero(telemetryState.leanAngleDeg, threshold = 0.05)
+                    val normalizedLongG = normalizeNearZero(telemetryState.longitudinalG)
+                    val normalizedLatG = normalizeNearZero(telemetryState.lateralG)
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        DiagnosticMetricBox(tr("LEAN ANGLE", "NÁKLON"), String.format(java.util.Locale.US, "%.1f", telemetryState.leanAngleDeg), "°", TelemetryIceCyan, Modifier.weight(1f))
+                        DiagnosticMetricBox(tr("LEAN ANGLE", "NÁKLON", "มุมเอียง"), String.format(java.util.Locale.US, "%.1f", normalizedLean), "°", TelemetryIceCyan, Modifier.weight(1f))
                         Spacer(modifier = Modifier.width(8.dp))
-                        DiagnosticMetricBox(tr("SPEED", "RÝCHLOSŤ"), "${telemetryState.currentSpeedKmh.toInt()}", "KM/H", Color.White, Modifier.weight(1f))
+                        DiagnosticMetricBox(tr("SPEED", "RÝCHLOSŤ", "ความเร็ว"), "${telemetryState.currentSpeedKmh.toInt()}", "KM/H", Color.White, Modifier.weight(1f))
                     }
 
                     Spacer(modifier = Modifier.height(8.dp))
@@ -150,9 +156,9 @@ fun AboutAndDiagnosticsScreen(viewModel: MainViewModel, navController: NavContro
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        DiagnosticMetricBox(tr("LONGITUDINAL G", "POZDĹŽNE G"), String.format(java.util.Locale.US, "%.2f", telemetryState.longitudinalG), "G", if (telemetryState.longitudinalG < 0) RedlineCrimson else ApexEmeraldGreen, Modifier.weight(1f))
+                        DiagnosticMetricBox(tr("LONGITUDINAL G", "POZDĹŽNE G", "แรง G แนวหน้า-หลัง"), String.format(java.util.Locale.US, "%.2f", normalizedLongG), "G", if (normalizedLongG < 0) RedlineCrimson else ApexEmeraldGreen, Modifier.weight(1f))
                         Spacer(modifier = Modifier.width(8.dp))
-                        DiagnosticMetricBox(tr("LATERAL G", "BOČNÉ G"), String.format(java.util.Locale.US, "%.2f", telemetryState.lateralG), "G", RacingAmberPrimary, Modifier.weight(1f))
+                        DiagnosticMetricBox(tr("LATERAL G", "BOČNÉ G", "แรง G ด้านข้าง"), String.format(java.util.Locale.US, "%.2f", normalizedLatG), "G", RacingAmberPrimary, Modifier.weight(1f))
                     }
 
                     Spacer(modifier = Modifier.height(14.dp))
@@ -165,7 +171,7 @@ fun AboutAndDiagnosticsScreen(viewModel: MainViewModel, navController: NavContro
                             onClick = {
                                 viewModel.resetPeaks()
                                 scope.launch {
-                                    snackbarHostState.showSnackbar(appLang.pick("Peak holds reset", "Maximálne hodnoty vynulované"))
+                                    snackbarHostState.showSnackbar(appLang.pick("Peak holds reset", "Maximálne hodnoty vynulované", "รีเซ็ตค่าสูงสุดแล้ว"))
                                 }
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = TftSurfaceElevated),
@@ -174,7 +180,7 @@ fun AboutAndDiagnosticsScreen(viewModel: MainViewModel, navController: NavContro
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text(tr("Reset Peak Holds", "Vynulovať maximá"), color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                            Text(tr("Reset Peak Holds", "Vynulovať maximá", "รีเซ็ตค่าสูงสุด"), color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                         }
 
                         Button(
@@ -187,7 +193,7 @@ fun AboutAndDiagnosticsScreen(viewModel: MainViewModel, navController: NavContro
                             modifier = Modifier.weight(1f)
                         ) {
                             Text(
-                                if (isDemoMode) tr("Stop Sim", "Zastaviť sim") else tr("Simulate 100Hz", "Simulovať 100Hz"),
+                                if (isDemoMode) tr("Stop Sim", "Zastaviť sim", "หยุดจำลอง") else tr("Simulate 100Hz", "Simulovať 100Hz", "จำลอง 100Hz"),
                                 color = Color.White,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
@@ -208,14 +214,14 @@ fun AboutAndDiagnosticsScreen(viewModel: MainViewModel, navController: NavContro
                                 context.startService(intent)
                             } catch (_: Exception) {}
                             scope.launch {
-                                snackbarHostState.showSnackbar(appLang.pick("0° lean angle calibrated", "Nulový náklon (0°) nakalibrovaný"))
+                                snackbarHostState.showSnackbar(appLang.pick("0° lean angle calibrated", "Nulový náklon (0°) nakalibrovaný", "ปรับเทียบมุมเอียง 0° แล้ว"))
                             }
                         },
                         shape = RoundedCornerShape(6.dp),
                         border = BorderStroke(1.dp, TelemetryIceCyan.copy(alpha = 0.6f)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(tr("Calibrate 0°", "Kalibrovať 0°"), color = TelemetryIceCyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text(tr("Calibrate 0°", "Kalibrovať 0°", "ปรับเทียบ 0°"), color = TelemetryIceCyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -229,7 +235,7 @@ fun AboutAndDiagnosticsScreen(viewModel: MainViewModel, navController: NavContro
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
-                        text = tr("ON-DEVICE HARDWARE SENSORS", "HARDVÉROVÉ SENZORY ZARIADENIA"),
+                        text = tr("ON-DEVICE HARDWARE SENSORS", "HARDVÉROVÉ SENZORY ZARIADENIA", "เซ็นเซอร์ฮาร์ดแวร์ในเครื่อง"),
                         color = Color(0xFF6B7A99),
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
@@ -240,25 +246,25 @@ fun AboutAndDiagnosticsScreen(viewModel: MainViewModel, navController: NavContro
                     Spacer(modifier = Modifier.height(10.dp))
 
                     HardwareSensorRow(
-                        name = tr("3-Axis Accelerometer", "3-osový akcelerometer"),
+                        name = tr("3-Axis Accelerometer", "3-osový akcelerometer", "มาตรความเร่ง 3 แกน"),
                         sensor = accelSensor,
-                        fallbackDesc = tr("High-G Tri-axial Motion Sensor", "3-osový snímač pohybu s vysokým G"),
+                        fallbackDesc = tr("High-G Tri-axial Motion Sensor", "3-osový snímač pohybu s vysokým G", "เซ็นเซอร์ตรวจจับการเคลื่อนไหว 3 แกน"),
                         isDemoMode = isDemoMode
                     )
                     HorizontalDivider(color = TitaniumBorder.copy(alpha = 0.5f), thickness = 0.5.dp)
 
                     HardwareSensorRow(
-                        name = tr("3-Axis Gyroscope", "3-osový gyroskop"),
+                        name = tr("3-Axis Gyroscope", "3-osový gyroskop", "ไจโรสโคป 3 แกน"),
                         sensor = gyroSensor,
-                        fallbackDesc = tr("Precision Angular Velocity (Roll/Pitch/Yaw)", "Presná uhlová rýchlosť (Roll/Pitch/Yaw)"),
+                        fallbackDesc = tr("Precision Angular Velocity (Roll/Pitch/Yaw)", "Presná uhlová rýchlosť (Roll/Pitch/Yaw)", "ความเร็วเชิงมุมแม่นยำ (Roll/Pitch/Yaw)"),
                         isDemoMode = isDemoMode
                     )
                     HorizontalDivider(color = TitaniumBorder.copy(alpha = 0.5f), thickness = 0.5.dp)
 
                     HardwareSensorRow(
-                        name = tr("Barometric Altimeter", "Barometrický výškomer"),
+                        name = tr("Barometric Altimeter", "Barometrický výškomer", "เครื่องวัดความสูงบารอมิเตอร์"),
                         sensor = baroSensor,
-                        fallbackDesc = tr("Atmospheric Pressure & Elevation Gain", "Atmosférický tlak a prevýšenie"),
+                        fallbackDesc = tr("Atmospheric Pressure & Elevation Gain", "Atmosférický tlak a prevýšenie", "ความดันบรรยากาศและความสูง"),
                         isDemoMode = isDemoMode
                     )
                     HorizontalDivider(color = TitaniumBorder.copy(alpha = 0.5f), thickness = 0.5.dp)
@@ -272,8 +278,8 @@ fun AboutAndDiagnosticsScreen(viewModel: MainViewModel, navController: NavContro
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(tr("Fused GNSS / GPS", "Fúzované GNSS / GPS"), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                            Text(tr("Multi-constellation GPS/GLONASS/Galileo", "Viackonštelačné GPS/GLONASS/Galileo"), color = Color.Gray, fontSize = 11.sp)
+                            Text(tr("Fused GNSS / GPS", "Fúzované GNSS / GPS", "GNSS / GPS แบบผสาน"), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            Text(tr("Multi-constellation GPS/GLONASS/Galileo", "Viackonštelačné GPS/GLONASS/Galileo", "GPS/GLONASS/Galileo หลายระบบ"), color = Color.Gray, fontSize = 11.sp)
                         }
                         Surface(
                             shape = RoundedCornerShape(4.dp),
@@ -281,7 +287,7 @@ fun AboutAndDiagnosticsScreen(viewModel: MainViewModel, navController: NavContro
                             border = BorderStroke(1.dp, ApexEmeraldGreen.copy(alpha = 0.5f))
                         ) {
                             Text(
-                                tr("PRESENT", "PRÍTOMNÝ"),
+                                tr("PRESENT", "PRÍTOMNÝ", "พร้อมใช้งาน"),
                                 color = ApexEmeraldGreen,
                                 fontSize = 9.sp,
                                 fontWeight = FontWeight.Bold,
@@ -301,7 +307,7 @@ fun AboutAndDiagnosticsScreen(viewModel: MainViewModel, navController: NavContro
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
-                        text = tr("ABOUT KURVECOUNTER TELEMETRY", "O APLIKÁCII KURVECOUNTER"),
+                        text = tr("ABOUT KURVECOUNTER TELEMETRY", "O APLIKÁCII KURVECOUNTER", "เกี่ยวกับ KURVECOUNTER TELEMETRY"),
                         color = Color(0xFF6B7A99),
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
@@ -311,13 +317,13 @@ fun AboutAndDiagnosticsScreen(viewModel: MainViewModel, navController: NavContro
 
                     Spacer(modifier = Modifier.height(10.dp))
 
-                    AppInfoRow(tr("Application", "Aplikácia"), "KurveCounter (MotoGeek Telemetry)")
-                    AppInfoRow(tr("Package", "Balík"), "com.motogeek.telemetry")
-                    AppInfoRow(tr("Version", "Verzia"), "${BuildConfig.VERSION_NAME} • ApexCarbon TFT Edition")
-                    AppInfoRow(tr("Target SDK", "Cieľové SDK"), "Android 15 (API 35)")
-                    AppInfoRow(tr("Minimum SDK", "Minimálne SDK"), "Android 10 (API 29)")
-                    AppInfoRow(tr("Sensors Sample Rate", "Vzorkovanie senzorov"), tr("100 Hz (Biquad Butterworth Filtered)", "100 Hz (Biquad Butterworth filter)"))
-                    AppInfoRow(tr("Database", "Databáza"), tr("Room Database v3 (KSP Compiler)", "Room Database v3 (KSP kompilátor)"))
+                    AppInfoRow(tr("Application", "Aplikácia", "แอปพลิเคชัน"), "KurveCounter (MotoGeek Telemetry)")
+                    AppInfoRow(tr("Package", "Balík", "แพ็กเกจ"), "com.motogeek.telemetry")
+                    AppInfoRow(tr("Version", "Verzia", "เวอร์ชัน"), "${BuildConfig.VERSION_NAME} • ApexCarbon TFT Edition")
+                    AppInfoRow(tr("Target SDK", "Cieľové SDK", "SDK เป้าหมาย"), "Android 15 (API 35)")
+                    AppInfoRow(tr("Minimum SDK", "Minimálne SDK", "SDK ขั้นต่ำ"), "Android 10 (API 29)")
+                    AppInfoRow(tr("Sensors Sample Rate", "Vzorkovanie senzorov", "อัตราสุ่มตัวอย่างเซ็นเซอร์"), tr("100 Hz (Biquad Butterworth Filtered)", "100 Hz (Biquad Butterworth filter)", "100 Hz (ตัวกรอง Biquad Butterworth)"))
+                    AppInfoRow(tr("Database", "Databáza", "ฐานข้อมูล"), tr("Room Database v3 (KSP Compiler)", "Room Database v3 (KSP kompilátor)", "ฐานข้อมูล Room v3 (KSP)"))
                 }
             }
 
@@ -358,9 +364,9 @@ private fun HardwareSensorRow(
     isDemoMode: Boolean
 ) {
     val (statusLabel, statusColor) = when {
-        sensor != null -> tr("AVAILABLE", "DOSTUPNÝ") to ApexEmeraldGreen
-        isDemoMode -> tr("SIMULATED", "SIMULOVANÝ") to WarningGold
-        else -> tr("UNAVAILABLE", "NEDOSTUPNÝ") to RedlineCrimson
+        sensor != null -> tr("AVAILABLE", "DOSTUPNÝ", "พร้อมใช้") to ApexEmeraldGreen
+        isDemoMode -> tr("SIMULATED", "SIMULOVANÝ", "จำลอง") to WarningGold
+        else -> tr("UNAVAILABLE", "NEDOSTUPNÝ", "ไม่พร้อมใช้") to RedlineCrimson
     }
 
     Row(
@@ -410,3 +416,6 @@ private fun AppInfoRow(label: String, value: String) {
         Text(value, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace)
     }
 }
+
+private fun normalizeNearZero(v: Double, threshold: Double = 0.005): Double =
+    if (!v.isFinite() || kotlin.math.abs(v) < threshold) 0.0 else v

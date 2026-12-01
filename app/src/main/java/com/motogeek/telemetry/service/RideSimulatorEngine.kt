@@ -16,6 +16,7 @@ class RideSimulatorEngine {
 
     suspend fun startSimulation() {
         isRunning = true
+        _simState.value = LiveTelemetryState(isRiding = true)
         var t = 0.0
         var accumulatedDistance = 0.0
 
@@ -49,6 +50,9 @@ class RideSimulatorEngine {
             val rollRateDegPerSec = cos(trackPhase * 3) * 50.0 * 3.0 * (2.0 * PI / 60.0)
 
             accumulatedDistance += (speed / 3.6) * dt / 1000.0 // km
+            val avgSpeedKmh = if (t > 0.0) {
+                (accumulatedDistance / (t / 3600.0)).takeIf { it.isFinite() } ?: 0.0
+            } else 0.0
             // Simulate winding coordinates around central Slovakia mountain pass (48.85, 19.12)
             val simLat = 48.8500 + (t * 0.00022) + sin(trackPhase * 2) * 0.0025
             val simLon = 19.1200 + (t * 0.00018) + cos(trackPhase * 3) * 0.0030
@@ -75,6 +79,7 @@ class RideSimulatorEngine {
                 current.copy(
                     leanAngleDeg = leanAngle,
                     currentSpeedKmh = speed,
+                    averageSpeedKmh = avgSpeedKmh,
                     longitudinalG = longitudinalG,
                     lateralG = lateralG,
                     distanceKm = accumulatedDistance,

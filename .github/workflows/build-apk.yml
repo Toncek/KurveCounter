@@ -101,6 +101,13 @@ jobs:
           INPUT_RETENTION: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.retention_days || '2' }}
           RUN_NUMBER: ${{ github.run_number }}
         run: |
+          case "$INPUT_RETENTION" in
+            1|2|3) ;;
+            *)
+              echo "Error: retention_days must be '1', '2', or '3' (got '$INPUT_RETENTION')." >&2
+              exit 1
+              ;;
+          esac
           echo "BUILD_TYPE=$INPUT_BUILD_TYPE" >> "$GITHUB_ENV"
           echo "RETENTION_DAYS=$INPUT_RETENTION" >> "$GITHUB_ENV"
           echo "BUILD_DATE=$(date -u +'%Y%m%d')" >> "$GITHUB_ENV"
@@ -108,13 +115,26 @@ jobs:
           echo "VERSION_NAME=$version_name" >> "$GITHUB_ENV"
 
       - name: Decode Release Keystore
-        if: steps.quota-guard.outputs.should_build == 'true' && env.BUILD_TYPE == 'release' && secrets.KEYSTORE_BASE64 != ''
+        if: steps.quota-guard.outputs.should_build == 'true' && env.BUILD_TYPE == 'release'
+        env:
+          SECRET_KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          SECRET_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          SECRET_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          SECRET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 --decode > "$GITHUB_WORKSPACE/release-keystore.jks"
+          if [ -z "$SECRET_KEYSTORE_BASE64" ] || [ -z "$SECRET_KEYSTORE_PASSWORD" ] || [ -z "$SECRET_KEY_ALIAS" ] || [ -z "$SECRET_KEY_PASSWORD" ]; then
+            echo "Error: Release build requested (BUILD_TYPE=release), but required signing secrets (KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD) are missing. Refusing to emit a debug-signed release APK." >&2
+            exit 1
+          fi
+          printf '%s\n' "$SECRET_KEYSTORE_BASE64" | base64 --decode > "$GITHUB_WORKSPACE/release-keystore.jks"
+          if [ ! -s "$GITHUB_WORKSPACE/release-keystore.jks" ]; then
+            echo "Error: Decoded release keystore is empty." >&2
+            exit 1
+          fi
           echo "KEYSTORE_FILE=$GITHUB_WORKSPACE/release-keystore.jks" >> "$GITHUB_ENV"
-          echo "KEYSTORE_PASSWORD=${{ secrets.KEYSTORE_PASSWORD }}" >> "$GITHUB_ENV"
-          echo "KEY_ALIAS=${{ secrets.KEY_ALIAS }}" >> "$GITHUB_ENV"
-          echo "KEY_PASSWORD=${{ secrets.KEY_PASSWORD }}" >> "$GITHUB_ENV"
+          echo "KEYSTORE_PASSWORD=$SECRET_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+          echo "KEY_ALIAS=$SECRET_KEY_ALIAS" >> "$GITHUB_ENV"
+          echo "KEY_PASSWORD=$SECRET_KEY_PASSWORD" >> "$GITHUB_ENV"
 
       - name: Make gradlew executable
         if: steps.quota-guard.outputs.should_build == 'true'

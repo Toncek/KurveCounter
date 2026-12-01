@@ -746,7 +746,7 @@ fun GuidedImportDialog(
                                                                         )
                                                                         if (svc.log.costEur > 0.0) {
                                                                             Text(
-                                                                                text = "${svc.log.costEur.toInt()} €",
+                                                                                text = "${svc.log.costEur.toInt()} ${group.motorcycle.currencySymbol.ifBlank { "€" }}",
                                                                                 color = ApexEmeraldGreen,
                                                                                 fontSize = 11.sp,
                                                                                 fontWeight = FontWeight.Medium
@@ -906,7 +906,7 @@ fun GuidedImportDialog(
                                                                         }
                                                                         if (fuel.log.totalCost > 0.0) {
                                                                             Text(
-                                                                                text = "${fuel.log.totalCost} €",
+                                                                                text = "${fuel.log.totalCost} ${group.motorcycle.currencySymbol.ifBlank { "€" }}",
                                                                                 color = ApexEmeraldGreen,
                                                                                 fontSize = 11.sp,
                                                                                 fontWeight = FontWeight.Medium

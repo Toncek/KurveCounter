@@ -39,6 +39,7 @@ import com.motogeek.telemetry.data.local.CornerEventEntity
 import com.motogeek.telemetry.data.local.RideSessionEntity
 import com.motogeek.telemetry.data.local.TelemetryTrackPointEntity
 import com.motogeek.telemetry.domain.maintenance.ImportExportManager
+import com.motogeek.telemetry.service.UnitFormatter
 import com.motogeek.telemetry.ui.components.RideSocialCardGenerator
 import com.motogeek.telemetry.ui.components.RideTrajectoryHeatmapCanvas
 import com.motogeek.telemetry.ui.components.SynchronizedTelemetryChart
@@ -58,6 +59,7 @@ fun TelemetryHistoryScreen(
     val rides by viewModel.allRides.collectAsState(initial = emptyList())
     val activeBike by viewModel.activeMotorcycle.collectAsState()
     val allBikes by viewModel.allMotorcycles.collectAsState()
+    val settings by viewModel.settingsSnapshot.collectAsState()
 
     var selectedRide by remember { mutableStateOf<RideSessionEntity?>(null) }
     var filterActiveBikeOnly by remember { mutableStateOf(false) }
@@ -247,7 +249,7 @@ fun TelemetryHistoryScreen(
                 TopAppBar(
                     title = {
                         Text(
-                            text = tr("Ride History", "História jázd"),
+                            text = tr("Ride History", "História jázd", "ประวัติการขับขี่"),
                             fontWeight = FontWeight.Bold,
                             color = Color.White,
                             fontSize = 18.sp
@@ -256,14 +258,14 @@ fun TelemetryHistoryScreen(
                     navigationIcon = {
                         if (onBack != null) {
                             IconButton(onClick = onBack) {
-                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = tr("Back", "Späť"), tint = RacingAmberPrimary)
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = tr("Back", "Späť", "กลับ"), tint = RacingAmberPrimary)
                             }
                         }
                     },
                     actions = {
                         TextButton(onClick = { viewModel.toggleAppLanguage() }) {
                             Text(
-                                text = if (appLang == AppLang.EN) "EN ▸ SK" else "SK ▸ EN",
+                                text = "${appLang.flagEmoji} ${appLang.shortLabel}",
                                 color = TelemetryIceCyan,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 11.sp
@@ -276,7 +278,7 @@ fun TelemetryHistoryScreen(
                         ) {
                             Icon(Icons.Filled.FileUpload, contentDescription = null, tint = RacingAmberPrimary, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text(tr("Import GPX", "Import GPX"), color = RacingAmberPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            Text(tr("Import GPX", "Import GPX", "นำเข้า GPX"), color = RacingAmberPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = CarbonObsidianBg)
@@ -286,7 +288,7 @@ fun TelemetryHistoryScreen(
                 TopAppBar(
                     title = {
                         Text(
-                            text = ride.name ?: tr("Ride Details", "Detail jazdy"),
+                            text = ride.name ?: tr("Ride Details", "Detail jazdy", "รายละเอียดทริป"),
                             color = Color.White,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -298,15 +300,15 @@ fun TelemetryHistoryScreen(
                             selectedRide = null
                             scrubbedTimestampMs = null
                         }) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = tr("Back", "Späť"), tint = RacingAmberPrimary)
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = tr("Back", "Späť", "กลับ"), tint = RacingAmberPrimary)
                         }
                     },
                     actions = {
                         IconButton(onClick = { showEditDialog = true }) {
-                            Icon(Icons.Filled.Edit, contentDescription = tr("Edit", "Upraviť"), tint = Color.White)
+                            Icon(Icons.Filled.Edit, contentDescription = tr("Edit", "Upraviť", "แก้ไข"), tint = Color.White)
                         }
                         IconButton(onClick = { showDeleteConfirm = true }) {
-                            Icon(Icons.Filled.Delete, contentDescription = tr("Delete", "Vymazať"), tint = RedlineCrimson)
+                            Icon(Icons.Filled.Delete, contentDescription = tr("Delete", "Vymazať", "ลบ"), tint = RedlineCrimson)
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = CarbonObsidianBg)
@@ -362,22 +364,22 @@ fun TelemetryHistoryScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             SummaryKpiItem(
-                                label = tr("RIDES", "JAZDY"),
+                                label = tr("RIDES", "JAZDY", "ทริป"),
                                 value = "${displayedRides.size}",
                                 color = Color.White
                             )
                             SummaryKpiItem(
-                                label = tr("TOTAL DIST", "CELKOVO KM"),
-                                value = String.format(Locale.US, "%.0f km", totalKm),
+                                label = tr("TOTAL DIST", "CELKOVO KM", "ระยะทางรวม"),
+                                value = UnitFormatter.formatDistance(totalKm, settings.distanceUnit, decimals = 0),
                                 color = RacingAmberPrimary
                             )
                             SummaryKpiItem(
-                                label = tr("PEAK LEAN", "MAX NÁKLON"),
+                                label = tr("PEAK LEAN", "MAX NÁKLON", "เอียงสูงสุด"),
                                 value = "${peakLean.toInt()}°",
                                 color = TelemetryIceCyan
                             )
                             SummaryKpiItem(
-                                label = tr("CORNERS", "ZÁKRUTY"),
+                                label = tr("CORNERS", "ZÁKRUTY", "โค้ง"),
                                 value = "$totalCorners",
                                 color = ApexEmeraldGreen
                             )
@@ -431,10 +433,10 @@ fun TelemetryHistoryScreen(
                         val styles = listOf("All", "Track", "Canyon", "Urban")
                         styles.forEach { style ->
                             val label = when (style) {
-                                "All" -> tr("All", "Všetky")
-                                "Track" -> tr("Track", "Okruh")
-                                "Canyon" -> tr("Canyon", "Priesmyk")
-                                "Urban" -> tr("Urban", "Mesto")
+                                "All" -> tr("All", "Všetky", "ทั้งหมด")
+                                "Track" -> tr("Track", "Okruh", "สนามแข่ง")
+                                "Canyon" -> tr("Canyon", "Priesmyk", "โค้งเขา")
+                                "Urban" -> tr("Urban", "Mesto", "ในเมือง")
                                 else -> style
                             }
                             FilterChip(
@@ -460,7 +462,7 @@ fun TelemetryHistoryScreen(
                                 onClick = { filterActiveBikeOnly = !filterActiveBikeOnly },
                                 label = {
                                     Text(
-                                        if (filterActiveBikeOnly) activeBike!!.displayName else tr("All Bikes", "Všetky motorky"),
+                                        if (filterActiveBikeOnly) activeBike!!.displayName else tr("All Bikes", "Všetky motorky", "รถทุกคัน"),
                                         fontSize = 11.sp
                                     )
                                 },
@@ -504,7 +506,7 @@ fun TelemetryHistoryScreen(
                                 )
                                 Spacer(modifier = Modifier.height(12.dp))
                                 Text(
-                                    tr("No rides found", "Nenašli sa žiadne jazdy"),
+                                    tr("No rides found", "Nenašli sa žiadne jazdy", "ไม่พบบันทึกการขับขี่"),
                                     color = Color.White,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 16.sp
@@ -513,7 +515,8 @@ fun TelemetryHistoryScreen(
                                 Text(
                                     tr(
                                         "Record telemetry in Live Cockpit or import a .GPX track.",
-                                        "Nahrajte telemetriu v Kokpite alebo importujte .GPX stopu."
+                                        "Nahrajte telemetriu v Kokpite alebo importujte .GPX stopu.",
+                                        "บันทึกข้อมูลในหน้าจอขับขี่หรือนำเข้าไฟล์ .GPX"
                                     ),
                                     color = Color.Gray,
                                     fontSize = 12.sp,
@@ -529,7 +532,7 @@ fun TelemetryHistoryScreen(
                                 ) {
                                     Icon(Icons.Filled.FileUpload, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text(tr("Import GPX File", "Importovať GPX súbor"), fontWeight = FontWeight.Bold)
+                                    Text(tr("Import GPX File", "Importovať GPX súbor", "นำเข้าไฟล์ GPX"), fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
@@ -600,19 +603,19 @@ fun TelemetryHistoryScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     RideMetricMini(
-                                        label = tr("DIST", "VZDIAL"),
-                                        value = String.format(Locale.US, "%.1f km", ride.distanceKm)
+                                        label = tr("DIST", "VZDIAL", "ระยะทาง"),
+                                        value = UnitFormatter.formatDistance(ride.distanceKm, settings.distanceUnit, decimals = 1)
                                     )
                                     RideMetricMini(
-                                        label = tr("TIME", "ČAS"),
+                                        label = tr("TIME", "ČAS", "เวลา"),
                                         value = formatRideDuration(durationSeconds)
                                     )
                                     RideMetricMini(
-                                        label = tr("AVG/MAX", "PR/MAX"),
-                                        value = "${ride.avgSpeedKmh.toInt()}/${ride.maxSpeedKmh.toInt()} km/h"
+                                        label = tr("AVG/MAX", "PR/MAX", "เฉลี่ย/สูงสุด"),
+                                        value = "${UnitFormatter.convertSpeedFromKmh(ride.avgSpeedKmh, settings.speedUnit).toInt()}/${UnitFormatter.convertSpeedFromKmh(ride.maxSpeedKmh, settings.speedUnit).toInt()} ${settings.speedUnit.label}"
                                     )
                                     RideMetricMini(
-                                        label = tr("MAX LEAN", "NÁKLON"),
+                                        label = tr("MAX LEAN", "NÁKLON", "เอียงสูงสุด"),
                                         value = "${ride.maxLeanLeftDeg.toInt()}°L | ${ride.maxLeanRightDeg.toInt()}°R",
                                         highlightColor = TelemetryIceCyan
                                     )
@@ -625,20 +628,20 @@ fun TelemetryHistoryScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     RideMetricMini(
-                                        label = tr("CORNERS", "ZÁKRUTY"),
+                                        label = tr("CORNERS", "ZÁKRUTY", "โค้ง"),
                                         value = "${ride.totalCornersCount}"
                                     )
                                     RideMetricMini(
-                                        label = tr("SCORE", "SKÓRE"),
+                                        label = tr("SCORE", "SKÓRE", "คะแนน"),
                                         value = "${ride.avgCornerScore.toInt()}",
                                         highlightColor = ApexEmeraldGreen
                                     )
                                     RideMetricMini(
-                                        label = tr("ELEVATION", "PREVÝŠENIE"),
-                                        value = "+${ride.elevationGainMeters.toInt()} m"
+                                        label = tr("ELEVATION", "PREVÝŠENIE", "ความสูง"),
+                                        value = "+${UnitFormatter.formatAltitude(ride.elevationGainMeters, settings.altitudeUnit)}"
                                     )
                                     RideMetricMini(
-                                        label = tr("LAT G", "BOČNÉ G"),
+                                        label = tr("LAT G", "BOČNÉ G", "แรง G ข้าง"),
                                         value = String.format(Locale.US, "%.2fg", ride.maxLateralG)
                                     )
                                 }
@@ -685,7 +688,7 @@ fun TelemetryHistoryScreen(
                     ) {
                         Column(modifier = Modifier.padding(10.dp)) {
                             Text(
-                                text = tr("EXPORT & SHARE", "EXPORT A ZDIEĽANIE"),
+                                text = tr("EXPORT & SHARE", "EXPORT A ZDIEĽANIE", "ส่งออกและแชร์"),
                                 color = Color(0xFF6B7A99),
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
@@ -707,7 +710,7 @@ fun TelemetryHistoryScreen(
                                 ) {
                                     Icon(Icons.Default.Download, contentDescription = null, tint = ApexEmeraldGreen, modifier = Modifier.size(13.dp))
                                     Spacer(modifier = Modifier.width(3.dp))
-                                    Text(tr("Save GPX", "Uložiť GPX"), color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                    Text(tr("Save GPX", "Uložiť GPX", "บันทึก GPX"), color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                                 }
 
                                 OutlinedButton(
@@ -728,7 +731,7 @@ fun TelemetryHistoryScreen(
                                 ) {
                                     Icon(Icons.Default.ShareLocation, contentDescription = null, tint = ApexEmeraldGreen, modifier = Modifier.size(13.dp))
                                     Spacer(modifier = Modifier.width(3.dp))
-                                    Text(tr("Share GPX", "Zdieľať GPX"), color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                    Text(tr("Share GPX", "Zdieľať GPX", "แชร์ GPX"), color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                                 }
 
                                 OutlinedButton(
@@ -740,7 +743,7 @@ fun TelemetryHistoryScreen(
                                 ) {
                                     Icon(Icons.Default.Download, contentDescription = null, tint = RacingAmberPrimary, modifier = Modifier.size(13.dp))
                                     Spacer(modifier = Modifier.width(3.dp))
-                                    Text(tr("Save CSV", "Uložiť CSV"), color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                    Text(tr("Save CSV", "Uložiť CSV", "บันทึก CSV"), color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
 
@@ -768,7 +771,7 @@ fun TelemetryHistoryScreen(
                                 ) {
                                     Icon(Icons.Default.Videocam, contentDescription = null, tint = RacingAmberPrimary, modifier = Modifier.size(13.dp))
                                     Spacer(modifier = Modifier.width(3.dp))
-                                    Text(tr("Share CSV", "Zdieľať CSV"), color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                    Text(tr("Share CSV", "Zdieľať CSV", "แชร์ CSV"), color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                                 }
 
                                 Button(
@@ -797,7 +800,7 @@ fun TelemetryHistoryScreen(
                                 ) {
                                     Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(13.dp))
                                     Spacer(modifier = Modifier.width(3.dp))
-                                    Text(tr("Social Card", "Karta jazdy"), fontWeight = FontWeight.Bold, fontSize = 10.sp)
+                                    Text(tr("Social Card", "Karta jazdy", "การ์ดแชร์"), fontWeight = FontWeight.Bold, fontSize = 10.sp)
                                 }
                             }
                         }
@@ -836,7 +839,7 @@ fun TelemetryHistoryScreen(
                 item {
                     Column {
                         Text(
-                            tr("Trajectory Heatmap", "Tepelná mapa trajektórie"),
+                            tr("Trajectory Heatmap", "Tepelná mapa trajektórie", "แผนที่ความร้อนเส้นทาง"),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = Color.White
@@ -856,7 +859,7 @@ fun TelemetryHistoryScreen(
                 item {
                     Column {
                         Text(
-                            tr("Telemetry Analytics", "Analýza telemetrie"),
+                            tr("Telemetry Analytics", "Analýza telemetrie", "การวิเคราะห์ข้อมูลขับขี่"),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = Color.White
@@ -873,7 +876,7 @@ fun TelemetryHistoryScreen(
                 // Full Telemetry Cards Grid
                 item {
                     Text(
-                        tr("Ride Performance Metrics", "Výkonnostné metriky jazdy"),
+                        tr("Ride Performance Metrics", "Výkonnostné metriky jazdy", "ค่าสมรรถนะการขับขี่"),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = Color.White
@@ -889,18 +892,18 @@ fun TelemetryHistoryScreen(
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 DetailMetricTile(
-                                    label = tr("SPEED (AVG / MAX)", "RÝCHLOSŤ (PR / MAX)"),
-                                    value = "${ride.avgSpeedKmh.toInt()} / ${ride.maxSpeedKmh.toInt()} km/h",
+                                    label = tr("SPEED (AVG / MAX)", "RÝCHLOSŤ (PR / MAX)", "ความเร็ว (เฉลี่ย / สูงสุด)"),
+                                    value = "${UnitFormatter.convertSpeedFromKmh(ride.avgSpeedKmh, settings.speedUnit).toInt()} / ${UnitFormatter.convertSpeedFromKmh(ride.maxSpeedKmh, settings.speedUnit).toInt()} ${settings.speedUnit.label}",
                                     color = Color.White
                                 )
                                 DetailMetricTile(
-                                    label = tr("DURATION", "TRVANIE"),
+                                    label = tr("DURATION", "TRVANIE", "ระยะเวลา"),
                                     value = formatRideDuration(durationSeconds),
                                     color = Color.White
                                 )
                                 DetailMetricTile(
-                                    label = tr("ELEVATION GAIN", "PREVÝŠENIE"),
-                                    value = "+${ride.elevationGainMeters.toInt()} m",
+                                    label = tr("ELEVATION GAIN", "PREVÝŠENIE", "ความสูงสะสม"),
+                                    value = "+${UnitFormatter.formatAltitude(ride.elevationGainMeters, settings.altitudeUnit)}",
                                     color = TelemetryIceCyan
                                 )
                             }
@@ -909,17 +912,17 @@ fun TelemetryHistoryScreen(
 
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 DetailMetricTile(
-                                    label = tr("LATERAL G", "BOČNÉ PREŤAŽENIE"),
+                                    label = tr("LATERAL G", "BOČNÉ PREŤAŽENIE", "แรง G ข้าง"),
                                     value = String.format(Locale.US, "%.2fg", ride.maxLateralG),
                                     color = RacingAmberPrimary
                                 )
                                 DetailMetricTile(
-                                    label = tr("BRAKING G", "BRZDNÉ PREŤAŽENIE"),
+                                    label = tr("BRAKING G", "BRZDNÉ PREŤAŽENIE", "แรงเบรก G"),
                                     value = String.format(Locale.US, "%.2fg", ride.maxBrakingG),
                                     color = RedlineCrimson
                                 )
                                 DetailMetricTile(
-                                    label = tr("ACCEL G", "ZRÝCHLENIE"),
+                                    label = tr("ACCEL G", "ZRÝCHLENIE", "แรงเร่ง G"),
                                     value = String.format(Locale.US, "%.2fg", ride.maxAccelG),
                                     color = ApexEmeraldGreen
                                 )
@@ -929,17 +932,17 @@ fun TelemetryHistoryScreen(
 
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 DetailMetricTile(
-                                    label = tr("TURN-IN RATE", "RÝCHLOSŤ KLOPENIA"),
+                                    label = tr("TURN-IN RATE", "RÝCHLOSŤ KLOPENIA", "อัตราพลิกรถ"),
                                     value = String.format(Locale.US, "%.1f°/s", ride.maxTurnInRateDegPerSec),
                                     color = TelemetryIceCyan
                                 )
                                 DetailMetricTile(
-                                    label = tr("TRAIL BRAKING", "TRAIL BRAKING"),
+                                    label = tr("TRAIL BRAKING", "TRAIL BRAKING", "เทรลเบรก"),
                                     value = "${ride.trailBrakingScorePct.toInt()}%",
                                     color = WarningGold
                                 )
                                 DetailMetricTile(
-                                    label = tr("CORNER SCORE", "SKÓRE ZÁKRUT"),
+                                    label = tr("CORNER SCORE", "SKÓRE ZÁKRUT", "คะแนนเข้าโค้ง"),
                                     value = "${ride.avgCornerScore.toInt()}",
                                     color = ApexEmeraldGreen
                                 )
@@ -949,17 +952,17 @@ fun TelemetryHistoryScreen(
 
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 DetailMetricTile(
-                                    label = tr("GPS SAMPLES", "VZORKY GPS"),
+                                    label = tr("GPS SAMPLES", "VZORKY GPS", "จุด GPS"),
                                     value = "${trackPoints.size}",
                                     color = Color.LightGray
                                 )
                                 DetailMetricTile(
-                                    label = tr("TOTAL CORNERS", "CELKOVO ZÁKRUT"),
+                                    label = tr("TOTAL CORNERS", "CELKOVO ZÁKRUT", "จำนวนโค้ง"),
                                     value = "${ride.totalCornersCount} (${ride.leftCornersCount}L / ${ride.rightCornersCount}R)",
                                     color = Color.White
                                 )
                                 DetailMetricTile(
-                                    label = tr("STYLE BADGE", "ŠTÝL JAZDY"),
+                                    label = tr("STYLE BADGE", "ŠTÝL JAZDY", "สไตล์การขี่"),
                                     value = ride.ridingStyleBadge,
                                     color = RacingAmberPrimary
                                 )
@@ -970,7 +973,7 @@ fun TelemetryHistoryScreen(
 
                 // Top Corners Podium
                 item {
-                    Text(tr("Top Corners Podium", "Pódium najlepších zákrut"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = Color.White)
+                    Text(tr("Top Corners Podium", "Pódium najlepších zákrut", "อันดับโค้งยอดเยี่ยม"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = Color.White)
                     Spacer(modifier = Modifier.height(8.dp))
 
                     if (cornerEvents.isNotEmpty()) {
@@ -1026,7 +1029,7 @@ fun TelemetryHistoryScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                tr("Corner Inspector (Tap to scrub)", "Inšpektor zákrut (kliknutím preskúmať)"),
+                                tr("Corner Inspector (Tap to scrub)", "Inšpektor zákrut (kliknutím preskúmať)", "ตรวจสอบโค้ง (แตะเพื่อเลื่อนดู)"),
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = Color.White
@@ -1039,19 +1042,19 @@ fun TelemetryHistoryScreen(
                                 FilterChip(
                                     selected = cornerDirectionFilter == "ALL",
                                     onClick = { cornerDirectionFilter = "ALL" },
-                                    label = { Text(tr("All (${cornerEvents.size})", "Všetky (${cornerEvents.size})"), fontSize = 10.sp) },
+                                    label = { Text(tr("All (${cornerEvents.size})", "Všetky (${cornerEvents.size})", "ทั้งหมด (${cornerEvents.size})"), fontSize = 10.sp) },
                                     modifier = Modifier.height(28.dp)
                                 )
                                 FilterChip(
                                     selected = cornerDirectionFilter == "LEFT",
                                     onClick = { cornerDirectionFilter = "LEFT" },
-                                    label = { Text(tr("Left ($leftCount)", "Ľavé ($leftCount)"), fontSize = 10.sp) },
+                                    label = { Text(tr("Left ($leftCount)", "Ľavé ($leftCount)", "ซ้าย ($leftCount)"), fontSize = 10.sp) },
                                     modifier = Modifier.height(28.dp)
                                 )
                                 FilterChip(
                                     selected = cornerDirectionFilter == "RIGHT",
                                     onClick = { cornerDirectionFilter = "RIGHT" },
-                                    label = { Text(tr("Right ($rightCount)", "Pravé ($rightCount)"), fontSize = 10.sp) },
+                                    label = { Text(tr("Right ($rightCount)", "Pravé ($rightCount)", "ขวา ($rightCount)"), fontSize = 10.sp) },
                                     modifier = Modifier.height(28.dp)
                                 )
                             }
@@ -1099,17 +1102,17 @@ fun TelemetryHistoryScreen(
                                             }
                                             Spacer(modifier = Modifier.height(4.dp))
                                             Text(
-                                                "${String.format(Locale.US, "%.1f", corner.apexLeanDeg)}° ${tr("lean", "náklon")}",
+                                                "${String.format(Locale.US, "%.1f", corner.apexLeanDeg)}° ${tr("lean", "náklon", "เอียง")}",
                                                 color = Color.LightGray,
                                                 fontSize = 11.sp
                                             )
                                             Text(
-                                                "${corner.entrySpeedKmh.toInt()} km/h",
+                                                UnitFormatter.formatSpeed(corner.entrySpeedKmh, settings.speedUnit),
                                                 color = Color.Gray,
                                                 fontSize = 10.sp
                                             )
                                             Text(
-                                                "${tr("Score", "Skóre")}: ${corner.cornerScore.toInt()}",
+                                                "${tr("Score", "Skóre", "คะแนน")}: ${corner.cornerScore.toInt()}",
                                                 color = ApexEmeraldGreen,
                                                 fontWeight = FontWeight.Bold,
                                                 fontSize = 11.sp
@@ -1130,7 +1133,7 @@ fun TelemetryHistoryScreen(
 
                 // Asymmetry Analyzer
                 item {
-                    Text(tr("Asymmetry Analyzer", "Analyzátor asymetrie"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = Color.White)
+                    Text(tr("Asymmetry Analyzer", "Analyzátor asymetrie", "วิเคราะห์ความสมดุลซ้าย/ขวา"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = Color.White)
                     Spacer(modifier = Modifier.height(8.dp))
 
                     val leftCorners = cornerEvents.filter { it.direction.contains("Left", ignoreCase = true) }
@@ -1148,14 +1151,14 @@ fun TelemetryHistoryScreen(
                         Column(modifier = Modifier.padding(16.dp)) {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Column(horizontalAlignment = Alignment.Start) {
-                                    Text(tr("LEFT", "VĽAVO"), fontWeight = FontWeight.Bold, color = TelemetryIceCyan)
-                                    Text("${tr("Avg Entry", "Priem. nájazd")}: ${String.format(Locale.US, "%.1f", avgLeftSpeed)} km/h", color = Color.LightGray, fontSize = 12.sp)
-                                    Text("${tr("Max Lean", "Max náklon")}: ${String.format(Locale.US, "%.1f", ride.maxLeanLeftDeg)}°", color = Color.White, fontSize = 12.sp)
+                                    Text(tr("LEFT", "VĽAVO", "ซ้าย"), fontWeight = FontWeight.Bold, color = TelemetryIceCyan)
+                                    Text("${tr("Avg Entry", "Priem. nájazd", "ความเร็วเข้าโค้งเฉลี่ย")}: ${String.format(Locale.US, "%.1f", UnitFormatter.convertSpeedFromKmh(avgLeftSpeed, settings.speedUnit))} ${settings.speedUnit.label}", color = Color.LightGray, fontSize = 12.sp)
+                                    Text("${tr("Max Lean", "Max náklon", "เอียงสูงสุด")}: ${String.format(Locale.US, "%.1f", ride.maxLeanLeftDeg)}°", color = Color.White, fontSize = 12.sp)
                                 }
                                 Column(horizontalAlignment = Alignment.End) {
-                                    Text(tr("RIGHT", "VPRAVO"), fontWeight = FontWeight.Bold, color = WarningGold)
-                                    Text("${tr("Avg Entry", "Priem. nájazd")}: ${String.format(Locale.US, "%.1f", avgRightSpeed)} km/h", color = Color.LightGray, fontSize = 12.sp)
-                                    Text("${tr("Max Lean", "Max náklon")}: ${String.format(Locale.US, "%.1f", ride.maxLeanRightDeg)}°", color = Color.White, fontSize = 12.sp)
+                                    Text(tr("RIGHT", "VPRAVO", "ขวา"), fontWeight = FontWeight.Bold, color = WarningGold)
+                                    Text("${tr("Avg Entry", "Priem. nájazd", "ความเร็วเข้าโค้งเฉลี่ย")}: ${String.format(Locale.US, "%.1f", UnitFormatter.convertSpeedFromKmh(avgRightSpeed, settings.speedUnit))} ${settings.speedUnit.label}", color = Color.LightGray, fontSize = 12.sp)
+                                    Text("${tr("Max Lean", "Max náklon", "เอียงสูงสุด")}: ${String.format(Locale.US, "%.1f", ride.maxLeanRightDeg)}°", color = Color.White, fontSize = 12.sp)
                                 }
                             }
 

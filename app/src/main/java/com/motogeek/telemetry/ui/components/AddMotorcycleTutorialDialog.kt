@@ -30,31 +30,154 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.motogeek.telemetry.R
 import com.motogeek.telemetry.domain.maintenance.MaintenanceTaskDto
+import com.motogeek.telemetry.domain.maintenance.MotorcycleBackupDto
+import com.motogeek.telemetry.domain.maintenance.MotorcycleTemplateCatalog
+import com.motogeek.telemetry.domain.maintenance.ServiceTaskDeduplicator
 import com.motogeek.telemetry.domain.onboarding.BikePurchaseCondition
 import com.motogeek.telemetry.domain.onboarding.NewBikeTutorialDraft
 import com.motogeek.telemetry.domain.onboarding.SpecsInputMode
 import com.motogeek.telemetry.domain.onboarding.TutorialStage
 import com.motogeek.telemetry.ui.theme.*
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import java.time.LocalDate
 import java.util.UUID
+
+private val tutorialTemplateJson = Json {
+    ignoreUnknownKeys = true
+    encodeDefaults = true
+    explicitNulls = false
+}
+
+private data class BuiltInTemplateMatch(
+    val displayTitle: String,
+    val template: MotorcycleBackupDto
+)
+
+private fun findMatchingBuiltInTemplate(make: String, model: String): BuiltInTemplateMatch? {
+    val normalized = "${make.trim()} ${model.trim()}".lowercase().replace(Regex("[^a-z0-9]"), "")
+    if (normalized.isBlank()) return null
+    return when {
+        normalized.contains("mt09") || normalized.contains("tracer9") || normalized.contains("fz09") ->
+            BuiltInTemplateMatch("Yamaha MT-09 / Tracer 9", MotorcycleTemplateCatalog.mt09)
+        normalized.contains("cb650") || normalized.contains("cbr650") ->
+            BuiltInTemplateMatch("Honda CB650R / CBR650R", MotorcycleTemplateCatalog.cb650r)
+        normalized.contains("r1250gs") || normalized.contains("1250gs") || normalized.contains("r1250") ->
+            BuiltInTemplateMatch("BMW R 1250 GS", MotorcycleTemplateCatalog.r1250gs)
+        normalized.contains("890duke") || normalized.contains("duke890") ||
+            normalized.contains("890adventure") || normalized.contains("890adv") ||
+            normalized.contains("ktm890") ->
+            BuiltInTemplateMatch("KTM 890 Duke / Adventure", MotorcycleTemplateCatalog.ktm890)
+        normalized.contains("z900") || normalized.contains("ninja650") ->
+            BuiltInTemplateMatch("Kawasaki Z900 / Ninja 650", MotorcycleTemplateCatalog.z900)
+        else -> null
+    }
+}
+
+private fun applyBuiltInTemplateToDraft(
+    draft: NewBikeTutorialDraft,
+    template: MotorcycleBackupDto,
+    langCode: String
+): NewBikeTutorialDraft {
+    val specs = template.technicalSpecs
+    val encodedExtraSpecs = specs?.let { tutorialTemplateJson.encodeToString(it) } ?: draft.extraSpecsJson
+    val templateTasks = MotorcycleTemplateCatalog.buildStandardMaintenanceTasks(specs, langCode)
+    val mergedTasks = ServiceTaskDeduplicator.deduplicateTaskDtos(draft.maintenanceTasks + templateTasks)
+
+    return draft.copy(
+        extraSpecsJson = encodedExtraSpecs,
+        maintenanceTasks = mergedTasks,
+        engineDisplacementCcText = if (
+            draft.engineDisplacementCcText.isBlank() &&
+            template.motorcycle.engineDisplacementCc > 0
+        ) {
+            template.motorcycle.engineDisplacementCc.toString()
+        } else {
+            draft.engineDisplacementCcText
+        },
+        oilCapacityLitersText = specs?.oilCapacityLiters?.let(::formatIntervalNumber)
+            ?: draft.oilCapacityLitersText,
+        oilCapacityNoFilterLitersText = specs?.oilCapacityNoFilterLiters?.let(::formatIntervalNumber)
+            ?: draft.oilCapacityNoFilterLitersText,
+        oilTotalDryCapacityLitersText = specs?.oilTotalDryCapacityLiters?.let(::formatIntervalNumber)
+            ?: draft.oilTotalDryCapacityLitersText,
+        oilViscosityAndSpec = specs?.oilViscosityAndSpec?.trim()?.ifBlank { null }
+            ?: draft.oilViscosityAndSpec,
+        coolantCapacityLitersText = specs?.coolantCapacityLiters?.let(::formatIntervalNumber)
+            ?: draft.coolantCapacityLitersText,
+        coolantType = specs?.coolantType?.trim()?.ifBlank { null }
+            ?: draft.coolantType,
+        forkOilCapacityPerLegMlText = specs?.forkOilCapacityPerLegMl?.let(::formatIntervalNumber)
+            ?: draft.forkOilCapacityPerLegMlText,
+        forkOilWeight = specs?.forkOilWeight?.trim()?.ifBlank { null }
+            ?: draft.forkOilWeight,
+        brakeFluidType = specs?.brakeFluidType?.trim()?.ifBlank { null }
+            ?: draft.brakeFluidType,
+        brakeFluidVolumeMlText = specs?.brakeFluidVolumeMl?.takeIf { it > 0 }?.toString()
+            ?: draft.brakeFluidVolumeMlText,
+        valveClearanceIntakeMm = specs?.valveClearanceIntakeMm?.trim()?.ifBlank { null }
+            ?: draft.valveClearanceIntakeMm,
+        valveClearanceExhaustMm = specs?.valveClearanceExhaustMm?.trim()?.ifBlank { null }
+            ?: draft.valveClearanceExhaustMm,
+        sparkPlugModel = specs?.sparkPlugModel?.trim()?.ifBlank { null }
+            ?: draft.sparkPlugModel,
+        sparkPlugGapMm = specs?.sparkPlugGapMm?.trim()?.ifBlank { null }
+            ?: draft.sparkPlugGapMm,
+        idleSpeedRpm = specs?.idleSpeedRpm?.trim()?.ifBlank { null }
+            ?: draft.idleSpeedRpm,
+        frontTirePressurePsiText = specs?.frontTirePressurePsi?.let(::formatIntervalNumber)
+            ?: draft.frontTirePressurePsiText,
+        rearTirePressurePsiText = specs?.rearTirePressurePsi?.let(::formatIntervalNumber)
+            ?: draft.rearTirePressurePsiText,
+        frontTireSize = specs?.frontTireSize?.trim()?.ifBlank { null }
+            ?: draft.frontTireSize,
+        rearTireSize = specs?.rearTireSize?.trim()?.ifBlank { null }
+            ?: draft.rearTireSize,
+        chainSlackMm = specs?.chainSlackMm?.trim()?.ifBlank { null }
+            ?: draft.chainSlackMm,
+        rearAxleNutTorqueNmText = specs?.rearAxleNutTorqueNm?.let(::formatIntervalNumber)
+            ?: draft.rearAxleNutTorqueNmText,
+        oilDrainPlugTorqueNmText = specs?.oilDrainPlugTorqueNm?.let(::formatIntervalNumber)
+            ?: draft.oilDrainPlugTorqueNmText,
+        oilFilterTorqueNmText = specs?.oilFilterTorqueNm?.let(::formatIntervalNumber)
+            ?: draft.oilFilterTorqueNmText,
+        frontCaliperBoltsTorqueNmText = specs?.frontCaliperBoltsTorqueNm?.let(::formatIntervalNumber)
+            ?: draft.frontCaliperBoltsTorqueNmText,
+        rearCaliperBoltsTorqueNmText = specs?.rearCaliperBoltsTorqueNm?.let(::formatIntervalNumber)
+            ?: draft.rearCaliperBoltsTorqueNmText,
+        frontAxleTorqueNmText = specs?.frontAxleTorqueNm?.let(::formatIntervalNumber)
+            ?: draft.frontAxleTorqueNmText,
+        frontPinchBoltsTorqueNmText = specs?.frontPinchBoltsTorqueNm?.let(::formatIntervalNumber)
+            ?: draft.frontPinchBoltsTorqueNmText,
+        sparkPlugTorqueNmText = specs?.sparkPlugTorqueNm?.let(::formatIntervalNumber)
+            ?: draft.sparkPlugTorqueNmText,
+        waterPumpDrainBoltTorqueNmText = specs?.waterPumpDrainBoltTorqueNm?.let(::formatIntervalNumber)
+            ?: draft.waterPumpDrainBoltTorqueNmText,
+        cylinderDrainBoltTorqueNmText = specs?.cylinderDrainBoltTorqueNm?.let(::formatIntervalNumber)
+            ?: draft.cylinderDrainBoltTorqueNmText,
+        brakeBleedNippleTorqueNmText = specs?.brakeBleedNippleTorqueNm?.let(::formatIntervalNumber)
+            ?: draft.brakeBleedNippleTorqueNmText
+    )
+}
 
 private data class QuickIntervalPreset(
     val idPrefix: String,
     val enLabel: String,
     val skLabel: String,
+    val thLabel: String,
     val category: String,
     val actionType: String
 )
 
 private val QUICK_INTERVAL_PRESETS = listOf(
-    QuickIntervalPreset("oil", "Engine Oil & Filter", "Motorový olej a filter", "Engine", "Replace"),
-    QuickIntervalPreset("chain", "Chain", "Reťaz", "Drivetrain", "Inspect & Lube"),
-    QuickIntervalPreset("air_filter", "Air Filter", "Vzduchový filter", "Engine", "Inspect / Replace"),
-    QuickIntervalPreset("spark_plugs", "Spark Plugs", "Zapaľovacie sviečky", "Ignition", "Replace"),
-    QuickIntervalPreset("brake_fluid", "Brake Fluid", "Brzdová kvapalina", "Brakes", "Replace"),
-    QuickIntervalPreset("coolant", "Coolant", "Chladiaca kvapalina", "Cooling", "Replace"),
-    QuickIntervalPreset("valves", "Valve Clearance", "Ventilová vôľa", "Engine", "Inspect / Adjust"),
-    QuickIntervalPreset("tires", "Tires", "Pneumatiky", "Chassis", "Inspect")
+    QuickIntervalPreset("oil", "Engine Oil & Filter", "Motorový olej a filter", "น้ำมันเครื่องและไส้กรอง", "Engine", "Replace"),
+    QuickIntervalPreset("chain", "Chain", "Reťaz", "โซ่ขับเคลื่อน", "Drivetrain", "Inspect & Lube"),
+    QuickIntervalPreset("air_filter", "Air Filter", "Vzduchový filter", "ไส้กรองอากาศ", "Engine", "Inspect / Replace"),
+    QuickIntervalPreset("spark_plugs", "Spark Plugs", "Zapaľovacie sviečky", "หัวเทียน", "Ignition", "Replace"),
+    QuickIntervalPreset("brake_fluid", "Brake Fluid", "Brzdová kvapalina", "น้ำมันเบรก", "Brakes", "Replace"),
+    QuickIntervalPreset("coolant", "Coolant", "Chladiaca kvapalina", "น้ำยาหล่อเย็น", "Cooling", "Replace"),
+    QuickIntervalPreset("valves", "Valve Clearance", "Ventilová vôľa", "ตั้งวาล์ว", "Engine", "Inspect / Adjust"),
+    QuickIntervalPreset("tires", "Tires", "Pneumatiky", "ยางรถ", "Chassis", "Inspect")
 )
 
 private val CATEGORY_CHIPS = listOf(
@@ -95,14 +218,22 @@ fun AddMotorcycleTutorialDialog(
         topBar = {
             TutorialWindowHeader(
                 stepTitle = if (isStep1) {
-                    tr("Step 1/2: Bike Basics", "Krok 1/2: Základné údaje")
+                    tr("Step 1/2: Bike Basics", "Krok 1/2: Základné údaje", "ขั้นตอน 1/2: ข้อมูลรถ")
                 } else {
-                    tr("Step 2/2: Specs & Schedule", "Krok 2/2: Špecifikácie a plán")
+                    tr("Step 2/2: Specs & Schedule", "Krok 2/2: Špecifikácie a plán", "ขั้นตอน 2/2: สเปคและตารางซ่อม")
                 },
                 nextHint = if (isStep1) {
-                    tr("Next: Specs & Schedule -> Maintenance Review", "Ďalej: Špecifikácie -> Kontrola servisu")
+                    tr(
+                        "Next: Specs & Schedule -> Maintenance Review",
+                        "Ďalej: Špecifikácie -> Kontrola servisu",
+                        "ถัดไป: สเปคและตารางซ่อม -> ตรวจสอบประวัติซ่อม"
+                    )
                 } else {
-                    tr("Next: Maintenance Review", "Ďalej: Kontrola servisnej knižky")
+                    tr(
+                        "Next: Maintenance Review",
+                        "Ďalej: Kontrola servisnej knižky",
+                        "ถัดไป: ตรวจสอบประวัติซ่อม"
+                    )
                 },
                 stepProgress = if (isStep1) 0.5f else 1.0f,
                 autosaved = draft.lastAutosavedEpochMs > 0L,
@@ -135,7 +266,7 @@ fun AddMotorcycleTutorialDialog(
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
                         ) {
                             Text(
-                                text = tr("Discard", "Zahodiť"),
+                                text = tr("Discard", "Zahodiť", "ละทิ้ง"),
                                 color = RedlineCrimson,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
@@ -158,7 +289,7 @@ fun AddMotorcycleTutorialDialog(
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
                         ) {
                             Text(
-                                text = tr("Save", "Uložiť"),
+                                text = tr("Save", "Uložiť", "บันทึก"),
                                 color = ApexEmeraldGreen,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
@@ -181,7 +312,7 @@ fun AddMotorcycleTutorialDialog(
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
                         ) {
                             Text(
-                                text = tr("Next ->", "Ďalej ->"),
+                                text = tr("Next ->", "Ďalej ->", "ถัดไป ->"),
                                 color = Color.White,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
@@ -210,7 +341,7 @@ fun AddMotorcycleTutorialDialog(
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
                             ) {
                                 Text(
-                                    text = tr("Back", "Späť"),
+                                    text = tr("Back", "Späť", "ย้อนกลับ"),
                                     color = Color.White,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
@@ -234,7 +365,7 @@ fun AddMotorcycleTutorialDialog(
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
                             ) {
                                 Text(
-                                    text = tr("Review Maintenance ->", "Kontrola servisu ->"),
+                                    text = tr("Review Maintenance ->", "Kontrola servisu ->", "ตรวจสอบประวัติซ่อม ->"),
                                     color = Color.White,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
@@ -257,7 +388,7 @@ fun AddMotorcycleTutorialDialog(
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
                             ) {
                                 Text(
-                                    text = tr("Discard", "Zahodiť"),
+                                    text = tr("Discard", "Zahodiť", "ละทิ้ง"),
                                     color = RedlineCrimson,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
@@ -280,7 +411,7 @@ fun AddMotorcycleTutorialDialog(
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
                             ) {
                                 Text(
-                                    text = tr("Save", "Uložiť"),
+                                    text = tr("Save", "Uložiť", "บันทึก"),
                                     color = ApexEmeraldGreen,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
@@ -298,8 +429,9 @@ fun AddMotorcycleTutorialDialog(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .consumeWindowInsets(innerPadding)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             if (isStep1) {
@@ -341,7 +473,7 @@ fun AddMotorcycleTutorialDialog(
                     onDraftChanged = onDraftChanged
                 )
             }
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(24.dp))
         }
     }
 
@@ -351,7 +483,11 @@ fun AddMotorcycleTutorialDialog(
             containerColor = TftSurfaceDark,
             title = {
                 Text(
-                    tr("Discard New Motorcycle Setup?", "Zahodiť nastavenie motorky?"),
+                    tr(
+                        "Discard New Motorcycle Setup?",
+                        "Zahodiť nastavenie motorky?",
+                        "ละทิ้งการตั้งค่ารถจักรยานยนต์ใหม่หรือไม่?"
+                    ),
                     color = Color.White,
                     fontWeight = FontWeight.Bold
                 )
@@ -360,7 +496,8 @@ fun AddMotorcycleTutorialDialog(
                 Text(
                     tr(
                         "All entered details and unsaved draft progress for this bike will be discarded.",
-                        "Všetky zadané údaje a rozpracovaný návrh pre tento motocykel budú zahodené."
+                        "Všetky zadané údaje a rozpracovaný návrh pre tento motocykel budú zahodené.",
+                        "ข้อมูลที่กรอกทั้งหมดและแบบร่างที่ยังไม่ได้บันทึกสำหรับรถคันนี้จะถูกละทิ้ง"
                     ),
                     color = Color.LightGray,
                     fontSize = 13.sp
@@ -374,12 +511,12 @@ fun AddMotorcycleTutorialDialog(
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = RedlineCrimson)
                 ) {
-                    Text(tr("Discard", "Zahodiť"), color = Color.White, fontWeight = FontWeight.Bold)
+                    Text(tr("Discard", "Zahodiť", "ละทิ้ง"), color = Color.White, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showDiscardConfirm = false }) {
-                    Text(tr("Keep Editing", "Pokračovať v úpravách"), color = Color.Gray)
+                    Text(tr("Keep Editing", "Pokračovať v úpravách", "แก้ไขต่อ"), color = Color.Gray)
                 }
             }
         )
@@ -415,7 +552,7 @@ private fun TutorialWindowHeader(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = tr("NEW MOTORCYCLE SETUP", "NASTAVENIE NOVÉHO MOTOCYKLA"),
+                        text = tr("NEW MOTORCYCLE SETUP", "NASTAVENIE NOVÉHO MOTOCYKLA", "ตั้งค่ารถจักรยานยนต์ใหม่"),
                         color = RacingAmberPrimary,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
@@ -449,9 +586,9 @@ private fun TutorialWindowHeader(
                     ) {
                         Text(
                             text = if (autosaved) {
-                                tr("✓ Autosaved", "✓ Uložené")
+                                tr("✓ Autosaved", "✓ Uložené", "✓ บันทึกอัตโนมัติ")
                             } else {
-                                tr("Draft", "Návrh")
+                                tr("Draft", "Návrh", "แบบร่าง")
                             },
                             color = if (autosaved) ApexEmeraldGreen else Color.LightGray,
                             fontSize = 11.sp,
@@ -463,7 +600,7 @@ private fun TutorialWindowHeader(
                     IconButton(onClick = onMinimize) {
                         Icon(
                             imageVector = Icons.Default.Close,
-                            contentDescription = tr("Minimize tutorial", "Minimalizovať sprievodcu"),
+                            contentDescription = tr("Minimize tutorial", "Minimalizovať sprievodcu", "ย่อหน้าต่าง"),
                             tint = Color.LightGray
                         )
                     }
@@ -492,7 +629,7 @@ private fun Step1BikeBasicsContent(
 ) {
     // New vs Used Condition Cards
     Text(
-        text = tr("BIKE CONDITION", "STAV MOTOCYKLA"),
+        text = tr("BIKE CONDITION", "STAV MOTOCYKLA", "สภาพรถจักรยานยนต์"),
         color = Color(0xFF6B7A99),
         fontSize = 11.sp,
         fontWeight = FontWeight.Bold,
@@ -505,8 +642,8 @@ private fun Step1BikeBasicsContent(
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         ConditionSelectCard(
-            title = tr("New Bike", "Nový motocykel"),
-            subtitle = tr("Brand new / break-in baseline", "Úplne nový / od zábehu"),
+            title = tr("New Bike", "Nový motocykel", "รถใหม่"),
+            subtitle = tr("Brand new / break-in baseline", "Úplne nový / od zábehu", "รถใหม่ป้ายแดง / เริ่มจากรันอิน"),
             selected = draft.purchaseCondition == BikePurchaseCondition.NEW,
             accentColor = ApexEmeraldGreen,
             icon = Icons.Default.AutoAwesome,
@@ -516,8 +653,8 @@ private fun Step1BikeBasicsContent(
             }
         )
         ConditionSelectCard(
-            title = tr("Used Bike", "Ojazdený motocykel"),
-            subtitle = tr("Pre-owned / service book history", "Z druhej ruky / servisná história"),
+            title = tr("Used Bike", "Ojazdený motocykel", "รถมือสอง"),
+            subtitle = tr("Pre-owned / service book history", "Z druhej ruky / servisná história", "รถใช้งานแล้ว / มีประวัติซ่อมบำรุง"),
             selected = draft.purchaseCondition == BikePurchaseCondition.USED,
             accentColor = TelemetryIceCyan,
             icon = Icons.Default.History,
@@ -538,7 +675,8 @@ private fun Step1BikeBasicsContent(
             Text(
                 text = tr(
                     "Please enter at least Make or Model before continuing.",
-                    "Pred pokračovaním prosím zadajte aspoň značku alebo model."
+                    "Pred pokračovaním prosím zadajte aspoň značku alebo model.",
+                    "กรุณากรอกยี่ห้อหรือรุ่นรถอย่างน้อย 1 ช่องก่อนดำเนินการต่อ"
                 ),
                 color = RedlineCrimson,
                 fontSize = 12.sp,
@@ -549,7 +687,7 @@ private fun Step1BikeBasicsContent(
     }
 
     // Identity Card
-    TutorialSectionCard(title = tr("IDENTITY & ENGINE", "IDENTITA A MOTOR")) {
+    TutorialSectionCard(title = tr("IDENTITY & ENGINE", "IDENTITA A MOTOR", "ข้อมูลรถและเครื่องยนต์")) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TutorialTextField(
                 value = draft.make,
@@ -637,7 +775,7 @@ private fun Step1BikeBasicsContent(
     }
 
     // Mileage & Purchase Card
-    TutorialSectionCard(title = tr("MILEAGE & PURCHASE", "NÁJAZD A KÚPA")) {
+    TutorialSectionCard(title = tr("MILEAGE & PURCHASE", "NÁJAZD A KÚPA", "เลขไมล์และการซื้อ")) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TutorialTextField(
                 value = draft.currentOdometerKmText,
@@ -720,7 +858,7 @@ private fun Step1BikeBasicsContent(
                 border = BorderStroke(1.dp, TelemetryIceCyan.copy(alpha = 0.7f)),
                 shape = RoundedCornerShape(8.dp)
             ) {
-                Text(tr("Today", "Dnes"), color = TelemetryIceCyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text(tr("Today", "Dnes", "วันนี้"), color = TelemetryIceCyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -742,21 +880,133 @@ private fun Step2SpecsAndScheduleContent(
     onApplyLlmJson: (String) -> Unit,
     onDraftChanged: (NewBikeTutorialDraft) -> Unit
 ) {
+    val matchedTemplate = remember(draft.make, draft.model) {
+        findMatchingBuiltInTemplate(draft.make, draft.model)
+    }
+    var templateAppliedBanner by remember(draft.make, draft.model) { mutableStateOf(false) }
+
+    if (matchedTemplate != null) {
+        val specs = matchedTemplate.template.technicalSpecs
+        val specHint = listOfNotNull(
+            specs?.oilViscosityAndSpec?.takeIf { it.isNotBlank() },
+            specs?.oilCapacityLiters?.let { "${formatIntervalNumber(it)} L" },
+            "${matchedTemplate.template.maintenanceSchedule.size} ${tr("tasks", "úkonov", "รายการ")}"
+        ).joinToString(" • ")
+
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = ApexEmeraldGreen.copy(alpha = 0.12f),
+            border = BorderStroke(1.5.dp, ApexEmeraldGreen.copy(alpha = 0.75f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.AutoAwesome,
+                        contentDescription = null,
+                        tint = ApexEmeraldGreen,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = tr(
+                                "BUILT-IN TEMPLATE MATCH",
+                                "ZHODA SO VSTAVANOU ŠABLÓNOU",
+                                "พบเทมเพลตมาตรฐานที่ตรงกัน"
+                            ),
+                            color = ApexEmeraldGreen,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            letterSpacing = 0.8.sp
+                        )
+                        Text(
+                            text = matchedTemplate.displayTitle,
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (specHint.isNotBlank()) {
+                            Text(
+                                text = specHint,
+                                color = Color.LightGray,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                }
+
+                Button(
+                    onClick = {
+                        onDraftChanged(
+                            applyBuiltInTemplateToDraft(
+                                draft = draft,
+                                template = matchedTemplate.template,
+                                langCode = appLangCode
+                            )
+                        )
+                        templateAppliedBanner = true
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ApexEmeraldGreen),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.CheckCircle,
+                        contentDescription = null,
+                        tint = Color.Black,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = tr(
+                            "Apply Built-In Template",
+                            "Použiť vstavanú šablónu",
+                            "ใช้เทมเพลตสำเร็จรูป"
+                        ),
+                        color = Color.Black,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
+
+                if (templateAppliedBanner) {
+                    Text(
+                        text = tr(
+                            "✓ Factory specs, torques & maintenance schedule applied",
+                            "✓ Továrenské špecifikácie, momenty a servisný plán boli použité",
+                            "✓ นำเข้าสเปคโรงงาน แรงขันน็อต และตารางซ่อมบำรุงแล้ว"
+                        ),
+                        color = ApexEmeraldGreen,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+    }
+
     // Mode Switcher
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         ModeTabButton(
-            title = tr("AI Manual / JSON", "AI Manuál / JSON"),
-            subtitle = tr("Recommended • Fast", "Odporúčané • Rýchle"),
+            title = tr("AI Manual / JSON", "AI Manuál / JSON", "คู่มือ AI / JSON"),
+            subtitle = tr("Recommended • Fast", "Odporúčané • Rýchle", "แนะนำ • รวดเร็ว"),
             selected = draft.specsInputMode == SpecsInputMode.LLM_JSON,
             modifier = Modifier.weight(1f),
             onClick = { onDraftChanged(draft.copy(specsInputMode = SpecsInputMode.LLM_JSON)) }
         )
         ModeTabButton(
-            title = tr("Manual Entry", "Manuálne zadanie"),
-            subtitle = tr("Specs & intervals", "Parametre a intervaly"),
+            title = tr("Manual Entry", "Manuálne zadanie", "กรอกข้อมูลเอง"),
+            subtitle = tr("Specs & intervals", "Parametre a intervaly", "สเปคและระยะซ่อม"),
             selected = draft.specsInputMode == SpecsInputMode.MANUAL,
             modifier = Modifier.weight(1f),
             onClick = { onDraftChanged(draft.copy(specsInputMode = SpecsInputMode.MANUAL)) }
@@ -765,10 +1015,31 @@ private fun Step2SpecsAndScheduleContent(
 
     if (draft.specsInputMode == SpecsInputMode.LLM_JSON) {
         // 3-step AI guide
-        TutorialSectionCard(title = tr("3-STEP AI SERVICE MANUAL IMPORT", "3-KROKOVÝ IMPORT Z MANUÁLU CEZ AI")) {
-            StepGuideRow("1", tr("Copy the tailored Master Mechanic prompt for your motorcycle.", "Skopírujte pripravený mechanický prompt pre váš motocykel."))
-            StepGuideRow("2", tr("Paste it into ChatGPT, Claude, or Gemini (attach PDF manual if available).", "Vložte ho do ChatGPT, Claude alebo Gemini (pridajte PDF manuál ak ho máte)."))
-            StepGuideRow("3", tr("Paste the generated JSON below and tap Parse & Apply JSON.", "Vložte vygenerovaný JSON nižšie a stlačte Spracovať a použiť JSON."))
+        TutorialSectionCard(title = tr("3-STEP AI SERVICE MANUAL IMPORT", "3-KROKOVÝ IMPORT Z MANUÁLU CEZ AI", "นำเข้าคู่มือซ่อมด้วย AI ใน 3 ขั้นตอน")) {
+            StepGuideRow(
+                "1",
+                tr(
+                    "Copy the tailored Master Mechanic prompt for your motorcycle.",
+                    "Skopírujte pripravený mechanický prompt pre váš motocykel.",
+                    "คัดลอกคำสั่ง AI ช่างซ่อมเฉพาะรุ่นสำหรับรถของคุณ"
+                )
+            )
+            StepGuideRow(
+                "2",
+                tr(
+                    "Paste it into ChatGPT, Claude, or Gemini (attach PDF manual if available).",
+                    "Vložte ho do ChatGPT, Claude alebo Gemini (pridajte PDF manuál ak ho máte).",
+                    "นำไปวางใน ChatGPT, Claude หรือ Gemini (แนบไฟล์ PDF คู่มือได้ถ้ามี)"
+                )
+            )
+            StepGuideRow(
+                "3",
+                tr(
+                    "Paste the generated JSON below and tap Parse & Apply JSON.",
+                    "Vložte vygenerovaný JSON nižšie a stlačte Spracovať a použiť JSON.",
+                    "วาง JSON ที่ได้ด้านล่าง แล้วแตะ ประมวลผลและใช้งาน JSON"
+                )
+            )
 
             val activeLang = LocalAppLang.current
             Surface(
@@ -805,12 +1076,16 @@ private fun Step2SpecsAndScheduleContent(
             ) {
                 Icon(Icons.Default.ContentCopy, contentDescription = null, tint = RacingAmberPrimary, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(8.dp))
-                Text(tr("Copy LLM Prompt", "Skopírovať LLM prompt"), color = RacingAmberPrimary, fontWeight = FontWeight.Bold)
+                Text(
+                    tr("Copy LLM Prompt", "Skopírovať LLM prompt", "คัดลอก Prompt สำหรับ AI"),
+                    color = RacingAmberPrimary,
+                    fontWeight = FontWeight.Bold
+                )
             }
 
             if (promptCopiedBanner) {
                 Text(
-                    text = tr("✓ Prompt copied to clipboard", "✓ Prompt skopírovaný do schránky"),
+                    text = tr("✓ Prompt copied to clipboard", "✓ Prompt skopírovaný do schránky", "✓ คัดลอก Prompt ลงคลิปบอร์ดแล้ว"),
                     color = ApexEmeraldGreen,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold
@@ -826,7 +1101,7 @@ private fun Step2SpecsAndScheduleContent(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = tr("Preview Prompt", "Náhľad promptu"),
+                    text = tr("Preview Prompt", "Náhľad promptu", "ดูตัวอย่าง Prompt"),
                     color = TelemetryIceCyan,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold
@@ -860,7 +1135,7 @@ private fun Step2SpecsAndScheduleContent(
             OutlinedTextField(
                 value = draft.rawLlmJson,
                 onValueChange = { onDraftChanged(draft.copy(rawLlmJson = it)) },
-                label = { Text(tr("LLM JSON Output", "Výstupný JSON z LLM")) },
+                label = { Text(tr("LLM JSON Output", "Výstupný JSON z LLM", "ผลลัพธ์ JSON จาก AI")) },
                 placeholder = {
                     Text(
                         "{\n  \"technicalSpecs\": { ... },\n  \"maintenanceSchedule\": [ ... ]\n}",
@@ -887,7 +1162,14 @@ private fun Step2SpecsAndScheduleContent(
                 ) {
                     Icon(Icons.Default.ContentPaste, contentDescription = null, tint = TelemetryIceCyan, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(tr("Paste from Clipboard", "Vložiť zo schránky"), color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        tr("Paste from Clipboard", "Vložiť zo schránky", "วางจากคลิปบอร์ด"),
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
 
                 Button(
@@ -899,7 +1181,14 @@ private fun Step2SpecsAndScheduleContent(
                 ) {
                     Icon(Icons.Default.CheckCircle, contentDescription = null, tint = Color.Black, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(tr("Parse & Apply JSON", "Spracovať a použiť JSON"), color = Color.Black, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        tr("Parse & Apply JSON", "Spracovať a použiť JSON", "ประมวลผลและใช้ JSON"),
+                        color = Color.Black,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
 
@@ -935,7 +1224,8 @@ private fun Step2SpecsAndScheduleContent(
                         Text(
                             text = tr(
                                 "Applied Data Summary: ${draft.maintenanceTasks.size} maintenance tasks ready",
-                                "Súhrn použitých dát: ${draft.maintenanceTasks.size} úloh údržby pripravených"
+                                "Súhrn použitých dát: ${draft.maintenanceTasks.size} úloh údržby pripravených",
+                                "สรุปข้อมูลที่นำเข้า: พร้อมใช้งาน ${draft.maintenanceTasks.size} รายการบำรุงรักษา"
                             ),
                             color = TelemetryIceCyan,
                             fontSize = 12.sp,
@@ -957,7 +1247,7 @@ private fun Step2SpecsAndScheduleContent(
         }
     } else {
         // MANUAL MODE: Blank spec & torque fields + Important Maintenance Intervals
-        TutorialSectionCard(title = tr("FLUIDS, TIRES & TUNING SPECS", "KVAPALINY, PNEU A NASTAVENIA")) {
+        TutorialSectionCard(title = tr("FLUIDS, TIRES & TUNING SPECS", "KVAPALINY, PNEU A NASTAVENIA", "ของเหลว ยาง และค่าปรับตั้ง")) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TutorialTextField(
                     value = draft.oilCapacityLitersText,
@@ -1129,7 +1419,7 @@ private fun Step2SpecsAndScheduleContent(
         }
 
         // Torques section (expandable)
-        TutorialSectionCard(title = tr("BOLT TORQUES (NM)", "UŤAHOVACIE MOMENTY (NM)")) {
+        TutorialSectionCard(title = tr("BOLT TORQUES (NM)", "UŤAHOVACIE MOMENTY (NM)", "แรงขันน็อต (NM)")) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1138,7 +1428,7 @@ private fun Step2SpecsAndScheduleContent(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = tr("Enter workshop torque specs (optional)", "Zadajte uťahovacie momenty (voliteľné)"),
+                    text = tr("Enter workshop torque specs (optional)", "Zadajte uťahovacie momenty (voliteľné)", "กรอกค่าแรงขันน็อตจากคู่มือซ่อม (ไม่บังคับ)"),
                     color = Color.LightGray,
                     fontSize = 12.sp
                 )
@@ -1255,11 +1545,12 @@ private fun Step2SpecsAndScheduleContent(
         }
 
         // Important Maintenance Intervals Editor
-        TutorialSectionCard(title = tr("IMPORTANT MAINTENANCE INTERVALS", "DÔLEŽITÉ SERVISNÉ INTERVALY")) {
+        TutorialSectionCard(title = tr("IMPORTANT MAINTENANCE INTERVALS", "DÔLEŽITÉ SERVISNÉ INTERVALY", "ระยะบำรุงรักษาสำคัญ")) {
             Text(
                 text = tr(
                     "Tap a quick chip to add a blank interval, or create a custom task. Enter the exact intervals from your owner's manual.",
-                    "Ťuknutím na rýchlu voľbu pridáte prázdny interval alebo vlastný úkon. Zadajte presné intervaly z manuálu."
+                    "Ťuknutím na rýchlu voľbu pridáte prázdny interval alebo vlastný úkon. Zadajte presné intervaly z manuálu.",
+                    "แตะตัวเลือกด่วนเพื่อเพิ่มรายการ หรือสร้างรายการใหม่และกรอกระยะทางตามคู่มือรถ"
                 ),
                 color = Color.LightGray,
                 fontSize = 11.sp
@@ -1271,7 +1562,11 @@ private fun Step2SpecsAndScheduleContent(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 QUICK_INTERVAL_PRESETS.forEach { preset ->
-                    val label = if (appLangCode == "sk") preset.skLabel else preset.enLabel
+                    val label = when {
+                        appLangCode.equals("sk", ignoreCase = true) -> preset.skLabel
+                        appLangCode.equals("th", ignoreCase = true) -> preset.thLabel
+                        else -> preset.enLabel
+                    }
                     AssistChip(
                         onClick = {
                             val newTask = MaintenanceTaskDto(
@@ -1317,7 +1612,7 @@ private fun Step2SpecsAndScheduleContent(
             ) {
                 Icon(Icons.Default.Add, contentDescription = null, tint = RacingAmberPrimary, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text(tr("+ Add Custom Interval", "+ Pridať vlastný interval"), color = RacingAmberPrimary, fontWeight = FontWeight.Bold)
+                Text(tr("+ Add Custom Interval", "+ Pridať vlastný interval", "+ เพิ่มรายการกำหนดเอง"), color = RacingAmberPrimary, fontWeight = FontWeight.Bold)
             }
 
             draft.maintenanceTasks.forEachIndexed { index, task ->

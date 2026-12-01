@@ -128,11 +128,18 @@ fun ActiveBikeDropdownCard(
                     Spacer(modifier = Modifier.width(10.dp))
 
                     Column {
-                        val title = activeBike?.displayName?.uppercase() ?: tr("NO MOTORCYCLE", "ŽIADNY MOTOCYKEL")
+                        val title = activeBike?.displayName?.uppercase()
+                            ?: tr("NO MOTORCYCLE", "ŽIADNY MOTOCYKEL", "ไม่มีรถจักรยานยนต์")
                         val subtitle = if (activeBike != null) {
-                            "${activeBike.year} • ${activeBike.engineDisplacementCc} CC • ${activeBike.make.uppercase()}"
+                            buildList {
+                                if (activeBike.year > 0) add(activeBike.year.toString())
+                                if (activeBike.engineDisplacementCc > 0) add("${activeBike.engineDisplacementCc} CC")
+                                if (activeBike.make.isNotBlank()) add(activeBike.make.uppercase())
+                            }.joinToString(" • ").ifBlank {
+                                tr("Tap to select motorcycle", "Ťuknutím vyberte motocykel", "แตะเพื่อเลือกรถจักรยานยนต์")
+                            }
                         } else {
-                            tr("Select or Add Motorcycle", "Vybrať alebo pridať motocykel")
+                            tr("Select or Add Motorcycle", "Vybrať alebo pridať motocykel", "เลือกหรือเพิ่มรถจักรยานยนต์")
                         }
 
                         Text(
@@ -156,7 +163,7 @@ fun ActiveBikeDropdownCard(
                 // Dropdown trigger indicator
                 Icon(
                     imageVector = Icons.Default.ArrowDropDown,
-                    contentDescription = tr("Select Motorcycle", "Vybrať motocykel"),
+                    contentDescription = tr("Select Motorcycle", "Vybrať motocykel", "เลือกรถจักรยานยนต์"),
                     tint = RacingAmberPrimary,
                     modifier = Modifier.size(28.dp)
                 )
@@ -214,13 +221,13 @@ fun ActiveBikeDropdownCard(
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Sync,
-                                contentDescription = tr("Sync Odometer", "Synchronizovať tachometer"),
+                                contentDescription = tr("Sync Odometer", "Synchronizovať tachometer", "ซิงค์เลขไมล์"),
                                 tint = RacingAmberPrimary,
                                 modifier = Modifier.size(13.dp)
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = tr("SYNC KM", "UPRAVIŤ KM"),
+                                text = tr("SYNC KM", "UPRAVIŤ KM", "ปรับเลขไมล์"),
                                 color = RacingAmberPrimary,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
@@ -245,7 +252,7 @@ fun ActiveBikeDropdownCard(
                             if (isSelected) {
                                 Icon(
                                     Icons.Default.Check,
-                                    contentDescription = tr("Active", "Aktívny"),
+                                    contentDescription = tr("Active", "Aktívny", "ใช้งานอยู่"),
                                     tint = ApexEmeraldGreen,
                                     modifier = Modifier.size(16.dp)
                                 )
@@ -257,8 +264,13 @@ fun ActiveBikeDropdownCard(
                                     color = if (isSelected) RacingAmberPrimary else Color.White,
                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
                                 )
+                                val itemMeta = buildList {
+                                    if (bike.year > 0) add(bike.year.toString())
+                                    if (bike.engineDisplacementCc > 0) add("${bike.engineDisplacementCc} CC")
+                                    add("${bike.totalOdometerKm.toInt()} km")
+                                }.joinToString(" • ")
                                 Text(
-                                    text = "${bike.year} • ${bike.totalOdometerKm.toInt()} km",
+                                    text = itemMeta,
                                     color = Color.Gray,
                                     fontSize = 11.sp
                                 )
@@ -276,13 +288,13 @@ fun ActiveBikeDropdownCard(
                 leadingIcon = {
                     Icon(
                         Icons.Default.Add,
-                        contentDescription = tr("Add New Motorcycle", "Pridať nový motocykel"),
+                        contentDescription = tr("Add New Motorcycle", "Pridať nový motocykel", "เพิ่มรถจักรยานยนต์ใหม่"),
                         tint = RacingAmberPrimary
                     )
                 },
                 text = {
                     Text(
-                        tr("+ Add New Motorcycle", "+ Pridať nový motocykel"),
+                        tr("+ Add New Motorcycle", "+ Pridať nový motocykel", "+ เพิ่มรถจักรยานยนต์ใหม่"),
                         color = RacingAmberPrimary,
                         fontWeight = FontWeight.Bold
                     )
@@ -301,7 +313,7 @@ fun ActiveBikeDropdownCard(
             containerColor = TftSurfaceDark,
             title = {
                 Text(
-                    text = tr("Sync Odometer Reading", "Úprava stavu tachometra"),
+                    text = tr("Sync Odometer Reading", "Úprava stavu tachometra", "ปรับเทียบเลขไมล์"),
                     color = Color.White,
                     fontWeight = FontWeight.Bold
                 )
@@ -311,7 +323,8 @@ fun ActiveBikeDropdownCard(
                     Text(
                         text = tr(
                             "Enter current dash reading for ${activeBike.displayName}:",
-                            "Zadajte aktuálny stav na prístrojovke pre ${activeBike.displayName}:"
+                            "Zadajte aktuálny stav na prístrojovke pre ${activeBike.displayName}:",
+                            "กรอกเลขไมล์ปัจจุบันบนหน้าปัดสำหรับ ${activeBike.displayName}:"
                         ),
                         color = Color.LightGray,
                         fontSize = 14.sp
@@ -320,7 +333,7 @@ fun ActiveBikeDropdownCard(
                     OutlinedTextField(
                         value = syncInputKm,
                         onValueChange = { syncInputKm = it },
-                        label = { Text(tr("Odometer (km)", "Tachometer (km)")) },
+                        label = { Text(tr("Odometer (km)", "Tachometer (km)", "เลขไมล์ (กม.)")) },
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = RacingAmberPrimary,
                             unfocusedBorderColor = TitaniumBorder,
@@ -341,12 +354,12 @@ fun ActiveBikeDropdownCard(
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = RacingAmberPrimary)
                 ) {
-                    Text(tr("Save Odo", "Uložiť km"), color = Color.White, fontWeight = FontWeight.Bold)
+                    Text(tr("Save Odo", "Uložiť km", "บันทึกเลขไมล์"), color = Color.White, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showSyncDialog = false }) {
-                    Text(tr("Cancel", "Zrušiť"), color = Color.Gray)
+                    Text(tr("Cancel", "Zrušiť", "ยกเลิก"), color = Color.Gray)
                 }
             }
         )

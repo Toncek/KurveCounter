@@ -22,6 +22,8 @@ import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
 import com.motogeek.telemetry.data.local.FuelLogEntity
 import com.motogeek.telemetry.domain.toSafeDouble
+import com.motogeek.telemetry.service.DistanceUnit
+import com.motogeek.telemetry.service.UnitFormatter
 import com.motogeek.telemetry.ui.components.SegmentedDigitalText
 import com.motogeek.telemetry.ui.theme.*
 import kotlinx.coroutines.launch
@@ -34,6 +36,7 @@ fun FuelScreen(viewModel: MainViewModel, navController: NavController) {
     val activeBike by viewModel.activeMotorcycle.collectAsState()
     val fuelLogs by viewModel.currentFuelLogs.collectAsState()
     val fuelStats by viewModel.fuelEconomyStats.collectAsState()
+    val settings by viewModel.settingsSnapshot.collectAsState()
 
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -51,7 +54,7 @@ fun FuelScreen(viewModel: MainViewModel, navController: NavController) {
             TopAppBar(
                 title = {
                     Text(
-                        text = tr("Fuel & Consumption", "Palivo & spotreba"),
+                        text = tr("Fuel & Consumption", "Palivo & spotreba", "เชื้อเพลิงและอัตราสิ้นเปลือง"),
                         color = Color.White,
                         fontWeight = FontWeight.Bold,
                         fontSize = 18.sp
@@ -65,7 +68,7 @@ fun FuelScreen(viewModel: MainViewModel, navController: NavController) {
                     }) {
                         Icon(
                             Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = tr("Back", "Späť"),
+                            contentDescription = tr("Back", "Späť", "กลับ"),
                             tint = RacingAmberPrimary
                         )
                     }
@@ -75,7 +78,7 @@ fun FuelScreen(viewModel: MainViewModel, navController: NavController) {
                         editingFuelLog = null
                         showAddEditDialog = true
                     }) {
-                        Text(tr("+ ADD FILL-UP", "+ PRIDAŤ TANKOVANIE"), color = RacingAmberPrimary, fontWeight = FontWeight.Bold)
+                        Text(tr("+ ADD FILL-UP", "+ PRIDAŤ TANKOVANIE", "+ เติมน้ำมัน"), color = RacingAmberPrimary, fontWeight = FontWeight.Bold)
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = CarbonObsidianBg)
@@ -91,7 +94,7 @@ fun FuelScreen(viewModel: MainViewModel, navController: NavController) {
         ) {
             if (activeBike == null) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(tr("No active motorcycle selected.", "Nie je vybraný žiadny aktívny motocykel."), color = Color.Gray)
+                    Text(tr("No active motorcycle selected.", "Nie je vybraný žiadny aktívny motocykel.", "ยังไม่ได้เลือกรถจักรยานยนต์ที่ใช้งาน"), color = Color.Gray)
                 }
                 return@Scaffold
             }
@@ -107,7 +110,7 @@ fun FuelScreen(viewModel: MainViewModel, navController: NavController) {
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
                     Text(
-                        text = tr("FUEL ECONOMY OVERVIEW", "PREHĽAD SPOTREBY PALIVA"),
+                        text = tr("FUEL ECONOMY OVERVIEW", "PREHĽAD SPOTREBY PALIVA", "ภาพรวมอัตราสิ้นเปลือง"),
                         color = Color(0xFF6B7A99),
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
@@ -121,16 +124,20 @@ fun FuelScreen(viewModel: MainViewModel, navController: NavController) {
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Column {
-                            Text(tr("AVG CONSUMPTION", "PRIEM. SPOTREBA"), color = Color.Gray, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                            Text(tr("AVG CONSUMPTION", "PRIEM. SPOTREBA", "สิ้นเปลืองเฉลี่ย"), color = Color.Gray, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                            val convertedAvgConsumption = UnitFormatter.convertConsumptionFromLPer100Km(
+                                fuelStats.avgLitersPer100Km,
+                                settings.consumptionUnit
+                            )
                             SegmentedDigitalText(
-                                text = if (fuelStats.avgLitersPer100Km > 0) String.format(java.util.Locale.US, "%.2f", fuelStats.avgLitersPer100Km) else "—",
-                                unit = "L/100",
+                                text = if (convertedAvgConsumption > 0.0) String.format(java.util.Locale.US, "%.1f", convertedAvgConsumption) else "—",
+                                unit = settings.consumptionUnit.label,
                                 color = TelemetryIceCyan,
                                 fontSize = 18.sp
                             )
                         }
                         Column {
-                            Text(tr("EFFICIENCY", "EFEKTIVITA"), color = Color.Gray, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                            Text(tr("EFFICIENCY", "EFEKTIVITA", "ประสิทธิภาพ"), color = Color.Gray, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
                             SegmentedDigitalText(
                                 text = if (fuelStats.avgKmPerLiter > 0) String.format(java.util.Locale.US, "%.1f", fuelStats.avgKmPerLiter) else "—",
                                 unit = "KM/L",
@@ -139,7 +146,7 @@ fun FuelScreen(viewModel: MainViewModel, navController: NavController) {
                             )
                         }
                         Column {
-                            Text(tr("TOTAL SPENT", "CELKOM MINUTÉ"), color = Color.Gray, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                            Text(tr("TOTAL SPENT", "CELKOM MINUTÉ", "ค่าใช้จ่ายรวม"), color = Color.Gray, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
                             SegmentedDigitalText(
                                 text = String.format(java.util.Locale.US, "%.0f", fuelStats.totalFuelCost),
                                 unit = currency,
@@ -158,17 +165,17 @@ fun FuelScreen(viewModel: MainViewModel, navController: NavController) {
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = tr("Total Liters: ${String.format(java.util.Locale.US, "%.1f", fuelStats.totalLiters)} L", "Celkom: ${String.format(java.util.Locale.US, "%.1f", fuelStats.totalLiters)} L"),
+                            text = "${tr("Total Liters", "Celkom", "รวม")}: ${String.format(java.util.Locale.US, "%.1f", fuelStats.totalLiters)} L",
                             color = Color.LightGray,
                             fontSize = 11.sp
                         )
                         Text(
-                            text = tr("Tracked: ${fuelStats.totalFuelDistanceKm.toInt()} km", "Sledované: ${fuelStats.totalFuelDistanceKm.toInt()} km"),
+                            text = "${tr("Tracked", "Sledované", "ระยะทางสะสม")}: ${UnitFormatter.formatDistance(fuelStats.totalFuelDistanceKm, settings.distanceUnit, decimals = 0)}",
                             color = Color.LightGray,
                             fontSize = 11.sp
                         )
                         Text(
-                            text = tr("Fill-ups: ${fuelLogs.size}", "Tankovania: ${fuelLogs.size}"),
+                            text = "${tr("Fill-ups", "Tankovania", "จำนวนครั้ง")}: ${fuelLogs.size}",
                             color = Color.LightGray,
                             fontSize = 11.sp
                         )
@@ -189,7 +196,8 @@ fun FuelScreen(viewModel: MainViewModel, navController: NavController) {
                     Text(
                         text = tr(
                             "No fuel logs yet. Tap '+ ADD FILL-UP' to log your first tank.",
-                            "Zatiaľ žiadne záznamy tankovania. Klepnite na '+ PRIDAŤ TANKOVANIE' pre prvý záznam."
+                            "Zatiaľ žiadne záznamy tankovania. Klepnite na '+ PRIDAŤ TANKOVANIE' pre prvý záznam.",
+                            "ยังไม่มีบันทึกการเติมน้ำมัน แตะ '+ เติมน้ำมัน' เพื่อบันทึกครั้งแรก"
                         ),
                         color = Color.Gray,
                         fontSize = 13.sp
@@ -204,6 +212,7 @@ fun FuelScreen(viewModel: MainViewModel, navController: NavController) {
                         FuelLogCard(
                             log = log,
                             currency = currency,
+                            distanceUnit = settings.distanceUnit,
                             onEdit = {
                                 editingFuelLog = log
                                 showAddEditDialog = true
@@ -280,6 +289,7 @@ fun FuelScreen(viewModel: MainViewModel, navController: NavController) {
 private fun FuelLogCard(
     log: FuelLogEntity,
     currency: String,
+    distanceUnit: DistanceUnit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -314,7 +324,7 @@ private fun FuelLogCard(
                             border = BorderStroke(1.dp, ApexEmeraldGreen.copy(alpha = 0.5f))
                         ) {
                             Text(
-                                text = tr("FULL TANK", "PLNÁ NÁDRŽ"),
+                                text = tr("FULL TANK", "PLNÁ NÁDRŽ", "เต็มถัง"),
                                 color = ApexEmeraldGreen,
                                 fontSize = 9.sp,
                                 fontWeight = FontWeight.Bold,
@@ -326,7 +336,7 @@ private fun FuelLogCard(
 
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = "${log.dateIso} • ${tr("Odo", "Tach")}: ${log.odometerKm.toInt()} km",
+                    text = "${log.dateIso} • ${tr("Odo", "Tach", "เลขไมล์")}: ${UnitFormatter.formatDistance(log.odometerKm, distanceUnit, decimals = 0)}",
                     color = Color.Gray,
                     fontSize = 12.sp
                 )
@@ -361,7 +371,7 @@ private fun FuelLogCard(
 
                 Spacer(modifier = Modifier.width(4.dp))
                 IconButton(onClick = onDelete) {
-                    Icon(Icons.Default.Delete, contentDescription = tr("Delete", "Vymazať"), tint = RedlineCrimson.copy(alpha = 0.7f), modifier = Modifier.size(20.dp))
+                    Icon(Icons.Default.Delete, contentDescription = tr("Delete", "Vymazať", "ลบ"), tint = RedlineCrimson.copy(alpha = 0.7f), modifier = Modifier.size(20.dp))
                 }
             }
         }
@@ -499,7 +509,7 @@ private fun AddEditFuelDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text(tr("Full Tank Fill-up", "Plná nádrž"), color = Color.LightGray, fontSize = 13.sp)
+                    Text(tr("Full Tank Fill-up", "Plná nádrž", "เติมเต็มถัง"), color = Color.LightGray, fontSize = 13.sp)
                     Switch(
                         checked = isFullTank,
                         onCheckedChange = { isFullTank = it },

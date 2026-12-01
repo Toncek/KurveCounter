@@ -6,6 +6,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -55,7 +57,7 @@ import java.util.Locale
 import kotlin.math.cos
 import kotlin.math.roundToInt
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun OfflineMapManagerScreen(viewModel: MainViewModel, navController: NavController) {
     val context = LocalContext.current
@@ -66,8 +68,9 @@ fun OfflineMapManagerScreen(viewModel: MainViewModel, navController: NavControll
     val settings by viewModel.settingsSnapshot.collectAsState()
     val bgDownloads by BackgroundDownloadService.summary.collectAsState()
 
-    var localFiles by remember { mutableStateOf(viewModel.offlineMapManager.listLocalMapEntries()) }
-    var downloadedSegments by remember { mutableStateOf(BrouterSegmentManager.listDownloadedSegments(context)) }
+    var localFiles by remember { mutableStateOf<List<OfflineMapFileEntry>>(emptyList()) }
+    var downloadedSegments by remember { mutableStateOf<List<File>>(emptyList()) }
+    var downloadedSegmentSizes by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
     val worldwideCatalog by OfflineMapManager.worldwideCatalog.collectAsState()
     val fileDownloads by OfflineMapManager.pmtilesDownloads.collectAsState()
     val nativePacks by OfflineMapManager.nativePacks.collectAsState()
@@ -125,11 +128,15 @@ fun OfflineMapManagerScreen(viewModel: MainViewModel, navController: NavControll
 
     suspend fun refreshStorageAndPoiStats() {
         val entries = withContext(Dispatchers.IO) { viewModel.offlineMapManager.listLocalMapEntries() }
-        val segs = withContext(Dispatchers.IO) { BrouterSegmentManager.listDownloadedSegments(context) }
+        val (segs, segSizes) = withContext(Dispatchers.IO) {
+            val files = BrouterSegmentManager.listDownloadedSegments(context)
+            files to files.associate { it.absolutePath to it.length() }
+        }
         val diskStats = withContext(Dispatchers.IO) { viewModel.osmFreeSearchClient.getDiskCacheStats() }
         val catStats = withContext(Dispatchers.IO) { viewModel.osmFreeSearchClient.getPerCategoryCacheStats() }
         localFiles = entries
         downloadedSegments = segs
+        downloadedSegmentSizes = segSizes
         poiCacheStats = diskStats
         perCategoryPoiStats = catStats
         viewModel.offlineMapManager.refreshNativeOfflinePacks()
@@ -296,7 +303,7 @@ fun OfflineMapManagerScreen(viewModel: MainViewModel, navController: NavControll
             scope.launch {
                 val res = viewModel.offlineMapManager.importDocumentUri(uri)
                 if (res.isSuccess) {
-                    localFiles = viewModel.offlineMapManager.listLocalMapEntries()
+                    localFiles = withContext(Dispatchers.IO) { viewModel.offlineMapManager.listLocalMapEntries() }
                     viewModel.reloadPassiveOverlays()
                     val entry = res.getOrThrow()
                     when (entry.kind) {
@@ -415,7 +422,7 @@ fun OfflineMapManagerScreen(viewModel: MainViewModel, navController: NavControll
             // 0b. STORAGE STATS & MANAGEMENT CARD
             val mapsStorageBytes = localFiles.sumOf { it.sizeBytes }
             val vectorPacksBytes = nativePacks.sumOf { it.completedBytes }
-            val rd5StorageBytes = downloadedSegments.sumOf { it.length() }
+            val rd5StorageBytes = downloadedSegmentSizes.values.sum()
             val poiCacheBytes = poiCacheStats.usedBytes
             val totalStorageBytes = mapsStorageBytes + vectorPacksBytes + rd5StorageBytes + poiCacheBytes
             val storageSegments = listOf(
@@ -473,10 +480,11 @@ fun OfflineMapManagerScreen(viewModel: MainViewModel, navController: NavControll
                         }
                     }
 
-                    // 4 compact metric pills
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    // 4 compact metric pills (FlowRow prevents right-edge clipping of "Routing .rd5: 0 KB")
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         storageSegments.forEach { (label, bytes, color) ->
                             Surface(
@@ -747,12 +755,23 @@ fun OfflineMapManagerScreen(viewModel: MainViewModel, navController: NavControll
                                         }
                                     }
                                     IconButton(onClick = {
-                                        viewModel.offlineMapManager.deleteLocalMapEntry(entry)
-                                        if (isActive) viewModel.updateSettings { it.selectedMapSourceId = "" }
-                                        localFiles = viewModel.offlineMapManager.listLocalMapEntries()
-                                        viewModel.reloadPassiveOverlays()
+                                        scope.launch {
+                                            withContext(Dispatchers.IO) {
+                                                viewModel.offlineMapManager.deleteLocalMapEntry(entry)
+                                            }
+                                            if (isActive) viewModel.updateSettings { it.selectedMapSourceId = "" }
+                                            localFiles = withContext(Dispatchers.IO) {
+                                                viewModel.offlineMapManager.listLocalMapEntries()
+                                            }
+                                            viewModel.reloadPassiveOverlays()
+                                        }
                                     }) {
-                                        Icon(Icons.Default.Delete, contentDescription = null, tint = RedlineCrimson, modifier = Modifier.size(18.dp))
+                                        Icon(
+                                            Icons.Default.Delete,
+                                            contentDescription = tr("Delete offline map", "Odstrániť offline mapu", "ลบแผนที่ออฟไลน์"),
+                                            tint = RedlineCrimson,
+                                            modifier = Modifier.size(18.dp)
+                                        )
                                     }
                                 }
                             }
@@ -1129,11 +1148,11 @@ fun OfflineMapManagerScreen(viewModel: MainViewModel, navController: NavControll
                     if (filteredCountries.isEmpty()) {
                         Text(tr("No matching country found.", "Krajina nebola nájdená."), color = Color.Gray, fontSize = 12.sp)
                     } else {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        LazyRow(
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            filteredCountries.take(40).forEach { country ->
+                            items(filteredCountries, key = { "${it.code}:${it.region}:${it.nameEn}" }) { country ->
                                 val isSelected = country.code == selectedCountry.code
                                 FilterChip(
                                     selected = isSelected,
@@ -1879,7 +1898,8 @@ fun OfflineMapManagerScreen(viewModel: MainViewModel, navController: NavControll
                     }
                     downloadedSegments.forEach { seg ->
                         val desc = BrouterSegmentManager.describeRd5Tile(seg.name, appLang == AppLang.SK)
-                        val segSizeLabel = String.format(Locale.US, "%.1f MB", seg.length() / (1024.0 * 1024.0))
+                        val segBytes = downloadedSegmentSizes[seg.absolutePath] ?: 0L
+                        val segSizeLabel = String.format(Locale.US, "%.1f MB", segBytes / (1024.0 * 1024.0))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1890,10 +1910,21 @@ fun OfflineMapManagerScreen(viewModel: MainViewModel, navController: NavControll
                                 Text(desc, color = TelemetryIceCyan, fontSize = 10.sp)
                             }
                             IconButton(onClick = {
-                                BrouterSegmentManager.deleteSegment(context, seg.name)
-                                downloadedSegments = BrouterSegmentManager.listDownloadedSegments(context)
+                                scope.launch {
+                                    val (segs, segSizes) = withContext(Dispatchers.IO) {
+                                        BrouterSegmentManager.deleteSegment(context, seg.name)
+                                        val files = BrouterSegmentManager.listDownloadedSegments(context)
+                                        files to files.associate { it.absolutePath to it.length() }
+                                    }
+                                    downloadedSegments = segs
+                                    downloadedSegmentSizes = segSizes
+                                }
                             }) {
-                                Icon(Icons.Default.Delete, contentDescription = null, tint = RedlineCrimson)
+                                Icon(
+                                    Icons.Default.Delete,
+                                    contentDescription = tr("Delete .rd5 segment", "Odstrániť .rd5 segment", "ลบไฟล์ .rd5"),
+                                    tint = RedlineCrimson
+                                )
                             }
                         }
                     }

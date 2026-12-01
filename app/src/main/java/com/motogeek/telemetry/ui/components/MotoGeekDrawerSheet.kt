@@ -1,8 +1,6 @@
 package com.motogeek.telemetry.ui.components
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -12,8 +10,10 @@ import androidx.compose.material.icons.automirrored.filled.Article
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.motogeek.telemetry.R
@@ -61,52 +62,65 @@ fun MotoGeekDrawerSheet(
                     .padding(bottom = 4.dp, top = 4.dp)
             ) {
                 Box(modifier = Modifier.fillMaxWidth()) {
-                    // Layered mountain peaks + topographic contour lines background
-                    Canvas(modifier = Modifier.matchParentSize()) {
-                        val w = size.width
-                        val h = size.height
+                    // Layered mountain peaks + topographic contour lines background (cached by size)
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .drawWithCache {
+                                val w = size.width
+                                val h = size.height
 
-                        val ridgeBack = Path().apply {
-                            moveTo(0f, h)
-                            lineTo(w * 0.14f, h * 0.42f)
-                            lineTo(w * 0.30f, h * 0.68f)
-                            lineTo(w * 0.50f, h * 0.24f)
-                            lineTo(w * 0.68f, h * 0.58f)
-                            lineTo(w * 0.85f, h * 0.34f)
-                            lineTo(w, h * 0.62f)
-                            lineTo(w, h)
-                            close()
-                        }
-                        drawPath(ridgeBack, color = Color(0xFF162A30).copy(alpha = 0.72f))
+                                val ridgeBack = Path().apply {
+                                    moveTo(0f, h)
+                                    lineTo(w * 0.14f, h * 0.42f)
+                                    lineTo(w * 0.30f, h * 0.68f)
+                                    lineTo(w * 0.50f, h * 0.24f)
+                                    lineTo(w * 0.68f, h * 0.58f)
+                                    lineTo(w * 0.85f, h * 0.34f)
+                                    lineTo(w, h * 0.62f)
+                                    lineTo(w, h)
+                                    close()
+                                }
+                                val ridgeFront = Path().apply {
+                                    moveTo(0f, h)
+                                    lineTo(w * 0.22f, h * 0.58f)
+                                    lineTo(w * 0.40f, h * 0.78f)
+                                    lineTo(w * 0.62f, h * 0.44f)
+                                    lineTo(w * 0.78f, h * 0.70f)
+                                    lineTo(w, h * 0.48f)
+                                    lineTo(w, h)
+                                    close()
+                                }
+                                val topo1 = Path().apply {
+                                    moveTo(0f, h * 0.28f)
+                                    cubicTo(w * 0.26f, h * 0.10f, w * 0.52f, h * 0.44f, w, h * 0.18f)
+                                }
+                                val topo2 = Path().apply {
+                                    moveTo(0f, h * 0.64f)
+                                    cubicTo(w * 0.30f, h * 0.46f, w * 0.64f, h * 0.82f, w, h * 0.54f)
+                                }
+                                val topo3 = Path().apply {
+                                    moveTo(0f, h * 0.86f)
+                                    cubicTo(w * 0.36f, h * 0.70f, w * 0.70f, h * 0.96f, w, h * 0.78f)
+                                }
+                                val ridgeBackColor = Color(0xFF162A30).copy(alpha = 0.72f)
+                                val ridgeFrontColor = Color(0xFF00BFA5).copy(alpha = 0.08f)
+                                val topo1Color = Color(0xFF00BFA5).copy(alpha = 0.16f)
+                                val topo2Color = Color(0xFF162A30).copy(alpha = 0.95f)
+                                val topo3Color = Color(0xFF00BFA5).copy(alpha = 0.14f)
+                                val topo1Stroke = Stroke(width = 1.2f)
+                                val topo2Stroke = Stroke(width = 1.4f)
+                                val topo3Stroke = Stroke(width = 1.1f)
 
-                        val ridgeFront = Path().apply {
-                            moveTo(0f, h)
-                            lineTo(w * 0.22f, h * 0.58f)
-                            lineTo(w * 0.40f, h * 0.78f)
-                            lineTo(w * 0.62f, h * 0.44f)
-                            lineTo(w * 0.78f, h * 0.70f)
-                            lineTo(w, h * 0.48f)
-                            lineTo(w, h)
-                            close()
-                        }
-                        drawPath(ridgeFront, color = Color(0xFF00BFA5).copy(alpha = 0.08f))
-
-                        val topo1 = Path().apply {
-                            moveTo(0f, h * 0.28f)
-                            cubicTo(w * 0.26f, h * 0.10f, w * 0.52f, h * 0.44f, w, h * 0.18f)
-                        }
-                        val topo2 = Path().apply {
-                            moveTo(0f, h * 0.64f)
-                            cubicTo(w * 0.30f, h * 0.46f, w * 0.64f, h * 0.82f, w, h * 0.54f)
-                        }
-                        val topo3 = Path().apply {
-                            moveTo(0f, h * 0.86f)
-                            cubicTo(w * 0.36f, h * 0.70f, w * 0.70f, h * 0.96f, w, h * 0.78f)
-                        }
-                        drawPath(topo1, color = Color(0xFF00BFA5).copy(alpha = 0.16f), style = Stroke(width = 1.2f))
-                        drawPath(topo2, color = Color(0xFF162A30).copy(alpha = 0.95f), style = Stroke(width = 1.4f))
-                        drawPath(topo3, color = Color(0xFF00BFA5).copy(alpha = 0.14f), style = Stroke(width = 1.1f))
-                    }
+                                onDrawBehind {
+                                    drawPath(ridgeBack, color = ridgeBackColor)
+                                    drawPath(ridgeFront, color = ridgeFrontColor)
+                                    drawPath(topo1, color = topo1Color, style = topo1Stroke)
+                                    drawPath(topo2, color = topo2Color, style = topo2Stroke)
+                                    drawPath(topo3, color = topo3Color, style = topo3Stroke)
+                                }
+                            }
+                    )
 
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -126,47 +140,47 @@ fun MotoGeekDrawerSheet(
                                 border = BorderStroke(1.dp, Color(0xFF00BFA5).copy(alpha = 0.45f)),
                                 modifier = Modifier.size(36.dp)
                             ) {
-                                Canvas(
+                                Box(
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .padding(5.dp)
-                                ) {
-                                    val bw = size.width
-                                    val bh = size.height
-                                    val peaks = Path().apply {
-                                        moveTo(bw * 0.05f, bh * 0.74f)
-                                        lineTo(bw * 0.34f, bh * 0.20f)
-                                        lineTo(bw * 0.54f, bh * 0.50f)
-                                        lineTo(bw * 0.72f, bh * 0.28f)
-                                        lineTo(bw * 0.95f, bh * 0.74f)
-                                    }
-                                    drawPath(
-                                        peaks,
-                                        color = Color(0xFF00BFA5),
-                                        style = Stroke(width = 2.2f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-                                    )
-                                    // Rally orange chevron
-                                    val chevron = Path().apply {
-                                        moveTo(bw * 0.22f, bh * 0.88f)
-                                        lineTo(bw * 0.50f, bh * 0.62f)
-                                        lineTo(bw * 0.78f, bh * 0.88f)
-                                    }
-                                    drawPath(
-                                        chevron,
-                                        color = RacingAmberPrimary,
-                                        style = Stroke(width = 2.5f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-                                    )
-                                }
+                                        .drawWithCache {
+                                            val bw = size.width
+                                            val bh = size.height
+                                            val peaks = Path().apply {
+                                                moveTo(bw * 0.05f, bh * 0.74f)
+                                                lineTo(bw * 0.34f, bh * 0.20f)
+                                                lineTo(bw * 0.54f, bh * 0.50f)
+                                                lineTo(bw * 0.72f, bh * 0.28f)
+                                                lineTo(bw * 0.95f, bh * 0.74f)
+                                            }
+                                            val chevron = Path().apply {
+                                                moveTo(bw * 0.22f, bh * 0.88f)
+                                                lineTo(bw * 0.50f, bh * 0.62f)
+                                                lineTo(bw * 0.78f, bh * 0.88f)
+                                            }
+                                            val peaksColor = Color(0xFF00BFA5)
+                                            val peaksStroke = Stroke(width = 2.2f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                                            val chevronStroke = Stroke(width = 2.5f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+
+                                            onDrawBehind {
+                                                drawPath(peaks, color = peaksColor, style = peaksStroke)
+                                                drawPath(chevron, color = RacingAmberPrimary, style = chevronStroke)
+                                            }
+                                        }
+                                )
                             }
                             Spacer(modifier = Modifier.width(10.dp))
-                            Column {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = "KURVE // ADV",
                                     color = Color.White,
                                     fontSize = 17.sp,
                                     fontWeight = FontWeight.Black,
                                     fontFamily = FontFamily.Monospace,
-                                    letterSpacing = 1.4.sp
+                                    letterSpacing = 1.2.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
                                     text = tr(
@@ -176,9 +190,11 @@ fun MotoGeekDrawerSheet(
                                     ),
                                     color = Color(0xFF00BFA5),
                                     fontSize = 8.5.sp,
+                                    lineHeight = 11.sp,
                                     fontWeight = FontWeight.Bold,
-                                    letterSpacing = 1.2.sp,
-                                    maxLines = 1
+                                    letterSpacing = 0.4.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -219,7 +235,7 @@ fun MotoGeekDrawerSheet(
             Spacer(modifier = Modifier.height(14.dp))
 
             // SECTION 1: COCKPIT & ANALYTICS
-            DrawerSectionHeader(tr("COCKPIT & NAVIGATION", "KOKPIT A NAVIGÁCIA"))
+            DrawerSectionHeader(tr("COCKPIT & NAVIGATION", "KOKPIT A NAVIGÁCIA", "หน้าปัด & ระบบนำทาง"))
             DrawerTftItem(trRes(R.string.nav_home), "home", Icons.Default.Home, currentRoute, onNavigate)
             DrawerTftItem(trRes(R.string.nav_map), "map", Icons.Default.Map, currentRoute, onNavigate)
             DrawerTftItem(trRes(R.string.nav_planner), "planner", Icons.Default.AltRoute, currentRoute, onNavigate)
@@ -233,28 +249,28 @@ fun MotoGeekDrawerSheet(
             Spacer(modifier = Modifier.height(10.dp))
 
             // SECTION 2: GARAGE & SERVICE
-            DrawerSectionHeader(tr("GARAGE & SERVICE", "GARÁŽ A SERVIS"))
-            DrawerTftItem(tr("Bike Profile & Torques", "Profil motorky a momenty"), "bike_info", Icons.Default.TwoWheeler, currentRoute, onNavigate)
-            DrawerTftItem(tr("Maintenance & Service", "Údržba a servis"), "maintenance", Icons.Default.Build, currentRoute, onNavigate)
-            DrawerTftItem(tr("Fuel & Consumption", "Tankovanie a spotreba"), "fuel", Icons.Default.LocalGasStation, currentRoute, onNavigate)
-            DrawerTftItem(tr("Parts & Mods", "Diely a úpravy"), "parts", Icons.Default.Handyman, currentRoute, onNavigate)
-            DrawerTftItem(tr("Service Reminders", "Pripomienky"), "reminders", Icons.Default.Notifications, currentRoute, onNavigate)
+            DrawerSectionHeader(tr("GARAGE & SERVICE", "GARÁŽ A SERVIS", "โรงรถ & การบำรุงรักษา"))
+            DrawerTftItem(trRes(R.string.nav_vehicle), "bike_info", Icons.Default.TwoWheeler, currentRoute, onNavigate)
+            DrawerTftItem(trRes(R.string.nav_service), "maintenance", Icons.Default.Build, currentRoute, onNavigate)
+            DrawerTftItem(trRes(R.string.nav_fuel), "fuel", Icons.Default.LocalGasStation, currentRoute, onNavigate)
+            DrawerTftItem(trRes(R.string.nav_parts), "parts", Icons.Default.Handyman, currentRoute, onNavigate)
+            DrawerTftItem(trRes(R.string.nav_reminders), "reminders", Icons.Default.Notifications, currentRoute, onNavigate)
 
             Spacer(modifier = Modifier.height(10.dp))
             HorizontalDivider(color = TitaniumBorder.copy(alpha = 0.6f))
             Spacer(modifier = Modifier.height(10.dp))
 
             // SECTION 3: DATA & BACKUP
-            DrawerSectionHeader(tr("DATA & BACKUP", "DÁTA A ZÁLOHOVANIE"))
-            DrawerTftItem(tr("Digital Service Book & Export", "Servisná knižka a export"), "export", Icons.Default.FileDownload, currentRoute, onNavigate)
-            DrawerTftItem(tr("JSON & Cloud Backup", "JSON a Cloud záloha"), "offline_backup", Icons.Default.CloudUpload, currentRoute, onNavigate)
+            DrawerSectionHeader(tr("DATA & BACKUP", "DÁTA A ZÁLOHOVANIE", "ข้อมูล & การสำรอง"))
+            DrawerTftItem(trRes(R.string.nav_export), "export", Icons.Default.FileDownload, currentRoute, onNavigate)
+            DrawerTftItem(trRes(R.string.nav_backup), "offline_backup", Icons.Default.CloudUpload, currentRoute, onNavigate)
 
             Spacer(modifier = Modifier.height(10.dp))
             HorizontalDivider(color = TitaniumBorder.copy(alpha = 0.6f))
             Spacer(modifier = Modifier.height(10.dp))
 
             // SECTION 4: SYSTEM
-            DrawerSectionHeader(tr("SYSTEM", "SYSTÉM"))
+            DrawerSectionHeader(tr("SYSTEM", "SYSTÉM", "ระบบ"))
             DrawerTftItem(trRes(R.string.nav_settings), "settings", Icons.Default.Settings, currentRoute, onNavigate)
             DrawerTftItem(trRes(R.string.nav_logs), "logs", Icons.AutoMirrored.Filled.Article, currentRoute, onNavigate)
             DrawerTftItem(trRes(R.string.nav_about), "about", Icons.Default.Info, currentRoute, onNavigate)
@@ -285,7 +301,15 @@ private fun DrawerTftItem(
     currentRoute: String?,
     onNavigate: (String) -> Unit
 ) {
-    val selected = currentRoute == route
+    val selected = remember(currentRoute, route) {
+        val baseRoute = currentRoute?.substringBefore("?")
+        val normalizedRoute = when (baseRoute) {
+            "garage" -> "bike_info"
+            "cloud_backup" -> "offline_backup"
+            else -> baseRoute
+        }
+        normalizedRoute == route
+    }
     NavigationDrawerItem(
         label = {
             Text(

@@ -28,6 +28,8 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
+private val TIMELINE_DATE_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM dd, yyyy HH:mm")
+
 private data class ActivityItem(
     val id: String,
     val timestampMs: Long,
@@ -69,7 +71,8 @@ fun LogsScreen(viewModel: MainViewModel, navController: NavController) {
     var showClearConfirmDialog by remember { mutableStateOf(false) }
     val categories = listOf("ALL", "RIDES", "SERVICE", "FUEL", "PARTS", "SYSTEM")
 
-    val unifiedTimeline = remember(appLogs, fuelLogs, serviceLogs, partLogs, rides, currency, appLang) {
+    val zoneId = remember { ZoneId.systemDefault() }
+    val unifiedTimeline = remember(appLogs, fuelLogs, serviceLogs, partLogs, rides, currency, appLang, zoneId) {
         val items = mutableListOf<ActivityItem>()
 
         // 1. App Activity Logs
@@ -81,7 +84,7 @@ fun LogsScreen(viewModel: MainViewModel, navController: NavController) {
                     category = log.category.uppercase(),
                     title = log.title,
                     details = log.details,
-                    dateDisplay = Instant.ofEpochMilli(log.timestampEpochMs).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("MMM dd, yyyy HH:mm")),
+                    dateDisplay = Instant.ofEpochMilli(log.timestampEpochMs).atZone(zoneId).format(TIMELINE_DATE_FORMATTER),
                     icon = Icons.Default.Info,
                     color = TelemetryIceCyan
                 )
@@ -101,7 +104,7 @@ fun LogsScreen(viewModel: MainViewModel, navController: NavController) {
                         "${String.format(java.util.Locale.US, "%.1f", ride.distanceKm)} km • Peak Lean: ${ride.maxLeanLeftDeg.toInt()}°L / ${ride.maxLeanRightDeg.toInt()}°R • ${ride.avgSpeedKmh.toInt()} km/h avg",
                         "${String.format(java.util.Locale.US, "%.1f", ride.distanceKm)} km • Max náklon: ${ride.maxLeanLeftDeg.toInt()}°Ľ / ${ride.maxLeanRightDeg.toInt()}°P • ${ride.avgSpeedKmh.toInt()} km/h priem."
                     ),
-                    dateDisplay = Instant.ofEpochMilli(ride.startTimeEpochMs).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("MMM dd, yyyy HH:mm")),
+                    dateDisplay = Instant.ofEpochMilli(ride.startTimeEpochMs).atZone(zoneId).format(TIMELINE_DATE_FORMATTER),
                     icon = Icons.Default.Speed,
                     color = RacingAmberPrimary
                 )
@@ -180,10 +183,12 @@ fun LogsScreen(viewModel: MainViewModel, navController: NavController) {
         items.sortedByDescending { it.timestampMs }
     }
 
-    val filtered = unifiedTimeline.filter { item ->
-        val matchesCategory = if (selectedFilter == "ALL") true else item.category.equals(selectedFilter, ignoreCase = true)
-        val matchesQuery = item.title.contains(searchQuery, ignoreCase = true) || item.details.contains(searchQuery, ignoreCase = true)
-        matchesCategory && matchesQuery
+    val filtered = remember(unifiedTimeline, selectedFilter, searchQuery) {
+        unifiedTimeline.filter { item ->
+            val matchesCategory = if (selectedFilter == "ALL") true else item.category.equals(selectedFilter, ignoreCase = true)
+            val matchesQuery = item.title.contains(searchQuery, ignoreCase = true) || item.details.contains(searchQuery, ignoreCase = true)
+            matchesCategory && matchesQuery
+        }
     }
 
     Scaffold(

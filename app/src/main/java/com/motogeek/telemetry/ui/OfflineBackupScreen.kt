@@ -120,7 +120,7 @@ fun OfflineBackupScreen(viewModel: MainViewModel, navController: NavController) 
                 actions = {
                     TextButton(onClick = { viewModel.toggleAppLanguage() }) {
                         Text(
-                            text = if (appLang == AppLang.EN) "EN ▸ SK" else "SK ▸ EN",
+                            text = "${appLang.flagEmoji} ${appLang.shortLabel}",
                             color = TelemetryIceCyan,
                             fontWeight = FontWeight.Bold,
                             fontSize = 11.sp

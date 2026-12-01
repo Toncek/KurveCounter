@@ -184,12 +184,21 @@ class MainActivity : ComponentActivity() {
                     } else if (showOnboarding) {
                         AlertDialog(
                             onDismissRequest = { viewModel.dismissOnboarding() },
-                            title = { Text(tr("Welcome to MotoGeek Telemetry", "Vitajte v MotoGeek Telemetry")) },
+                            title = {
+                                Text(
+                                    tr(
+                                        "Welcome to KurveCounter",
+                                        "Vitajte v KurveCounter",
+                                        "ยินดีต้อนรับสู่ KurveCounter"
+                                    )
+                                )
+                            },
                             text = {
                                 Text(
                                     tr(
-                                        "We have seeded your garage with a Universal Motorcycle Template.\n\nGo to the Garage tab to Edit your bike details, apply one of the 6 Built-In Templates, or paste a custom JSON schedule.",
-                                        "Vašu garáž sme predvyplnili univerzálnou šablónou motocykla.\n\nV sekcii Garáž môžete upraviť údaje o motorke, použiť jednu zo 6 vstavaných šablón alebo vložiť vlastný JSON servisný plán."
+                                        "We have seeded your garage with a Universal Motorcycle Template.\n\nGo to the Vehicle tab to edit your bike details, apply one of the 6 Built-In Templates, or paste a custom JSON schedule.",
+                                        "Vašu garáž sme predvyplnili univerzálnou šablónou motocykla.\n\nPrejdite na kartu Vozidlo, kde môžete upraviť údaje o motorke, použiť jednu zo 6 vstavaných šablón alebo vložiť vlastný JSON servisný plán.",
+                                        "เราได้เตรียมเทมเพลตรถจักรยานยนต์มาตรฐานไว้ในโรงรถของคุณแล้ว\n\nไปที่แท็บ ยานพาหนะ เพื่อแก้ไขข้อมูลรถ ใช้หนึ่งใน 6 เทมเพลตสำเร็จรูป หรือวางตารางบำรุงรักษา JSON ของคุณเอง"
                                     )
                                 )
                             },
@@ -200,12 +209,18 @@ class MainActivity : ComponentActivity() {
                                         viewModel.startNewBikeTutorial()
                                     }
                                 ) {
-                                    Text(tr("Set Up My Motorcycle", "Nastaviť môj motocykel"))
+                                    Text(
+                                        tr(
+                                            "Set Up My Motorcycle",
+                                            "Nastaviť môj motocykel",
+                                            "ตั้งค่ารถจักรยานยนต์ของฉัน"
+                                        )
+                                    )
                                 }
                             },
                             dismissButton = {
                                 TextButton(onClick = { viewModel.dismissOnboarding() }) {
-                                    Text(tr("Let's Ride!", "Poďme jazdiť!"))
+                                    Text(tr("Let's Ride!", "Poďme jazdiť!", "ออกไปขี่กันเลย!"))
                                 }
                             }
                         )
@@ -264,7 +279,7 @@ class MainActivity : ComponentActivity() {
                                                     letterSpacing = 1.sp
                                                 )
                                                 val subTitle = when (currentRoute) {
-                                                    "cockpit" -> tr(" // COCKPIT", " // KOKPIT")
+                                                    "cockpit" -> tr(" // COCKPIT", " // KOKPIT", " // หน้าปัดขับขี่")
                                                     else -> " // TFT"
                                                 }
                                                 Text(
@@ -278,12 +293,30 @@ class MainActivity : ComponentActivity() {
                                         },
                                         navigationIcon = {
                                             if (currentRoute == "cockpit") {
-                                                IconButton(onClick = { navController.navigate("home") { popUpTo("home") { inclusive = false } } }) {
-                                                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = tr("Back", "Späť"), tint = com.motogeek.telemetry.ui.theme.RacingAmberPrimary)
+                                                IconButton(
+                                                    onClick = {
+                                                        navController.navigate("home") {
+                                                            popUpTo(navController.graph.findStartDestination().id) {
+                                                                saveState = true
+                                                            }
+                                                            launchSingleTop = true
+                                                            restoreState = true
+                                                        }
+                                                    }
+                                                ) {
+                                                    Icon(
+                                                        Icons.AutoMirrored.Filled.ArrowBack,
+                                                        contentDescription = tr("Back", "Späť", "ย้อนกลับ"),
+                                                        tint = com.motogeek.telemetry.ui.theme.RacingAmberPrimary
+                                                    )
                                                 }
                                             } else {
                                                 IconButton(onClick = { scope.launch { drawerState.open() } }) {
-                                                    Icon(Icons.Filled.Menu, contentDescription = tr("Menu", "Menu"), tint = com.motogeek.telemetry.ui.theme.RacingAmberPrimary)
+                                                    Icon(
+                                                        Icons.Filled.Menu,
+                                                        contentDescription = tr("Menu", "Menu", "เมนู"),
+                                                        tint = com.motogeek.telemetry.ui.theme.RacingAmberPrimary
+                                                    )
                                                 }
                                             }
                                         },

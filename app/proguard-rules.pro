@@ -35,3 +35,14 @@
 # Play Services Auth & Location
 -keep class com.google.android.gms.** { *; }
 -dontwarn com.google.android.gms.**
+
+# BRouter Offline Routing Engine
+-keep class btools.router.** { *; }
+-dontwarn btools.router.**
+
+# Mapsforge Offline Vector Rendering & POI Extraction
+-keep class org.mapsforge.** { *; }
+-dontwarn org.mapsforge.**
+
+# Android Auto (:car_common)
+-keep class com.motogeek.telemetry.car.** { *; }

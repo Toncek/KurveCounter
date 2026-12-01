@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
 import com.motogeek.telemetry.domain.maintenance.TaskStatus
+import com.motogeek.telemetry.service.UnitFormatter
 import com.motogeek.telemetry.ui.components.ActiveBikeDropdownCard
 import com.motogeek.telemetry.ui.components.SegmentedDigitalText
 import com.motogeek.telemetry.ui.theme.*
@@ -44,6 +45,7 @@ fun HomeScreen(viewModel: MainViewModel, navController: NavController) {
     val tcoStats by viewModel.tcoStats.collectAsState()
     val rides by viewModel.currentRideSessions.collectAsState()
     val telemetryState by viewModel.liveTelemetryState.collectAsState()
+    val settings by viewModel.settingsSnapshot.collectAsState()
 
     // Calculate Maintenance Health
     val evaluatedTasks = remember(activeBike, allTasks, serviceLogs) {
@@ -52,12 +54,24 @@ fun HomeScreen(viewModel: MainViewModel, navController: NavController) {
         } else emptyList()
     }
 
-    val overdueCount = evaluatedTasks.count { it.status == TaskStatus.OVERDUE }
-    val dueSoonCount = evaluatedTasks.count { it.status == TaskStatus.DUE_SOON }
-    val okCount = evaluatedTasks.count { it.status == TaskStatus.OK }
+    val (overdueCount, dueSoonCount, okCount) = remember(evaluatedTasks) {
+        var overdue = 0
+        var dueSoon = 0
+        var ok = 0
+        evaluatedTasks.forEach {
+            when (it.status) {
+                TaskStatus.OVERDUE -> overdue++
+                TaskStatus.DUE_SOON -> dueSoon++
+                TaskStatus.OK -> ok++
+            }
+        }
+        Triple(overdue, dueSoon, ok)
+    }
     val totalCount = evaluatedTasks.size
 
-    val healthPercent = if (totalCount > 0) ((okCount.toDouble() / totalCount) * 100).toInt() else 100
+    val healthPercent = remember(okCount, totalCount) {
+        if (totalCount > 0) ((okCount.toDouble() / totalCount) * 100).toInt() else 100
+    }
     val healthColor = when {
         overdueCount > 0 -> RedlineCrimson
         dueSoonCount > 0 -> WarningGold
@@ -66,18 +80,41 @@ fun HomeScreen(viewModel: MainViewModel, navController: NavController) {
     val healthText = when {
         overdueCount > 0 -> tr(
             "$overdueCount ${if (overdueCount == 1) "TASK" else "TASKS"} OVERDUE • SERVICE REQUIRED",
-            "$overdueCount ${skTaskCountNoun(overdueCount)} PO TERMÍNE • VYŽADUJE SERVIS"
+            "$overdueCount ${skTaskCountNoun(overdueCount)} PO TERMÍNE • VYŽADUJE SERVIS",
+            "เกินกำหนด $overdueCount รายการ • ต้องเข้ารับบริการ"
         )
         dueSoonCount > 0 -> tr(
             "$dueSoonCount ${if (dueSoonCount == 1) "TASK" else "TASKS"} DUE SOON • HEALTH: $healthPercent%",
-            "$dueSoonCount ${skTaskCountNoun(dueSoonCount)} ČOSKORO • STAV: $healthPercent%"
+            "$dueSoonCount ${skTaskCountNoun(dueSoonCount)} ČOSKORO • STAV: $healthPercent%",
+            "ใกล้ถึงกำหนด $dueSoonCount รายการ • สภาพ: $healthPercent%"
         )
-        else -> tr("SERVICE HEALTH: $healthPercent% • ALL SYSTEMS OK", "STAV SERVISU: $healthPercent% • VŠETKO OK")
+        else -> tr(
+            "SERVICE HEALTH: $healthPercent% • ALL SYSTEMS OK",
+            "STAV SERVISU: $healthPercent% • VŠETKO OK",
+            "สภาพการบำรุงรักษา: $healthPercent% • ปกติทุกระบบ"
+        )
     }
 
-    // Peak lean angles across all recorded rides
-    val maxLeanLeft = rides.maxOfOrNull { it.maxLeanLeftDeg } ?: 0.0
-    val maxLeanRight = rides.maxOfOrNull { it.maxLeanRightDeg } ?: 0.0
+    // Peak lean angles across all recorded rides & formatted KPI values
+    val (maxLeanLeft, maxLeanRight) = remember(rides) {
+        var left = 0.0
+        var right = 0.0
+        rides.forEach {
+            if (it.maxLeanLeftDeg > left) left = it.maxLeanLeftDeg
+            if (it.maxLeanRightDeg > right) right = it.maxLeanRightDeg
+        }
+        left to right
+    }
+    val avgFuelValue = remember(fuelStats.avgLitersPer100Km, settings.consumptionUnit) {
+        val converted = UnitFormatter.convertConsumptionFromLPer100Km(
+            fuelStats.avgLitersPer100Km,
+            settings.consumptionUnit
+        )
+        if (converted > 0.0) String.format(java.util.Locale.US, "%.1f", converted) else "—"
+    }
+    val costPerKmValue = remember(tcoStats.costPerKm) {
+        if (tcoStats.costPerKm > 0) String.format(java.util.Locale.US, "%.2f", tcoStats.costPerKm) else "—"
+    }
 
     Column(
         modifier = Modifier
@@ -131,7 +168,7 @@ fun HomeScreen(viewModel: MainViewModel, navController: NavController) {
                 }
                 Icon(
                     imageVector = Icons.Default.ChevronRight,
-                    contentDescription = tr("View Maintenance", "Zobraziť údržbu"),
+                    contentDescription = tr("View Maintenance", "Zobraziť údržbu", "ดูการบำรุงรักษา"),
                     tint = healthColor,
                     modifier = Modifier.size(16.dp)
                 )
@@ -146,22 +183,22 @@ fun HomeScreen(viewModel: MainViewModel, navController: NavController) {
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             MiniKpiCard(
-                label = tr("AVG FUEL", "PRIEM. SPOTREBA"),
-                value = if (fuelStats.avgLitersPer100Km > 0) String.format(java.util.Locale.US, "%.1f", fuelStats.avgLitersPer100Km) else "—",
-                unit = tr("L/100", "l/100"),
+                label = tr("AVG FUEL", "PRIEM. SPOTREBA", "อัตราสิ้นเปลือง"),
+                value = avgFuelValue,
+                unit = settings.consumptionUnit.label,
                 valueColor = TelemetryIceCyan,
                 modifier = Modifier.weight(1f)
             )
             MiniKpiCard(
-                label = tr("PEAK LEAN", "MAX. NÁKLON"),
+                label = tr("PEAK LEAN", "MAX. NÁKLON", "เอียงสูงสุด"),
                 value = "${maxLeanLeft.toInt()}°/${maxLeanRight.toInt()}°",
-                unit = tr("L/R", "Ľ/P"),
+                unit = tr("L/R", "Ľ/P", "ซ/ข"),
                 valueColor = RacingAmberPrimary,
                 modifier = Modifier.weight(1f)
             )
             MiniKpiCard(
-                label = tr("COST / KM", "NÁKLADY / KM"),
-                value = if (tcoStats.costPerKm > 0) String.format(java.util.Locale.US, "%.2f", tcoStats.costPerKm) else "—",
+                label = tr("COST / KM", "NÁKLADY / KM", "ค่าใช้จ่าย/กม."),
+                value = costPerKmValue,
                 unit = "${tcoStats.currency}/KM",
                 valueColor = ApexEmeraldGreen,
                 modifier = Modifier.weight(1f)
@@ -184,17 +221,31 @@ fun HomeScreen(viewModel: MainViewModel, navController: NavController) {
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = tr("LIVE TELEMETRY COCKPIT", "ŽIVÝ TELEMETRICKÝ KOKPIT"),
+                            text = tr("LIVE TELEMETRY COCKPIT", "ŽIVÝ TELEMETRICKÝ KOKPIT", "หน้าปัดเทเลเมทรีสด"),
                             color = Color.White,
                             fontWeight = FontWeight.Black,
                             fontSize = 15.sp,
                             fontFamily = FontFamily.Monospace,
                             letterSpacing = 1.sp
                         )
+                        val liveStatusText = if (telemetryState.isRiding) {
+                            val liveSpeedLabel = UnitFormatter.formatSpeed(telemetryState.currentSpeedKmh, settings.speedUnit)
+                            tr(
+                                "SESSION ACTIVE • $liveSpeedLabel",
+                                "JAZDA AKTÍVNA • $liveSpeedLabel",
+                                "กำลังบันทึก • $liveSpeedLabel"
+                            )
+                        } else {
+                            tr(
+                                "READY FOR GPS & IMU TRACKING",
+                                "PRIPRAVENÉ NA GPS A IMU ZÁZNAM",
+                                "พร้อมบันทึก GPS & IMU"
+                            )
+                        }
                         Text(
-                            text = if (telemetryState.isRiding) tr("SESSION ACTIVE • RECORDING", "JAZDA AKTÍVNA • ZÁZNAM") else tr("READY FOR GPS & IMU TRACKING", "PRIPRAVENÉ NA GPS A IMU ZÁZNAM"),
+                            text = liveStatusText,
                             color = if (telemetryState.isRiding) ApexEmeraldGreen else Color.Gray,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold
@@ -207,7 +258,11 @@ fun HomeScreen(viewModel: MainViewModel, navController: NavController) {
                         border = BorderStroke(1.dp, if (telemetryState.isRiding) ApexEmeraldGreen else RacingAmberPrimary)
                     ) {
                         Text(
-                            text = if (telemetryState.isRiding) tr("100 HZ LIVE", "100 HZ NAŽIVO") else tr("STANDBY", "PRIPRAVENÉ"),
+                            text = if (telemetryState.isRiding) {
+                                tr("100 HZ LIVE", "100 HZ NAŽIVO", "สด 100 HZ")
+                            } else {
+                                tr("STANDBY", "PRIPRAVENÉ", "สแตนด์บาย")
+                            },
                             color = if (telemetryState.isRiding) ApexEmeraldGreen else RacingAmberPrimary,
                             fontWeight = FontWeight.Bold,
                             fontSize = 10.sp,
@@ -237,13 +292,13 @@ fun HomeScreen(viewModel: MainViewModel, navController: NavController) {
                     ) {
                         Icon(
                             imageVector = Icons.Default.PlayArrow,
-                            contentDescription = tr("Launch Cockpit", "Spustiť kokpit"),
+                            contentDescription = tr("Launch Cockpit", "Spustiť kokpit", "เปิดหน้าปัดขับขี่"),
                             tint = Color.White,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = tr("LAUNCH COCKPIT", "SPUSTIŤ KOKPIT"),
+                            text = tr("LAUNCH COCKPIT", "SPUSTIŤ KOKPIT", "เปิดหน้าปัด"),
                             color = Color.White,
                             fontWeight = FontWeight.Bold,
                             fontSize = 13.sp,
@@ -268,7 +323,7 @@ fun HomeScreen(viewModel: MainViewModel, navController: NavController) {
                             .defaultMinSize(minHeight = 48.dp)
                     ) {
                         Text(
-                            text = tr("SIMULATE", "DEMO"),
+                            text = tr("SIMULATE", "DEMO", "จำลอง"),
                             color = Color.LightGray,
                             fontSize = 12.sp,
                             lineHeight = 15.sp,
@@ -290,19 +345,19 @@ fun HomeScreen(viewModel: MainViewModel, navController: NavController) {
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             QuickLogButton(
-                label = tr("+ Fuel", "+ Palivo"),
+                label = tr("+ Fuel", "+ Palivo", "+ น้ำมัน"),
                 icon = Icons.Default.LocalGasStation,
                 modifier = Modifier.weight(1f)
             ) { navController.navigate("fuel") }
 
             QuickLogButton(
-                label = tr("+ Service", "+ Servis"),
+                label = tr("+ Service", "+ Servis", "+ ซ่อมบำรุง"),
                 icon = Icons.Default.Handyman,
                 modifier = Modifier.weight(1f)
             ) { navController.navigate("maintenance") }
 
             QuickLogButton(
-                label = tr("+ Part", "+ Diel"),
+                label = tr("+ Part", "+ Diel", "+ อะไหล่"),
                 icon = Icons.Default.Build,
                 modifier = Modifier.weight(1f)
             ) { navController.navigate("parts") }
@@ -312,7 +367,7 @@ fun HomeScreen(viewModel: MainViewModel, navController: NavController) {
 
         // Management Grid (4 cards, 2x2)
         Text(
-            text = tr("GARAGE & TELEMETRY MODULES", "MODULY GARÁŽE A TELEMETRIE"),
+            text = tr("GARAGE & TELEMETRY MODULES", "MODULY GARÁŽE A TELEMETRIE", "โมดูลโรงรถ & เทเลเมทรี"),
             color = Color(0xFF6B7A99),
             fontSize = 11.sp,
             fontWeight = FontWeight.Bold,
@@ -326,16 +381,16 @@ fun HomeScreen(viewModel: MainViewModel, navController: NavController) {
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             BentoGridCard(
-                title = tr("Analytics & TCO", "Analytika a TCO"),
-                subtitle = tr("Cost & ride insights", "Náklady a štatistiky jázd"),
+                title = tr("Analytics & TCO", "Analytika a TCO", "วิเคราะห์ & TCO"),
+                subtitle = tr("Cost & ride insights", "Náklady a štatistiky jázd", "ต้นทุน & สถิติการขับขี่"),
                 icon = Icons.Default.Dashboard,
                 iconTint = TelemetryIceCyan,
                 modifier = Modifier.weight(1f)
             ) { navController.navigate("dashboard") }
 
             BentoGridCard(
-                title = tr("AI Manual & Backup", "AI Manuál a Záloha"),
-                subtitle = tr("JSON garage export", "Záloha garáže a šablóny"),
+                title = tr("AI Manual & Backup", "AI Manuál a Záloha", "คู่มือ AI & สำรองข้อมูล"),
+                subtitle = tr("JSON garage export", "Záloha garáže a šablóny", "ส่งออก JSON โรงรถ"),
                 icon = Icons.Default.Psychology,
                 iconTint = RacingAmberPrimary,
                 modifier = Modifier.weight(1f)
@@ -349,16 +404,20 @@ fun HomeScreen(viewModel: MainViewModel, navController: NavController) {
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             BentoGridCard(
-                title = tr("Reminders & Alerts", "Pripomienky a výstrahy"),
-                subtitle = tr("${overdueCount + dueSoonCount} alerts pending", "${overdueCount + dueSoonCount} aktívnych upozornení"),
+                title = tr("Reminders & Alerts", "Pripomienky a výstrahy", "แจ้งเตือนเช็คระยะ"),
+                subtitle = tr(
+                    "${overdueCount + dueSoonCount} alerts pending",
+                    "${overdueCount + dueSoonCount} aktívnych upozornení",
+                    "${overdueCount + dueSoonCount} รายการรอดำเนินการ"
+                ),
                 icon = Icons.Default.Notifications,
                 iconTint = if (overdueCount > 0) RedlineCrimson else WarningGold,
                 modifier = Modifier.weight(1f)
             ) { navController.navigate("reminders") }
 
             BentoGridCard(
-                title = tr("Specs & Bolt Torques", "Špecifikácie a momenty"),
-                subtitle = tr("Factory torque tables", "Uťahovacie momenty (Nm)"),
+                title = tr("Specs & Bolt Torques", "Špecifikácie a momenty", "สเปค & แรงขันน็อต"),
+                subtitle = tr("Factory torque tables", "Uťahovacie momenty (Nm)", "ตารางแรงขันมาตรฐาน (Nm)"),
                 icon = Icons.Default.TwoWheeler,
                 iconTint = ApexEmeraldGreen,
                 modifier = Modifier.weight(1f)

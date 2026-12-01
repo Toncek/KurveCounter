@@ -20,14 +20,22 @@ KurveCounter (`com.motogeek.telemetry`) combines real-time riding telemetry with
 - **AI Service Manual JSON Import & Backups**: Resilient non-destructive guided import (`GuidedImportPlanner`) for KurveCounter backups, `mybikes-export-*.json`, and LLM-extracted service manual schedules with `Merge` / `Replace` modes and automatic pre-restore safety snapshots.
 - **Google Drive Sync & Offline Exports**: Cloud sync/backup via Google Drive `appDataFolder` (with Storage Access Framework fallback), HTML Digital Service Book export, and periodic background maintenance checks.
 
+### Adventure Navigation & Android Auto
+- **MapLibre + Mapsforge Offline Maps**: Vector/raster map rendering via MapLibre Android SDK (`11.13.5`) paired with Mapsforge (`0.23.0`) local `.map` tile rendering (`MapsforgeTileServer`), offline region downloads (`OfflineMapManager`), and resilient resumable map/routing downloads (`ResumableFileDownloader`).
+- **Offline Routing & Scenic Roundtrips**: Embedded BRouter (`btools:brouter-core:1.7.10`, `BrouterRoutingEngine`) motorcycle and car routing (`RoutePlannerEngine`, `CarRoutingEngine`), scenic loop generation (`RoundtripPlannerEngine`), multi-day road-trip planning (`RoadTripPlannerServices`), and border-crossing detection (`BorderCrossingDetector`), with saved routes (`PlannedRouteEntity`), waypoints (`SavedWaypointEntity`), and resumable active navigation (`ActiveNavigationStateEntity`).
+- **Offline & Online POI Discovery**: Local POI extraction from Mapsforge/vector packs (`MapsforgePoiExtractor`, `VectorPackPoiExtractor`) and free OSM search/POI lookup (`OsmFreeSearchClient`, `PoiProviders`).
+- **Android Auto (`:car_common`)**: Shared Android Auto navigation module (`:car_common`) using Jetpack Car App Library (`1.7.0`, `minCarApiLevel = 7`), providing `KurveCarAppService`, `CarNavigationBridge`, `CarNavigationHelpers`, and MapLibre surface rendering (`CarMapRenderer`).
+
 ---
 
 ## Tech Stack & Architecture
 
 - **Language**: Kotlin `1.9.24` (Kotlin `1.9+`, Coroutines, `StateFlow`)
 - **UI**: Jetpack Compose Material 3 (`composeBom 2024.05.00`) with the **ApexCarbon TFT** dark theme and custom `Canvas` gauges/charts
-- **Architecture**: MVVM (`MainViewModel` + `MotoGeekRepository` + Room DAO)
-- **Local Persistence**: Room `2.6.1` (schema **v3**, KSP compiler, migrations `1 -> 2 -> 3`)
+- **Architecture**: MVVM (`MainViewModel` + `MotoGeekRepository` + Room DAO) + shared `:car_common` Android Auto module
+- **Local Persistence**: Room `2.6.1` (schema **v4**, 14 entities, KSP compiler, migrations `1 -> 2 -> 3 -> 4`)
+- **Maps & Routing**: MapLibre Android SDK `11.13.5`, Mapsforge `0.23.0`, BRouter `1.7.10`, OkHttp `4.12.0`
+- **Android Auto**: `androidx.car.app:app` & `app-projected` `1.7.0` (`:car_common`)
 - **Background Work**:
   - `TelemetryForegroundService` (`LifecycleService`, `foregroundServiceType="location"`)
   - WorkManager `2.9.0` (`MaintenanceCheckWorker` `CoroutineWorker`)
@@ -76,7 +84,7 @@ Run from the repository root (`/home/toncek/work/projects/KurveCounter` or your 
 
 ## Localization
 
-KurveCounter provides full bilingual **English (`en`)** and **Slovak (`sk`)** support:
-- **In-App Language Toggle**: Switch between `EN` and `SK` at runtime via `MainViewModel.toggleAppLanguage()`, persisted in `TelemetryPreferences`.
+KurveCounter provides full trilingual **English (`en`)**, **Slovak (`sk`)**, and **Thai (`th`)** support:
+- **In-App Language Toggle**: Switch between `EN`, `SK`, and `TH` at runtime via `MainViewModel.toggleAppLanguage()`, persisted in `TelemetryPreferences`.
 - **UI & Domain Coverage**: All Jetpack Compose screens, components, torque names (`localizeTorqueName`), HTML service books, CSV exports, social cards (`RideSocialCardGenerator`), activity logs, foreground service notifications, and `MaintenanceCheckWorker` notifications adapt to the active language.
-- **Android 13+ Per-App Language Resources**: Configured via [`app/src/main/res/xml/locales_config.xml`](app/src/main/res/xml/locales_config.xml), `android:localeConfig="@xml/locales_config"` in [`AndroidManifest.xml`](app/src/main/AndroidManifest.xml), [`app/src/main/res/values/strings.xml`](app/src/main/res/values/strings.xml), and [`app/src/main/res/values-sk/strings.xml`](app/src/main/res/values-sk/strings.xml).
+- **Android 13+ Per-App Language Resources**: Configured via [`app/src/main/res/xml/locales_config.xml`](app/src/main/res/xml/locales_config.xml), `android:localeConfig="@xml/locales_config"` in [`AndroidManifest.xml`](app/src/main/AndroidManifest.xml), [`app/src/main/res/values/strings.xml`](app/src/main/res/values/strings.xml), [`app/src/main/res/values-sk/strings.xml`](app/src/main/res/values-sk/strings.xml), and [`app/src/main/res/values-th/strings.xml`](app/src/main/res/values-th/strings.xml).

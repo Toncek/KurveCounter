@@ -235,6 +235,13 @@ fun SynchronizedTelemetryChart(
         }
 
         // Chart Canvas Box
+        val baselineDashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(10f, 10f), 0f) }
+        val speedPath = remember { Path() }
+        val leanPath = remember { Path() }
+        val latGPath = remember { Path() }
+        val longGPath = remember { Path() }
+        val altPath = remember { Path() }
+
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -302,15 +309,15 @@ fun SynchronizedTelemetryChart(
                     start = Offset(0f, midY),
                     end = Offset(width, midY),
                     strokeWidth = 1f,
-                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 10f), 0f)
+                    pathEffect = baselineDashEffect
                 )
 
-                // 2. Build paths
-                val speedPath = Path()
-                val leanPath = Path()
-                val latGPath = Path()
-                val longGPath = Path()
-                val altPath = Path()
+                // 2. Build paths (reuse cached Path instances)
+                speedPath.reset()
+                leanPath.reset()
+                latGPath.reset()
+                longGPath.reset()
+                altPath.reset()
 
                 validPoints.forEachIndexed { index, point ->
                     val x = getX(point.timestampMs)

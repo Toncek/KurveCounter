@@ -23,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -61,9 +62,9 @@ fun MaintenanceServiceScreen(viewModel: MainViewModel, navController: NavControl
     var selectedTabIndex by remember { mutableStateOf(1) }
     val appLang = LocalAppLang.current
     val tabs = listOf(
-        tr("CHECKLIST & RECENT", "KONTROLA A POSLEDNÝ"),
-        tr("SCHEDULED INTERVALS", "SERVISNÉ INTERVALY"),
-        tr("SERVICE HISTORY", "HISTÓRIA SERVISU")
+        tr("CHECKLIST & RECENT", "KONTROLA A POSLEDNÝ", "รายการตรวจและล่าสุด"),
+        tr("SCHEDULED INTERVALS", "SERVISNÉ INTERVALY", "กำหนดการบำรุงรักษา"),
+        tr("SERVICE HISTORY", "HISTÓRIA SERVISU", "ประวัติการบริการ")
     )
 
     val scope = rememberCoroutineScope()
@@ -116,10 +117,12 @@ fun MaintenanceServiceScreen(viewModel: MainViewModel, navController: NavControl
             TopAppBar(
                 title = {
                     Text(
-                        text = tr("Maintenance Service Hub", "Servis a údržba"),
+                        text = tr("Service Hub", "Servis", "ศูนย์บริการ"),
                         color = Color.White,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 18.sp
+                        fontSize = 18.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 },
                 navigationIcon = {
@@ -130,33 +133,45 @@ fun MaintenanceServiceScreen(viewModel: MainViewModel, navController: NavControl
                     }) {
                         Icon(
                             Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = tr("Back", "Späť"),
+                            contentDescription = tr("Back", "Späť", "กลับ"),
                             tint = RacingAmberPrimary
                         )
                     }
                 },
                 actions = {
-                    TextButton(onClick = { viewModel.toggleAppLanguage() }) {
+                    TextButton(
+                        onClick = { viewModel.toggleAppLanguage() },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
+                    ) {
                         Text(
-                            text = if (appLang == AppLang.EN) "EN ▸ SK" else "SK ▸ EN",
+                            text = "${appLang.flagEmoji} ${appLang.shortLabel}",
                             color = TelemetryIceCyan,
                             fontWeight = FontWeight.Bold,
                             fontSize = 11.sp
                         )
                     }
-                    TextButton(onClick = {
-                        editingServiceLog = null
-                        prefilledTaskName = if (appLang == AppLang.SK) "Pravidelný servis a kontrola" else "Periodic Service & Inspection"
-                        prefilledTaskId = "GENERAL_SERVICE"
-                        prefilledLimitKm = 5000.0
-                        prefilledNotes = ""
-                        isLaunchedFromCompleteTask = false
-                        showServiceDialog = true
-                    }) {
+                    TextButton(
+                        onClick = {
+                            editingServiceLog = null
+                            prefilledTaskName = appLang.pick(
+                                "Periodic Service & Inspection",
+                                "Pravidelný servis a kontrola",
+                                "ตรวจเช็กและบริการตามระยะ"
+                            )
+                            prefilledTaskId = "GENERAL_SERVICE"
+                            prefilledLimitKm = 5000.0
+                            prefilledNotes = ""
+                            isLaunchedFromCompleteTask = false
+                            showServiceDialog = true
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
                         Text(
-                            text = tr("+ LOG SERVICE", "+ ZAPÍSAŤ SERVIS"),
+                            text = tr("+ LOG SERVICE", "+ ZAPÍSAŤ SERVIS", "+ บันทึกบริการ"),
                             color = RacingAmberPrimary,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp,
+                            maxLines = 1
                         )
                     }
                 },
@@ -200,7 +215,7 @@ fun MaintenanceServiceScreen(viewModel: MainViewModel, navController: NavControl
 
             if (activeBike == null) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(tr("No motorcycle selected", "Nie je vybraný žiadny motocykel"), color = Color.Gray)
+                    Text(tr("No motorcycle selected", "Nie je vybraný žiadny motocykel", "ยังไม่ได้เลือกรถจักรยานยนต์"), color = Color.Gray)
                 }
                 return@Scaffold
             }
@@ -366,15 +381,15 @@ private fun ChecklistAndLastServiceTab(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = latestService?.serviceTitle ?: tr("No Inspection Recorded", "Žiadny servis nezaznamenaný"),
+                            text = latestService?.serviceTitle ?: tr("No Inspection Recorded", "Žiadny servis nezaznamenaný", "ยังไม่มีบันทึกการตรวจเช็ก"),
                             color = Color.White,
                             fontWeight = FontWeight.Bold,
                             fontSize = 17.sp
                         )
                         Text(
                             text = latestService?.let {
-                                tr("Performed on %s • %s", "Vykonané dňa %s • %s").format(it.performedAtIsoDate, it.locationOrShop)
-                            } ?: tr("Tap below to log your first service", "Klepnutím nižšie zapíšete svoj prvý servis"),
+                                tr("Performed on %s • %s", "Vykonané dňa %s • %s", "ดำเนินการเมื่อ %s • %s").format(it.performedAtIsoDate, it.locationOrShop)
+                            } ?: tr("Tap below to log your first service", "Klepnutím nižšie zapíšete svoj prvý servis", "แตะด้านล่างเพื่อบันทึกการบริการครั้งแรก"),
                             color = Color.Gray,
                             fontSize = 12.sp
                         )
@@ -443,7 +458,7 @@ private fun ChecklistAndLastServiceTab(
 
                 // Checklist Section Header
                 Text(
-                    text = tr("RECORDED SERVICE & INSPECTION CHECKLIST", "KONTROLNÝ ZOZNAM VYKONANÉHO SERVISU"),
+                    text = tr("RECORDED SERVICE & INSPECTION CHECKLIST", "KONTROLNÝ ZOZNAM VYKONANÉHO SERVISU", "รายการตรวจเช็กและบริการที่บันทึกไว้"),
                     color = Color(0xFF6B7A99),
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
@@ -577,7 +592,7 @@ private fun ChecklistAndLastServiceTab(
                     Icon(Icons.Default.Checklist, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = if (latestService != null) tr("Repeat / Edit Service", "Zopakovať / upraviť servis") else tr("Log New Service", "Zapísať nový servis"),
+                        text = if (latestService != null) tr("Repeat / Edit Service", "Zopakovať / upraviť servis", "ทำซ้ำ / แก้ไขบริการ") else tr("Log New Service", "Zapísať nový servis", "บันทึกบริการใหม่"),
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -650,7 +665,8 @@ private fun ScheduledIntervalsTab(
             Text(
                 tr(
                     "+ Load Standard Factory Schedule (Oil, Coolant, Brakes, Tires, Valves)",
-                    "+ Štandardné úkony (Chladiaca, Olej, Brzdy, Pneu, Ventily)"
+                    "+ Štandardné úkony (Chladiaca, Olej, Brzdy, Pneu, Ventily)",
+                    "+ โหลดตารางบำรุงรักษามาตรฐาน (น้ำมันเครื่อง, น้ำหล่อเย็น, เบรก, ยาง, วาล์ว)"
                 ),
                 fontWeight = FontWeight.Bold,
                 fontSize = 12.sp
@@ -668,14 +684,14 @@ private fun ScheduledIntervalsTab(
             ) {
                 items(categories) { cat ->
                     val label = when (cat) {
-                        "ALL" -> tr("ALL", "VŠETKO")
-                        "OVERDUE/SOON" -> tr("OVERDUE/SOON", "PO TERMÍNE / ČOSKORO")
-                        "ENGINE" -> tr("ENGINE", "MOTOR")
-                        "DRIVETRAIN" -> tr("DRIVETRAIN", "POHON")
-                        "BRAKES" -> tr("BRAKES", "BRZDY")
-                        "TIRES" -> tr("TIRES", "PNEUMATIKY")
-                        "COOLING" -> tr("COOLING", "CHLADENIE")
-                        "IGNITION" -> tr("IGNITION", "ZAPAĽOVANIE")
+                        "ALL" -> tr("ALL", "VŠETKO", "ทั้งหมด")
+                        "OVERDUE/SOON" -> tr("OVERDUE/SOON", "PO TERMÍNE / ČOSKORO", "เกินกำหนด / ใกล้ถึง")
+                        "ENGINE" -> tr("ENGINE", "MOTOR", "เครื่องยนต์")
+                        "DRIVETRAIN" -> tr("DRIVETRAIN", "POHON", "ระบบขับเคลื่อน")
+                        "BRAKES" -> tr("BRAKES", "BRZDY", "เบรก")
+                        "TIRES" -> tr("TIRES", "PNEUMATIKY", "ยาง")
+                        "COOLING" -> tr("COOLING", "CHLADENIE", "ระบายความร้อน")
+                        "IGNITION" -> tr("IGNITION", "ZAPAĽOVANIE", "จุดระเบิด")
                         else -> cat
                     }
                     FilterChip(
@@ -693,7 +709,7 @@ private fun ScheduledIntervalsTab(
                 editingTask = null
                 showAddTaskDialog = true
             }) {
-                Icon(Icons.Default.Add, contentDescription = tr("Add Task", "Pridať úkon"), tint = RacingAmberPrimary)
+                Icon(Icons.Default.Add, contentDescription = tr("Add Task", "Pridať úkon", "เพิ่มรายการ"), tint = RacingAmberPrimary)
             }
         }
 
@@ -701,7 +717,7 @@ private fun ScheduledIntervalsTab(
 
         if (filtered.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(tr("No maintenance tasks match filter.", "Žiadne úkony nevyhovujú filtru."), color = Color.Gray)
+                Text(tr("No maintenance tasks match filter.", "Žiadne úkony nevyhovujú filtru.", "ไม่พบรายการบำรุงรักษาที่ตรงกับตัวกรอง"), color = Color.Gray)
             }
         } else {
             LazyColumn(
@@ -790,9 +806,9 @@ private fun ScheduledTaskCard(
                     border = BorderStroke(1.dp, statusColor.copy(alpha = 0.5f))
                 ) {
                     val statusText = when (status.status) {
-                        TaskStatus.OVERDUE -> tr("OVERDUE", "PO TERMÍNE")
-                        TaskStatus.DUE_SOON -> tr("DUE SOON", "ČOSKORO")
-                        TaskStatus.OK -> tr("OK", "V PORIADKU")
+                        TaskStatus.OVERDUE -> tr("OVERDUE", "PO TERMÍNE", "เกินกำหนด")
+                        TaskStatus.DUE_SOON -> tr("DUE SOON", "ČOSKORO", "ใกล้ครบกำหนด")
+                        TaskStatus.OK -> tr("OK", "V PORIADKU", "ปกติ")
                     }
                     Text(
                         text = statusText,
@@ -862,7 +878,7 @@ private fun ScheduledTaskCard(
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                if (showGuideExpanded) tr("Hide Repair Guide", "Skryť postup") else tr("Repair Guide & Torques", "Postup a momenty"),
+                                if (showGuideExpanded) tr("Hide Repair Guide", "Skryť postup", "ซ่อนคู่มือซ่อม") else tr("Repair Guide & Torques", "Postup a momenty", "คู่มือซ่อมและแรงขัน"),
                                 color = TelemetryIceCyan,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold
@@ -870,10 +886,10 @@ private fun ScheduledTaskCard(
                         }
                     }
                     IconButton(onClick = onEdit, modifier = Modifier.size(28.dp)) {
-                        Icon(Icons.Default.Edit, contentDescription = tr("Edit task", "Upraviť úkon"), tint = Color.Gray, modifier = Modifier.size(15.dp))
+                        Icon(Icons.Default.Edit, contentDescription = tr("Edit task", "Upraviť úkon", "แก้ไขรายการ"), tint = Color.Gray, modifier = Modifier.size(15.dp))
                     }
                     IconButton(onClick = onDelete, modifier = Modifier.size(28.dp)) {
-                        Icon(Icons.Default.Delete, contentDescription = tr("Delete task", "Zmazať úkon"), tint = RedlineCrimson.copy(alpha = 0.8f), modifier = Modifier.size(15.dp))
+                        Icon(Icons.Default.Delete, contentDescription = tr("Delete task", "Zmazať úkon", "ลบรายการ"), tint = RedlineCrimson.copy(alpha = 0.8f), modifier = Modifier.size(15.dp))
                     }
                 }
 
@@ -886,7 +902,7 @@ private fun ScheduledTaskCard(
                 ) {
                     Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(14.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text(tr("Complete Task", "Hotovo"), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text(tr("Complete Task", "Hotovo", "เสร็จสิ้น"), fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
             }
 
@@ -946,7 +962,7 @@ private fun ServiceHistoryTab(
 
         if (filtered.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(tr("No service logs found.", "Nenašli sa žiadne servisné záznamy."), color = Color.Gray)
+                Text(tr("No service logs found.", "Nenašli sa žiadne servisné záznamy.", "ไม่พบประวัติการบริการ"), color = Color.Gray)
             }
         } else {
             LazyColumn(
@@ -998,10 +1014,10 @@ private fun ServiceHistoryTab(
 
                                 Row {
                                     IconButton(onClick = { onEdit(log) }) {
-                                        Icon(Icons.Default.Edit, contentDescription = tr("Edit", "Upraviť"), tint = TelemetryIceCyan)
+                                        Icon(Icons.Default.Edit, contentDescription = tr("Edit", "Upraviť", "แก้ไข"), tint = TelemetryIceCyan)
                                     }
                                     IconButton(onClick = { onDelete(log.logId) }) {
-                                        Icon(Icons.Default.Delete, contentDescription = tr("Delete", "Zmazať"), tint = RedlineCrimson)
+                                        Icon(Icons.Default.Delete, contentDescription = tr("Delete", "Zmazať", "ลบ"), tint = RedlineCrimson)
                                     }
                                 }
                             }
@@ -1293,7 +1309,7 @@ private fun RecordServiceDialog(
                 ) {
                     Column {
                         Text(
-                            text = if (existingLog != null) tr("Edit Service Log", "Upraviť servisný záznam") else tr("Record Service Log", "Zapísať servisný záznam"),
+                            text = if (existingLog != null) tr("Edit Service Log", "Upraviť servisný záznam", "แก้ไขบันทึกบริการ") else tr("Record Service Log", "Zapísať servisný záznam", "บันทึกการบริการ"),
                             color = Color.White,
                             fontWeight = FontWeight.Bold,
                             fontSize = 17.sp
@@ -1305,7 +1321,7 @@ private fun RecordServiceDialog(
                         )
                     }
                     IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Default.Close, contentDescription = tr("Close", "Zavrieť"), tint = Color.Gray)
+                        Icon(Icons.Default.Close, contentDescription = tr("Close", "Zavrieť", "ปิด"), tint = Color.Gray)
                     }
                 }
 
@@ -1332,7 +1348,7 @@ private fun RecordServiceDialog(
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text(
-                                    text = tr("SERVICE LOG DETAILS", "ÚDAJE O SERVISE"),
+                                    text = tr("SERVICE LOG DETAILS", "ÚDAJE O SERVISE", "รายละเอียดการบริการ"),
                                     color = TelemetryIceCyan,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
@@ -1444,7 +1460,7 @@ private fun RecordServiceDialog(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = tr("SECTION 1: SCHEDULED MAINTENANCE TASKS", "SEKCIA 1: PLÁNOVANÉ ÚKONY ÚDRŽBY"),
+                                text = tr("SECTION 1: SCHEDULED MAINTENANCE TASKS", "SEKCIA 1: PLÁNOVANÉ ÚKONY ÚDRŽBY", "ส่วนที่ 1: รายการบำรุงรักษาตามกำหนด"),
                                 color = RacingAmberPrimary,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
@@ -1558,7 +1574,7 @@ private fun RecordServiceDialog(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = tr("SECTION 2: GENERAL WORKSHOP & SAFETY CHECKS", "SEKCIA 2: VŠEOBECNÁ KONTROLA A DIELŇA"),
+                                    text = tr("SECTION 2: GENERAL WORKSHOP & SAFETY CHECKS", "SEKCIA 2: VŠEOBECNÁ KONTROLA A DIELŇA", "ส่วนที่ 2: การตรวจเช็กทั่วไปและความปลอดภัย"),
                                     color = TelemetryIceCyan,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
@@ -1661,7 +1677,7 @@ private fun RecordServiceDialog(
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         TextButton(onClick = onDismiss) {
-                            Text(tr("Cancel", "Zrušiť"), color = Color.Gray)
+                            Text(tr("Cancel", "Zrušiť", "ยกเลิก"), color = Color.Gray)
                         }
 
                         Button(
@@ -1727,8 +1743,8 @@ private fun RecordServiceDialog(
                                     logId = existingLog?.logId ?: UUID.randomUUID().toString(),
                                     motorcycleId = activeBike.id,
                                     taskId = finalTaskId,
-                                    serviceTitle = title.ifBlank { if (appLang == AppLang.SK) "Pravidelný servis" else "Periodic Service" },
-                                    locationOrShop = location.ifBlank { if (appLang == AppLang.SK) "Domáca garáž" else "Home Garage" },
+                                    serviceTitle = title.ifBlank { appLang.pick("Periodic Service", "Pravidelný servis", "บริการตามระยะ") },
+                                    locationOrShop = location.ifBlank { appLang.pick("Home Garage", "Domáca garáž", "โรงรถบ้าน") },
                                     performedAtIsoDate = existingLog?.performedAtIsoDate ?: LocalDate.now().format(DateTimeFormatter.ISO_DATE),
                                     odometerAtServiceKm = odo,
                                     servicedAtKm = odo,
@@ -1747,7 +1763,7 @@ private fun RecordServiceDialog(
                             Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = if (existingLog != null) tr("Update Service Log", "Aktualizovať servis") else tr("Save Service Log", "Uložiť servis"),
+                                text = if (existingLog != null) tr("Update Service Log", "Aktualizovať servis", "อัปเดตบันทึก") else tr("Save Service Log", "Uložiť servis", "บันทึกบริการ"),
                                 fontWeight = FontWeight.Bold
                             )
                         }
@@ -1868,7 +1884,7 @@ private fun ServiceTaskCheckCard(
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Info,
-                        contentDescription = tr("Repair Guide", "Postup a momenty"),
+                        contentDescription = tr("Repair Guide", "Postup a momenty", "คู่มือซ่อม"),
                         tint = if (isGuideExpanded) RacingAmberPrimary else TelemetryIceCyan,
                         modifier = Modifier.size(20.dp)
                     )

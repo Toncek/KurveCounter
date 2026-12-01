@@ -34,6 +34,41 @@ import com.motogeek.telemetry.domain.offroad.ControllerKeyBinding
 import com.motogeek.telemetry.domain.offroad.KeyEventMapper
 import com.motogeek.telemetry.ui.theme.*
 
+private fun ControllerContext.localizedLabel(appLang: AppLang): String = when (appLang) {
+    AppLang.EN -> labelEn
+    AppLang.SK -> labelSk
+    AppLang.TH -> when (this) {
+        ControllerContext.GLOBAL_LONG_PRESS -> "ทั้งหมด (กดค้างเท่านั้น)"
+        ControllerContext.MAP_VIEW -> "มุมมองแผนที่"
+        ControllerContext.ROADBOOK -> "โร้ดบุ๊กและทริปมาสเตอร์"
+        ControllerContext.MENUS_DIALOGS -> "เมนูและหน้าต่างโต้ตอบ"
+    }
+}
+
+private fun ControllerAction.localizedLabel(appLang: AppLang): String = when (appLang) {
+    AppLang.EN -> labelEn
+    AppLang.SK -> labelSk
+    AppLang.TH -> when (this) {
+        ControllerAction.ZOOM_IN -> "ซูมเข้า"
+        ControllerAction.ZOOM_OUT -> "ซูมออก"
+        ControllerAction.PAN_UP -> "เลื่อนขึ้น"
+        ControllerAction.PAN_DOWN -> "เลื่อนลง"
+        ControllerAction.PAN_LEFT -> "เลื่อนซ้าย"
+        ControllerAction.PAN_RIGHT -> "เลื่อนขวา"
+        ControllerAction.RECENTER -> "จัดกึ่งกลางแผนที่"
+        ControllerAction.RAIN_LOCK_TOGGLE -> "สลับล็อกกันฝน"
+        ControllerAction.ROADBOOK_NEXT -> "เลื่อนโร้ดบุ๊กลง"
+        ControllerAction.ROADBOOK_PREV -> "เลื่อนโร้ดบุ๊กขึ้น"
+        ControllerAction.TRIP1_RESET -> "รีเซ็ต Trip 1"
+        ControllerAction.TRIP2_PLUS -> "Trip 2 +0.1 กม."
+        ControllerAction.TRIP2_MINUS -> "Trip 2 -0.1 กม."
+        ControllerAction.MENU_NEXT -> "เมนูถัดไป / ลง"
+        ControllerAction.MENU_PREV -> "เมนูก่อนหน้า / ขึ้น"
+        ControllerAction.MENU_CONFIRM -> "ยืนยัน / ตกลง"
+        ControllerAction.MENU_BACK -> "กลับ / ยกเลิก"
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ControllerMappingScreen(viewModel: MainViewModel, navController: NavController) {
@@ -54,7 +89,7 @@ fun ControllerMappingScreen(viewModel: MainViewModel, navController: NavControll
             TopAppBar(
                 title = {
                     Text(
-                        text = tr("BT/HID Controller Mapping", "Mapovanie BT/HID ovládača"),
+                        text = tr("BT/HID Controller Mapping", "Mapovanie BT/HID ovládača", "ตั้งค่าปุ่มรีโมท BT/HID"),
                         color = Color.White,
                         fontWeight = FontWeight.Bold,
                         fontSize = 17.sp
@@ -69,10 +104,10 @@ fun ControllerMappingScreen(viewModel: MainViewModel, navController: NavControll
                 },
                 actions = {
                     IconButton(onClick = { saveAndApply(KeyEventMapper.defaultBindings()) }) {
-                        Icon(Icons.Default.Refresh, contentDescription = tr("Reset Defaults", "Obnoviť predvolené"), tint = TelemetryIceCyan)
+                        Icon(Icons.Default.Refresh, contentDescription = tr("Reset Defaults", "Obnoviť predvolené", "คืนค่าเริ่มต้น"), tint = TelemetryIceCyan)
                     }
                     IconButton(onClick = { showAddDialog = true }) {
-                        Icon(Icons.Default.Add, contentDescription = tr("Add Binding", "Pridať väzbu"), tint = RacingAmberPrimary)
+                        Icon(Icons.Default.Add, contentDescription = tr("Add Binding", "Pridať väzbu", "เพิ่มการผูกปุ่ม"), tint = RacingAmberPrimary)
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = CarbonObsidianBg)
@@ -89,7 +124,8 @@ fun ControllerMappingScreen(viewModel: MainViewModel, navController: NavControll
             Text(
                 text = tr(
                     "Map Bluetooth / HID handlebar remote buttons independently per screen context. Global Long Press blocks key repeat on that key.",
-                    "Priraďte tlačidlá BT/HID ovládača na riadidlá nezávisle pre každý kontext. Globálne dlhé stlačenie blokuje opakovanie klávesy."
+                    "Priraďte tlačidlá BT/HID ovládača na riadidlá nezávisle pre každý kontext. Globálne dlhé stlačenie blokuje opakovanie klávesy.",
+                    "กำหนดปุ่มรีโมท BT/HID บนแฮนด์แยกตามหน้าจอ กดค้างแบบ Global จะบล็อกการกดซ้ำของปุ่มนั้น"
                 ),
                 color = Color.Gray,
                 fontSize = 11.sp
@@ -108,7 +144,7 @@ fun ControllerMappingScreen(viewModel: MainViewModel, navController: NavControll
                         onClick = { selectedContext = ctx },
                         text = {
                             Text(
-                                text = if (appLang == AppLang.SK) ctx.labelSk else ctx.labelEn,
+                                text = ctx.localizedLabel(appLang),
                                 fontSize = 11.sp,
                                 fontWeight = if (selectedContext == ctx) FontWeight.Bold else FontWeight.Normal
                             )
@@ -126,9 +162,7 @@ fun ControllerMappingScreen(viewModel: MainViewModel, navController: NavControll
             ) {
                 items(filtered) { b ->
                     val actionObj = runCatching { ControllerAction.valueOf(b.actionName) }.getOrNull()
-                    val actionLabel = if (actionObj != null) {
-                        if (appLang == AppLang.SK) actionObj.labelSk else actionObj.labelEn
-                    } else b.actionName
+                    val actionLabel = actionObj?.localizedLabel(appLang) ?: b.actionName
                     val keyName = KeyEvent.keyCodeToString(b.keyCode).removePrefix("KEYCODE_")
                     val isGlobalBlocked = selectedContext != ControllerContext.GLOBAL_LONG_PRESS &&
                         viewModel.keyEventMapper.hasGlobalLongPress(b.keyCode)
@@ -146,14 +180,14 @@ fun ControllerMappingScreen(viewModel: MainViewModel, navController: NavControll
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(actionLabel, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                                 Text(
-                                    text = "$keyName • ${if (b.triggerOnLongPress) tr("Long Press", "Dlhé stlačenie") else tr("Short Press", "Krátke stlačenie")} • ${if (b.allowKeyRepeat && !isGlobalBlocked) tr("Repeat ON", "Opakovanie ZAP") else tr("No Repeat", "Bez opakovania")}",
+                                    text = "$keyName • ${if (b.triggerOnLongPress) tr("Long Press", "Dlhé stlačenie", "กดค้าง") else tr("Short Press", "Krátke stlačenie", "กดสั้น")} • ${if (b.allowKeyRepeat && !isGlobalBlocked) tr("Repeat ON", "Opakovanie ZAP", "เปิดกดซ้ำ") else tr("No Repeat", "Bez opakovania", "ไม่กดซ้ำ")}",
                                     color = TelemetryIceCyan,
                                     fontSize = 11.sp,
                                     fontFamily = FontFamily.Monospace
                                 )
                                 if (isGlobalBlocked) {
                                     Text(
-                                        text = tr("Repeat suppressed by Global Long Press", "Opakovanie potlačené globálnym dlhým stlačením"),
+                                        text = tr("Repeat suppressed by Global Long Press", "Opakovanie potlačené globálnym dlhým stlačením", "ระงับการกดซ้ำโดยการกดค้างแบบ Global"),
                                         color = WarningGold,
                                         fontSize = 10.sp
                                     )
@@ -162,7 +196,7 @@ fun ControllerMappingScreen(viewModel: MainViewModel, navController: NavControll
                             IconButton(onClick = {
                                 saveAndApply(bindings - b)
                             }) {
-                                Icon(Icons.Default.Delete, contentDescription = null, tint = RedlineCrimson)
+                                Icon(Icons.Default.Delete, contentDescription = tr("Delete", "Vymazať", "ลบ"), tint = RedlineCrimson)
                             }
                         }
                     }
@@ -185,7 +219,7 @@ fun ControllerMappingScreen(viewModel: MainViewModel, navController: NavControll
         AlertDialog(
             onDismissRequest = { showAddDialog = false },
             containerColor = TftSurfaceDark,
-            title = { Text(tr("Capture Handlebar Key", "Zachytiť kláves ovládača"), color = Color.White) },
+            title = { Text(tr("Capture Handlebar Key", "Zachytiť kláves ovládača", "จับปุ่มรีโมทบนแฮนด์"), color = Color.White) },
             text = {
                 Column(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -213,7 +247,7 @@ fun ControllerMappingScreen(viewModel: MainViewModel, navController: NavControll
                             Icon(Icons.Default.Gamepad, contentDescription = null, tint = RacingAmberPrimary)
                             Spacer(modifier = Modifier.width(8.dp))
                             Column {
-                                Text(tr("Press any BT/HID button now", "Stlačte ľubovoľné BT/HID tlačidlo"), color = Color.Gray, fontSize = 11.sp)
+                                Text(tr("Press any BT/HID button now", "Stlačte ľubovoľné BT/HID tlačidlo", "กดปุ่ม BT/HID ใดก็ได้ตอนนี้"), color = Color.Gray, fontSize = 11.sp)
                                 Text(
                                     KeyEvent.keyCodeToString(capturedKeyCode),
                                     color = TelemetryIceCyan,
@@ -224,16 +258,16 @@ fun ControllerMappingScreen(viewModel: MainViewModel, navController: NavControll
                         }
                     }
 
-                    Text(tr("Action:", "Akcia:"), color = Color.LightGray, fontSize = 12.sp)
+                    Text(tr("Action:", "Akcia:", "การทำงาน:"), color = Color.LightGray, fontSize = 12.sp)
                     var dropdownExpanded by remember { mutableStateOf(false) }
                     Box {
                         OutlinedButton(onClick = { dropdownExpanded = true }, modifier = Modifier.fillMaxWidth()) {
-                            Text(if (appLang == AppLang.SK) selectedAction.labelSk else selectedAction.labelEn, color = Color.White)
+                            Text(selectedAction.localizedLabel(appLang), color = Color.White)
                         }
                         DropdownMenu(expanded = dropdownExpanded, onDismissRequest = { dropdownExpanded = false }) {
                             ControllerAction.entries.forEach { act ->
                                 DropdownMenuItem(
-                                    text = { Text(if (appLang == AppLang.SK) act.labelSk else act.labelEn) },
+                                    text = { Text(act.localizedLabel(appLang)) },
                                     onClick = {
                                         selectedAction = act
                                         dropdownExpanded = false
@@ -244,7 +278,7 @@ fun ControllerMappingScreen(viewModel: MainViewModel, navController: NavControll
                     }
 
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                        Text(tr("Long Press Only", "Len dlhé stlačenie"), color = Color.White, fontSize = 12.sp)
+                        Text(tr("Long Press Only", "Len dlhé stlačenie", "กดค้างเท่านั้น"), color = Color.White, fontSize = 12.sp)
                         Switch(
                             checked = isLongPress,
                             onCheckedChange = { isLongPress = it },
@@ -252,7 +286,7 @@ fun ControllerMappingScreen(viewModel: MainViewModel, navController: NavControll
                         )
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                        Text(tr("Allow Key Repeat", "Povoliť opakovanie"), color = Color.White, fontSize = 12.sp)
+                        Text(tr("Allow Key Repeat", "Povoliť opakovanie", "อนุญาตการกดซ้ำ"), color = Color.White, fontSize = 12.sp)
                         Switch(checked = allowRepeat, onCheckedChange = { allowRepeat = it })
                     }
                 }
