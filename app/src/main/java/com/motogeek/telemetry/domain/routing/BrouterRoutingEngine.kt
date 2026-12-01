@@ -21,6 +21,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -1136,6 +1137,7 @@ object BrouterSegmentManager {
 
     private val autoBootstrappedSegments = ConcurrentHashMap.newKeySet<String>()
     private val segmentEnsureMutex = Mutex()
+    private val fileDownloadLocks = ConcurrentHashMap<String, Mutex>()
 
     /**
      * BRouter 5x5 degree segment naming across all 4 hemispheres:
@@ -1292,107 +1294,136 @@ object BrouterSegmentManager {
         return if (f.exists()) f.delete() else false
     }
 
-    suspend fun downloadSegment(context: Context, filename: String): Result<File> = withContext(Dispatchers.IO) {
-        val policy = NetworkPolicyGuard.checkDownloadAllowed(context)
-        if (policy != NetworkCheckResult.ALLOWED) {
-            val msg = NetworkPolicyGuard.blockMessage(policy, false)
-            updateState(filename, Rd5DownloadState(filename, isDownloading = false, error = msg))
-            return@withContext Result.failure(IllegalStateException(msg))
-        }
-        BrouterAssetInstaller.ensureInstalled(context)
-        val segDir = BrouterAssetInstaller.segmentsDir(context)
-        val outFile = File(segDir, filename)
-        val tmpFile = File(segDir, "$filename.part")
-        updateState(filename, Rd5DownloadState(filename, isDownloading = true))
-        try {
-            val req = Request.Builder().url("$BASE_URL$filename").build()
-            httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    val err = "HTTP ${resp.code} downloading $filename"
-                    updateState(filename, Rd5DownloadState(filename, isDownloading = false, error = err))
-                    return@withContext Result.failure(IllegalStateException(err))
-                }
-                val body = resp.body ?: throw IllegalStateException("Empty response body")
-                val total = body.contentLength()
-                var downloaded = 0L
-                body.byteStream().use { input ->
-                    FileOutputStream(tmpFile).use { output ->
-                        val buf = ByteArray(32 * 1024)
-                        while (true) {
-                            val read = input.read(buf)
-                            if (read <= 0) break
-                            output.write(buf, 0, read)
-                            downloaded += read
-                            val frac = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
-                            updateState(
-                                filename,
-                                Rd5DownloadState(
-                                    filename = filename,
-                                    isDownloading = true,
-                                    progressFraction = frac,
-                                    bytesDownloaded = downloaded,
-                                    totalBytes = total
+    suspend fun downloadSegment(
+        context: Context,
+        filename: String,
+        forceRedownload: Boolean = false
+    ): Result<File> = withContext(Dispatchers.IO) {
+        val lock = fileDownloadLocks.computeIfAbsent(filename.lowercase(Locale.US)) { Mutex() }
+        lock.withLock {
+            BrouterAssetInstaller.ensureInstalled(context)
+            val segDir = BrouterAssetInstaller.segmentsDir(context)
+            val outFile = File(segDir, filename)
+            if (!forceRedownload && outFile.exists() && outFile.length() > 0L) {
+                updateState(
+                    filename,
+                    Rd5DownloadState(
+                        filename = filename,
+                        isDownloading = false,
+                        progressFraction = 1f,
+                        bytesDownloaded = outFile.length(),
+                        totalBytes = outFile.length()
+                    )
+                )
+                return@withLock Result.success(outFile)
+            }
+            val policy = NetworkPolicyGuard.checkDownloadAllowed(context)
+            if (policy != NetworkCheckResult.ALLOWED) {
+                val msg = NetworkPolicyGuard.blockMessage(policy, false)
+                updateState(filename, Rd5DownloadState(filename, isDownloading = false, error = msg))
+                return@withLock Result.failure(IllegalStateException(msg))
+            }
+            val tmpFile = File(segDir, "$filename.part")
+            updateState(filename, Rd5DownloadState(filename, isDownloading = true))
+            try {
+                val req = Request.Builder().url("$BASE_URL$filename").build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        val err = "HTTP ${resp.code} downloading $filename"
+                        updateState(filename, Rd5DownloadState(filename, isDownloading = false, error = err))
+                        return@withLock Result.failure(IllegalStateException(err))
+                    }
+                    val body = resp.body ?: throw IllegalStateException("Empty response body")
+                    val total = body.contentLength()
+                    var downloaded = 0L
+                    body.byteStream().use { input ->
+                        FileOutputStream(tmpFile).use { output ->
+                            val buf = ByteArray(32 * 1024)
+                            while (true) {
+                                val read = input.read(buf)
+                                if (read <= 0) break
+                                output.write(buf, 0, read)
+                                downloaded += read
+                                val frac = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+                                updateState(
+                                    filename,
+                                    Rd5DownloadState(
+                                        filename = filename,
+                                        isDownloading = true,
+                                        progressFraction = frac,
+                                        bytesDownloaded = downloaded,
+                                        totalBytes = total
+                                    )
                                 )
-                            )
+                            }
                         }
                     }
                 }
-            }
-            if (outFile.exists()) outFile.delete()
-            tmpFile.renameTo(outFile)
-            updateState(
-                filename,
-                Rd5DownloadState(
-                    filename = filename,
-                    isDownloading = false,
-                    progressFraction = 1f,
-                    bytesDownloaded = outFile.length(),
-                    totalBytes = outFile.length()
+                if (outFile.exists()) outFile.delete()
+                tmpFile.renameTo(outFile)
+                updateState(
+                    filename,
+                    Rd5DownloadState(
+                        filename = filename,
+                        isDownloading = false,
+                        progressFraction = 1f,
+                        bytesDownloaded = outFile.length(),
+                        totalBytes = outFile.length()
+                    )
                 )
-            )
-            Result.success(outFile)
-        } catch (e: Exception) {
-            tmpFile.delete()
-            updateState(filename, Rd5DownloadState(filename, isDownloading = false, error = e.message))
-            Result.failure(e)
+                Result.success(outFile)
+            } catch (e: Exception) {
+                tmpFile.delete()
+                updateState(filename, Rd5DownloadState(filename, isDownloading = false, error = e.message))
+                Result.failure(e)
+            }
         }
     }
 
-    suspend fun downloadLookupsDat(context: Context): Result<File> = withContext(Dispatchers.IO) {
-        val policy = NetworkPolicyGuard.checkDownloadAllowed(context)
-        if (policy != NetworkCheckResult.ALLOWED) {
-            val msg = NetworkPolicyGuard.blockMessage(policy, false)
-            updateState("lookups.dat", Rd5DownloadState("lookups.dat", isDownloading = false, error = msg))
-            return@withContext Result.failure(IllegalStateException(msg))
-        }
-        BrouterAssetInstaller.ensureInstalled(context)
-        val outFile = File(BrouterAssetInstaller.profilesDir(context), "lookups.dat")
-        val tmpFile = File(BrouterAssetInstaller.profilesDir(context), "lookups.dat.part")
-        updateState("lookups.dat", Rd5DownloadState("lookups.dat", isDownloading = true))
-        try {
-            val req = Request.Builder().url(LOOKUPS_URL).build()
-            httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    val err = "HTTP ${resp.code} downloading lookups.dat"
-                    updateState("lookups.dat", Rd5DownloadState("lookups.dat", isDownloading = false, error = err))
-                    return@withContext Result.failure(IllegalStateException(err))
-                }
-                val body = resp.body ?: throw IllegalStateException("Empty lookups.dat response")
-                body.byteStream().use { input ->
-                    FileOutputStream(tmpFile).use { output -> input.copyTo(output) }
-                }
+    suspend fun downloadLookupsDat(
+        context: Context,
+        forceRedownload: Boolean = false
+    ): Result<File> = withContext(Dispatchers.IO) {
+        val lock = fileDownloadLocks.computeIfAbsent("lookups.dat") { Mutex() }
+        lock.withLock {
+            BrouterAssetInstaller.ensureInstalled(context)
+            val outFile = File(BrouterAssetInstaller.profilesDir(context), "lookups.dat")
+            if (!forceRedownload && outFile.exists() && outFile.length() > 0L) {
+                return@withLock Result.success(outFile)
             }
-            if (outFile.exists()) outFile.delete()
-            tmpFile.renameTo(outFile)
-            updateState(
-                "lookups.dat",
-                Rd5DownloadState("lookups.dat", isDownloading = false, progressFraction = 1f, bytesDownloaded = outFile.length(), totalBytes = outFile.length())
-            )
-            Result.success(outFile)
-        } catch (e: Exception) {
-            tmpFile.delete()
-            updateState("lookups.dat", Rd5DownloadState("lookups.dat", isDownloading = false, error = e.message))
-            Result.failure(e)
+            val policy = NetworkPolicyGuard.checkDownloadAllowed(context)
+            if (policy != NetworkCheckResult.ALLOWED) {
+                val msg = NetworkPolicyGuard.blockMessage(policy, false)
+                updateState("lookups.dat", Rd5DownloadState("lookups.dat", isDownloading = false, error = msg))
+                return@withLock Result.failure(IllegalStateException(msg))
+            }
+            val tmpFile = File(BrouterAssetInstaller.profilesDir(context), "lookups.dat.part")
+            updateState("lookups.dat", Rd5DownloadState("lookups.dat", isDownloading = true))
+            try {
+                val req = Request.Builder().url(LOOKUPS_URL).build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        val err = "HTTP ${resp.code} downloading lookups.dat"
+                        updateState("lookups.dat", Rd5DownloadState("lookups.dat", isDownloading = false, error = err))
+                        return@withLock Result.failure(IllegalStateException(err))
+                    }
+                    val body = resp.body ?: throw IllegalStateException("Empty lookups.dat response")
+                    body.byteStream().use { input ->
+                        FileOutputStream(tmpFile).use { output -> input.copyTo(output) }
+                    }
+                }
+                if (outFile.exists()) outFile.delete()
+                tmpFile.renameTo(outFile)
+                updateState(
+                    "lookups.dat",
+                    Rd5DownloadState("lookups.dat", isDownloading = false, progressFraction = 1f, bytesDownloaded = outFile.length(), totalBytes = outFile.length())
+                )
+                Result.success(outFile)
+            } catch (e: Exception) {
+                tmpFile.delete()
+                updateState("lookups.dat", Rd5DownloadState("lookups.dat", isDownloading = false, error = e.message))
+                Result.failure(e)
+            }
         }
     }
 

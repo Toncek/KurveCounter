@@ -442,6 +442,35 @@ class MapsforgeTileServer(context: Context) {
                 null
             }
         }
+        val providerKey = OfflineMapManager.normalizeRasterProviderKey(reg.fallbackUrlTemplate)
+        if (providerKey.isNotBlank()) {
+            for (other in tilePacks.values) {
+                if (other.packDir.absolutePath == reg.packDir.absolutePath) continue
+                if (OfflineMapManager.normalizeRasterProviderKey(other.fallbackUrlTemplate) != providerKey) continue
+                val siblingFile = File(other.packDir, "$z/$x/$y.png")
+                if (siblingFile.exists() && siblingFile.isFile && siblingFile.length() > 0L) {
+                    val bytes = try {
+                        siblingFile.readBytes().takeIf { it.isNotEmpty() }
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (bytes != null) {
+                        try {
+                            tileFile.parentFile?.mkdirs()
+                            val tmpFile = File(tileFile.parentFile, "$y.png.tmp.${Thread.currentThread().id}")
+                            FileOutputStream(tmpFile).use { it.write(bytes) }
+                            if (tileFile.exists()) tileFile.delete()
+                            if (!tmpFile.renameTo(tileFile)) {
+                                tmpFile.copyTo(tileFile, overwrite = true)
+                                tmpFile.delete()
+                            }
+                        } catch (_: Exception) {
+                        }
+                        return bytes
+                    }
+                }
+            }
+        }
         val template = reg.fallbackUrlTemplate ?: return null
         val url = template
             .replace("{z}", z.toString())

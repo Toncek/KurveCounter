@@ -1177,6 +1177,58 @@ fun OfflineMapManagerScreen(viewModel: MainViewModel, navController: NavControll
 
                             val dlKey = "${selectedCountry.code}_${selectedVersion.code}"
                             val dlState = fileDownloads[dlKey]
+                            val isAlreadyInstalled = viewModel.offlineMapManager.isCountryVersionInstalled(
+                                country = selectedCountry,
+                                version = selectedVersion,
+                                localEntries = localFiles,
+                                nativePacks = nativePacks
+                            )
+                            val isCurrentlyDownloading = viewModel.offlineMapManager.isCountryVersionDownloading(
+                                country = selectedCountry,
+                                version = selectedVersion,
+                                fileDownloads = fileDownloads,
+                                nativePacks = nativePacks
+                            )
+                            fun startCountryDownload(forceRedownload: Boolean) {
+                                enqueueBackgroundDownload(
+                                    taskId = dlKey,
+                                    title = "$countryLabel ($versionLabel)"
+                                ) { updateProgress ->
+                                    coroutineScope {
+                                        val progressJob = launch {
+                                            OfflineMapManager.pmtilesDownloads.collect { map ->
+                                                map[dlKey]?.let { st ->
+                                                    val pct = (st.progressFraction * 100f).toInt()
+                                                    updateProgress(
+                                                        st.progressFraction,
+                                                        "$countryLabel: $pct%"
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        try {
+                                            val res = viewModel.offlineMapManager.downloadCountryMap(
+                                                selectedCountry,
+                                                selectedVersion,
+                                                forceRedownload = forceRedownload
+                                            )
+                                            if (res.isFailure) {
+                                                throw res.exceptionOrNull() ?: IllegalStateException("Download failed")
+                                            }
+                                            val entry = res.getOrNull()
+                                            if (entry != null && entry.kind == "MAPSFORGE_MAP") {
+                                                viewModel.updateSettings { it.selectedMapSourceId = "OFFLINE_MAPSFORGE:${entry.name}" }
+                                            }
+                                            updateProgress(1f, "$countryLabel: 100%")
+                                        } catch (ce: CancellationException) {
+                                            viewModel.offlineMapManager.cancelDownload(dlKey)
+                                            throw ce
+                                        } finally {
+                                            progressJob.cancel()
+                                        }
+                                    }
+                                }
+                            }
                             if (dlState?.isDownloading == true) {
                                 val mbDone = dlState.bytesDownloaded / (1024.0 * 1024.0)
                                 val mbTotal = dlState.totalBytes / (1024.0 * 1024.0)
@@ -1205,53 +1257,40 @@ fun OfflineMapManagerScreen(viewModel: MainViewModel, navController: NavControll
                             }
 
                             Button(
-                                onClick = {
-                                    enqueueBackgroundDownload(
-                                        taskId = dlKey,
-                                        title = "$countryLabel ($versionLabel)"
-                                    ) { updateProgress ->
-                                        coroutineScope {
-                                            val progressJob = launch {
-                                                OfflineMapManager.pmtilesDownloads.collect { map ->
-                                                    map[dlKey]?.let { st ->
-                                                        val pct = (st.progressFraction * 100f).toInt()
-                                                        updateProgress(
-                                                            st.progressFraction,
-                                                            "$countryLabel: $pct%"
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                            try {
-                                                val res = viewModel.offlineMapManager.downloadCountryMap(selectedCountry, selectedVersion)
-                                                if (res.isFailure) {
-                                                    throw res.exceptionOrNull() ?: IllegalStateException("Download failed")
-                                                }
-                                                val entry = res.getOrNull()
-                                                if (entry != null && entry.kind == "MAPSFORGE_MAP") {
-                                                    viewModel.updateSettings { it.selectedMapSourceId = "OFFLINE_MAPSFORGE:${entry.name}" }
-                                                }
-                                                updateProgress(1f, "$countryLabel: 100%")
-                                            } catch (ce: CancellationException) {
-                                                viewModel.offlineMapManager.cancelDownload(dlKey)
-                                                throw ce
-                                            } finally {
-                                                progressJob.cancel()
-                                            }
-                                        }
-                                    }
-                                },
-                                enabled = dlState?.isDownloading != true,
+                                onClick = { startCountryDownload(forceRedownload = false) },
+                                enabled = !isAlreadyInstalled && !isCurrentlyDownloading,
                                 colors = ButtonDefaults.buttonColors(containerColor = ApexEmeraldGreen),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Icon(Icons.Default.Download, contentDescription = null, tint = Color.Black)
+                                Icon(
+                                    imageVector = if (isAlreadyInstalled) Icons.Default.Check else Icons.Default.Download,
+                                    contentDescription = null,
+                                    tint = Color.Black
+                                )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = tr("Download $countryLabel", "Stiahnuť $countryLabel"),
+                                    text = when {
+                                        isCurrentlyDownloading -> tr("Downloading…", "Sťahuje sa…")
+                                        isAlreadyInstalled -> tr("✓ Already Downloaded", "✓ Už stiahnuté")
+                                        else -> tr("Download $countryLabel", "Stiahnuť $countryLabel")
+                                    },
                                     color = Color.Black,
                                     fontWeight = FontWeight.Bold
                                 )
+                            }
+                            if (isAlreadyInstalled && !isCurrentlyDownloading) {
+                                TextButton(
+                                    onClick = { startCountryDownload(forceRedownload = true) },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                    modifier = Modifier.align(Alignment.End)
+                                ) {
+                                    Text(
+                                        text = tr("Re-download / Update", "Znova stiahnuť / Obnoviť"),
+                                        color = RacingAmberPrimary,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
                             }
 
                             if (selectedCountry.brouterSegments.isNotEmpty()) {
@@ -1301,7 +1340,7 @@ fun OfflineMapManagerScreen(viewModel: MainViewModel, navController: NavControll
                                                                     }
                                                                 }
                                                                 try {
-                                                                    val res = BrouterSegmentManager.downloadSegment(context, seg)
+                                                                    val res = BrouterSegmentManager.downloadSegment(context, seg, forceRedownload = isInstalled)
                                                                     if (res.isFailure) {
                                                                         throw res.exceptionOrNull() ?: IllegalStateException("Download error")
                                                                     }
@@ -1556,27 +1595,39 @@ fun OfflineMapManagerScreen(viewModel: MainViewModel, navController: NavControll
                             onClick = {
                                 val segName = customRd5Name.trim()
                                 if (segName.isNotBlank()) {
-                                    enqueueBackgroundDownload(
-                                        taskId = "rd5_$segName",
-                                        title = segName
-                                    ) { updateProgress ->
-                                        coroutineScope {
-                                            val progressJob = launch {
-                                                BrouterSegmentManager.downloads.collect { map ->
-                                                    map[segName]?.let { st ->
-                                                        val pct = (st.progressFraction * 100f).toInt()
-                                                        updateProgress(st.progressFraction, "$segName: $pct%")
+                                    val alreadyDownloaded = downloadedSegments.any { it.name.equals(segName, ignoreCase = true) }
+                                    if (alreadyDownloaded) {
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar(
+                                                appLang.pick(
+                                                    "$segName is already downloaded",
+                                                    "$segName je už stiahnutý"
+                                                )
+                                            )
+                                        }
+                                    } else {
+                                        enqueueBackgroundDownload(
+                                            taskId = "rd5_$segName",
+                                            title = segName
+                                        ) { updateProgress ->
+                                            coroutineScope {
+                                                val progressJob = launch {
+                                                    BrouterSegmentManager.downloads.collect { map ->
+                                                        map[segName]?.let { st ->
+                                                            val pct = (st.progressFraction * 100f).toInt()
+                                                            updateProgress(st.progressFraction, "$segName: $pct%")
+                                                        }
                                                     }
                                                 }
-                                            }
-                                            try {
-                                                val res = BrouterSegmentManager.downloadSegment(context, segName)
-                                                if (res.isFailure) {
-                                                    throw res.exceptionOrNull() ?: IllegalStateException("Download error")
+                                                try {
+                                                    val res = BrouterSegmentManager.downloadSegment(context, segName)
+                                                    if (res.isFailure) {
+                                                        throw res.exceptionOrNull() ?: IllegalStateException("Download error")
+                                                    }
+                                                    updateProgress(1f, "$segName: 100%")
+                                                } finally {
+                                                    progressJob.cancel()
                                                 }
-                                                updateProgress(1f, "$segName: 100%")
-                                            } finally {
-                                                progressJob.cancel()
                                             }
                                         }
                                     }

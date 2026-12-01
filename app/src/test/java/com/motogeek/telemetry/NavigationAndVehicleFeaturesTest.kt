@@ -3252,4 +3252,94 @@ class NavigationAndVehicleFeaturesTest {
             assertTrue("Invalid attributionUrl for ${source.id}", source.attributionUrl.startsWith("https://"))
         }
     }
+
+    @Test
+    fun testOfflineMapManagerBoundsContain() {
+        // Exact match & strictly smaller inner region
+        assertTrue(
+            OfflineMapManager.boundsContain(
+                outerNorth = 49.62, outerSouth = 47.73, outerEast = 22.57, outerWest = 16.83,
+                innerNorth = 49.62, innerSouth = 47.73, innerEast = 22.57, innerWest = 16.83
+            )
+        )
+        assertTrue(
+            OfflineMapManager.boundsContain(
+                outerNorth = 51.1, outerSouth = 46.3, outerEast = 24.1, outerWest = 12.0,
+                innerNorth = 49.62, innerSouth = 47.73, innerEast = 22.57, innerWest = 16.83
+            )
+        )
+        // Within default 0.02 deg tolerance
+        assertTrue(
+            OfflineMapManager.boundsContain(
+                outerNorth = 49.62, outerSouth = 47.73, outerEast = 22.57, outerWest = 16.83,
+                innerNorth = 49.635, innerSouth = 47.715, innerEast = 22.585, innerWest = 16.815
+            )
+        )
+        // Outside tolerance on any edge
+        assertFalse(
+            OfflineMapManager.boundsContain(
+                outerNorth = 49.62, outerSouth = 47.73, outerEast = 22.57, outerWest = 16.83,
+                innerNorth = 49.70, innerSouth = 47.73, innerEast = 22.57, innerWest = 16.83
+            )
+        )
+        assertFalse(
+            OfflineMapManager.boundsContain(
+                outerNorth = 49.62, outerSouth = 47.73, outerEast = 22.57, outerWest = 16.83,
+                innerNorth = 49.62, innerSouth = 47.60, innerEast = 22.57, innerWest = 16.83
+            )
+        )
+        assertFalse(
+            OfflineMapManager.boundsContain(
+                outerNorth = 49.62, outerSouth = 47.73, outerEast = 22.57, outerWest = 16.83,
+                innerNorth = 49.62, innerSouth = 47.73, innerEast = 22.70, innerWest = 16.83
+            )
+        )
+        assertFalse(
+            OfflineMapManager.boundsContain(
+                outerNorth = 49.62, outerSouth = 47.73, outerEast = 22.57, outerWest = 16.83,
+                innerNorth = 49.62, innerSouth = 47.73, innerEast = 22.57, innerWest = 16.70
+            )
+        )
+        // Non-finite inputs return false
+        assertFalse(
+            OfflineMapManager.boundsContain(
+                outerNorth = Double.NaN, outerSouth = 47.73, outerEast = 22.57, outerWest = 16.83,
+                innerNorth = 49.0, innerSouth = 48.0, innerEast = 20.0, innerWest = 18.0
+            )
+        )
+    }
+
+    @Test
+    fun testOfflineMapManagerNormalizeRasterProviderKey() {
+        assertEquals("", OfflineMapManager.normalizeRasterProviderKey(null))
+        assertEquals("", OfflineMapManager.normalizeRasterProviderKey("   "))
+        assertEquals(
+            "tile.opentopomap.org/{z}/{x}/{y}.png",
+            OfflineMapManager.normalizeRasterProviderKey("https://a.tile.opentopomap.org/{z}/{x}/{y}.png")
+        )
+        assertEquals(
+            "tile.opentopomap.org/{z}/{x}/{y}.png",
+            OfflineMapManager.normalizeRasterProviderKey("HTTP://B.tile.opentopomap.org/{z}/{x}/{y}.png ")
+        )
+        assertEquals(
+            "tile.opentopomap.org/{z}/{x}/{y}.png",
+            OfflineMapManager.normalizeRasterProviderKey("https://c.tile.opentopomap.org/{z}/{x}/{y}.png")
+        )
+        assertEquals(
+            "tile.opentopomap.org/{z}/{x}/{y}.png",
+            OfflineMapManager.normalizeRasterProviderKey("https://d.tile.opentopomap.org/{z}/{x}/{y}.png")
+        )
+        assertEquals(
+            "tile.openstreetmap.org/{z}/{x}/{y}.png",
+            OfflineMapManager.normalizeRasterProviderKey("  HTTPS://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png  ")
+        )
+        assertEquals(
+            "tile.openstreetmap.org/{z}/{x}/{y}.png",
+            OfflineMapManager.normalizeRasterProviderKey("https://tile.openstreetmap.org/{z}/{x}/{y}.png")
+        )
+        assertEquals(
+            "api.example.com/tiles/{z}/{x}/{y}.png",
+            OfflineMapManager.normalizeRasterProviderKey("https://api.example.com/tiles/{z}/{x}/{y}.png")
+        )
+    }
 }

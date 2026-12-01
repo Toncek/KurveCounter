@@ -217,7 +217,12 @@ object MapLibreInitializer {
         if (!initialized) {
             synchronized(this) {
                 if (!initialized) {
-                    MapLibre.getInstance(context.applicationContext)
+                    val appCtx = context.applicationContext
+                    MapLibre.getInstance(appCtx)
+                    runCatching {
+                        OfflineManager.getInstance(appCtx)
+                            .setMaximumAmbientCacheSize(256L * 1024L * 1024L, null)
+                    }
                     initialized = true
                 }
             }
@@ -234,6 +239,8 @@ class OfflineMapManager(private val context: Context) {
 
     private val activeDownloadCalls = ConcurrentHashMap<String, Call>()
     private val activeDownloadJobs = ConcurrentHashMap<String, Job>()
+    private val pendingNativeDownloadKeys = ConcurrentHashMap.newKeySet<String>()
+    private val inFlightFileTargets = ConcurrentHashMap.newKeySet<String>()
 
     fun cancelDownload(id: String) {
         activeDownloadCalls.remove(id)?.cancel()
@@ -721,6 +728,8 @@ class OfflineMapManager(private val context: Context) {
         val south: Double,
         val east: Double,
         val west: Double,
+        val minZoom: Double = 6.0,
+        val maxZoom: Double = 12.0,
         val completedBytes: Long,
         val isComplete: Boolean
     )
@@ -781,6 +790,8 @@ class OfflineMapManager(private val context: Context) {
                 south = obj.optDouble("south", 47.73),
                 east = obj.optDouble("east", 22.57),
                 west = obj.optDouble("west", 16.83),
+                minZoom = obj.optDouble("minZoom", 6.0),
+                maxZoom = obj.optDouble("maxZoom", 12.0),
                 completedBytes = obj.optLong("completedBytes", 0L),
                 isComplete = obj.optBoolean("isComplete", false)
             )
@@ -799,6 +810,8 @@ class OfflineMapManager(private val context: Context) {
                 put("south", manifest.south)
                 put("east", manifest.east)
                 put("west", manifest.west)
+                put("minZoom", manifest.minZoom)
+                put("maxZoom", manifest.maxZoom)
                 put("completedBytes", manifest.completedBytes)
                 put("isComplete", manifest.isComplete)
             }
@@ -1066,6 +1079,19 @@ class OfflineMapManager(private val context: Context) {
         }
     }
 
+    private fun isValidPmtilesFile(file: File): Boolean {
+        if (!file.exists() || !file.isFile || file.length() < 7L) return false
+        return try {
+            file.inputStream().use { input ->
+                val buf = ByteArray(7)
+                val read = input.read(buf)
+                read >= 7 && String(buf, 0, 7, Charsets.US_ASCII) == "PMTiles"
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     fun getActiveMapsforgeMapName(): String? =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getString(KEY_ACTIVE_MAPSFORGE_MAP, null)
@@ -1178,9 +1204,106 @@ class OfflineMapManager(private val context: Context) {
         MapDownloadVersion.OPENTOPOMAP_TOPO -> "https://tile.opentopomap.org/{z}/{x}/{y}.png"
     }
 
+    private fun nativeRegionNameFor(country: CountryMapSpec, version: MapDownloadVersion): String? = when (version) {
+        MapDownloadVersion.OUTDOOR_TOURING -> "${country.nameEn} (Outdoor Touring)"
+        MapDownloadVersion.OPENFREEMAP_VECTOR -> "${country.nameEn} (OpenFreeMap Liberty)"
+        MapDownloadVersion.OPENFREEMAP_BRIGHT -> "${country.nameEn} (OpenFreeMap Bright)"
+        MapDownloadVersion.OPENFREEMAP_POSITRON -> "${country.nameEn} (OpenFreeMap Positron)"
+        else -> null
+    }
+
+    fun isCountryVersionInstalled(
+        country: CountryMapSpec,
+        version: MapDownloadVersion,
+        localEntries: List<OfflineMapFileEntry>,
+        nativePacks: List<NativeOfflinePackUi>
+    ): Boolean {
+        val codeLower = country.code.lowercase(Locale.US)
+        return when (version) {
+            MapDownloadVersion.MAPSFORGE_V5 -> {
+                val targetName = "${codeLower}_v5.map"
+                localEntries.any { it.kind == "MAPSFORGE_MAP" && it.name.equals(targetName, ignoreCase = true) && it.sizeBytes > 0L }
+            }
+            MapDownloadVersion.OPENANDROMAPS_V5 -> {
+                val targetName = "${codeLower}_oam_v5.map"
+                localEntries.any { it.kind == "MAPSFORGE_MAP" && it.name.equals(targetName, ignoreCase = true) && it.sizeBytes > 0L }
+            }
+            MapDownloadVersion.OPENANDROMAPS_V4 -> {
+                val targetName = "${codeLower}_oam_v4.map"
+                localEntries.any { it.kind == "MAPSFORGE_MAP" && it.name.equals(targetName, ignoreCase = true) && it.sizeBytes > 0L }
+            }
+            MapDownloadVersion.OSM_STANDARD_RASTER,
+            MapDownloadVersion.OPENTOPOMAP_TOPO -> {
+                val expectedPackId = if (version == MapDownloadVersion.OSM_STANDARD_RASTER) {
+                    "${codeLower}_osm_standard"
+                } else {
+                    "${codeLower}_opentopomap"
+                }
+                val expectedProviderKey = if (version == MapDownloadVersion.OSM_STANDARD_RASTER) {
+                    normalizeRasterProviderKey("https://tile.openstreetmap.org/{z}/{x}/{y}.png")
+                } else {
+                    normalizeRasterProviderKey("https://a.tile.opentopomap.org/{z}/{x}/{y}.png")
+                }
+                localEntries.any { entry ->
+                    if (entry.kind != "TILEPACK" || entry.sizeBytes <= 0L) return@any false
+                    if (entry.name.equals(expectedPackId, ignoreCase = true)) return@any true
+                    val manifest = readTilePackManifest(entry.file) ?: return@any false
+                    normalizeRasterProviderKey(manifest.fallbackUrlTemplate) == expectedProviderKey &&
+                        boundsContain(
+                            outerNorth = manifest.north,
+                            outerSouth = manifest.south,
+                            outerEast = manifest.east,
+                            outerWest = manifest.west,
+                            innerNorth = country.north,
+                            innerSouth = country.south,
+                            innerEast = country.east,
+                            innerWest = country.west
+                        )
+                }
+            }
+            MapDownloadVersion.OUTDOOR_TOURING,
+            MapDownloadVersion.OPENFREEMAP_VECTOR,
+            MapDownloadVersion.OPENFREEMAP_BRIGHT,
+            MapDownloadVersion.OPENFREEMAP_POSITRON -> {
+                val expectedName = nativeRegionNameFor(country, version) ?: return false
+                val expectedStyleUrl = resolveDownloadUrl(country, version)
+                nativePacks.any { pack ->
+                    if (!pack.isComplete) return@any false
+                    if (pack.name.equals(expectedName, ignoreCase = true)) return@any true
+                    val manifest = readNativePackManifest(pack.regionId)
+                    manifest != null &&
+                        manifest.styleUrl == expectedStyleUrl &&
+                        boundsContain(
+                            outerNorth = manifest.north,
+                            outerSouth = manifest.south,
+                            outerEast = manifest.east,
+                            outerWest = manifest.west,
+                            innerNorth = country.north,
+                            innerSouth = country.south,
+                            innerEast = country.east,
+                            innerWest = country.west
+                        )
+                }
+            }
+        }
+    }
+
+    fun isCountryVersionDownloading(
+        country: CountryMapSpec,
+        version: MapDownloadVersion,
+        fileDownloads: Map<String, PmtilesDownloadState>,
+        nativePacks: List<NativeOfflinePackUi>
+    ): Boolean {
+        val dlKey = "${country.code}_${version.code}"
+        if (fileDownloads[dlKey]?.isDownloading == true) return true
+        val expectedName = nativeRegionNameFor(country, version) ?: return false
+        return nativePacks.any { it.isActive && !it.isComplete && it.name.equals(expectedName, ignoreCase = true) }
+    }
+
     suspend fun downloadCountryMap(
         country: CountryMapSpec,
-        version: MapDownloadVersion
+        version: MapDownloadVersion,
+        forceRedownload: Boolean = false
     ): Result<OfflineMapFileEntry?> {
         val policy = NetworkPolicyGuard.checkDownloadAllowed(context)
         if (policy != NetworkCheckResult.ALLOWED) {
@@ -1199,7 +1322,8 @@ class OfflineMapManager(private val context: Context) {
                     minZoom = 6.0,
                     maxZoom = 12.0,
                     theme = MapVisualTheme.DAY,
-                    styleUrlOverride = "https://tiles.openfreemap.org/styles/liberty"
+                    styleUrlOverride = "https://tiles.openfreemap.org/styles/liberty",
+                    forceRedownload = forceRedownload
                 )
                 Result.success(null)
             }
@@ -1213,7 +1337,8 @@ class OfflineMapManager(private val context: Context) {
                     minZoom = 6.0,
                     maxZoom = 12.0,
                     theme = MapVisualTheme.DAY,
-                    styleUrlOverride = "https://tiles.openfreemap.org/styles/liberty"
+                    styleUrlOverride = "https://tiles.openfreemap.org/styles/liberty",
+                    forceRedownload = forceRedownload
                 )
                 Result.success(null)
             }
@@ -1227,7 +1352,8 @@ class OfflineMapManager(private val context: Context) {
                     minZoom = 6.0,
                     maxZoom = 12.0,
                     theme = MapVisualTheme.DAY,
-                    styleUrlOverride = "https://tiles.openfreemap.org/styles/bright"
+                    styleUrlOverride = "https://tiles.openfreemap.org/styles/bright",
+                    forceRedownload = forceRedownload
                 )
                 Result.success(null)
             }
@@ -1241,7 +1367,8 @@ class OfflineMapManager(private val context: Context) {
                     minZoom = 6.0,
                     maxZoom = 12.0,
                     theme = MapVisualTheme.DAY,
-                    styleUrlOverride = "https://tiles.openfreemap.org/styles/positron"
+                    styleUrlOverride = "https://tiles.openfreemap.org/styles/positron",
+                    forceRedownload = forceRedownload
                 )
                 Result.success(null)
             }
@@ -1259,7 +1386,8 @@ class OfflineMapManager(private val context: Context) {
                     tileUrlTemplates = listOf("https://tile.openstreetmap.org/{z}/{x}/{y}.png"),
                     minZoom = 6,
                     maxZoom = 12,
-                    maxTilesCap = 1_800
+                    maxTilesCap = 1_800,
+                    forceRedownload = forceRedownload
                 ).map { it }
             }
             MapDownloadVersion.OPENTOPOMAP_TOPO -> {
@@ -1280,27 +1408,28 @@ class OfflineMapManager(private val context: Context) {
                     ),
                     minZoom = 6,
                     maxZoom = 12,
-                    maxTilesCap = 1_800
+                    maxTilesCap = 1_800,
+                    forceRedownload = forceRedownload
                 ).map { it }
             }
             MapDownloadVersion.MAPSFORGE_V5 -> {
                 val id = "${country.code}_${version.code}"
                 val fileName = "${country.code.lowercase()}_v5.map"
-                downloadMapsforgeFromUrl(id, fileName, country.mapsforgeV5Url, isZip = false)
+                downloadMapsforgeFromUrl(id, fileName, country.mapsforgeV5Url, isZip = false, forceRedownload = forceRedownload)
             }
             MapDownloadVersion.OPENANDROMAPS_V5 -> {
                 val url = country.openAndroMapsV5Url
                     ?: return Result.failure(IllegalStateException("OpenAndroMaps v5 not available for ${country.nameEn}; select Mapsforge v5 instead."))
                 val id = "${country.code}_${version.code}"
                 val fileName = "${country.code.lowercase()}_oam_v5.map"
-                downloadMapsforgeFromUrl(id, fileName, url, isZip = true)
+                downloadMapsforgeFromUrl(id, fileName, url, isZip = true, forceRedownload = forceRedownload)
             }
             MapDownloadVersion.OPENANDROMAPS_V4 -> {
                 val url = country.openAndroMapsV4Url
                     ?: return Result.failure(IllegalStateException("OpenAndroMaps v4 not available for ${country.nameEn}; select Mapsforge v5 instead."))
                 val id = "${country.code}_${version.code}"
                 val fileName = "${country.code.lowercase()}_oam_v4.map"
-                downloadMapsforgeFromUrl(id, fileName, url, isZip = true)
+                downloadMapsforgeFromUrl(id, fileName, url, isZip = true, forceRedownload = forceRedownload)
             }
         }
     }
@@ -1314,7 +1443,8 @@ class OfflineMapManager(private val context: Context) {
         north: Double,
         south: Double,
         east: Double,
-        west: Double
+        west: Double,
+        forceRedownload: Boolean = false
     ): Result<OfflineMapFileEntry?> {
         val slug = regionName.trim().lowercase(Locale.US)
             .replace(Regex("[^a-z0-9]+"), "_")
@@ -1335,7 +1465,8 @@ class OfflineMapManager(private val context: Context) {
                         "https://a.tile.opentopomap.org/{z}/{x}/{y}.png",
                         "https://b.tile.opentopomap.org/{z}/{x}/{y}.png",
                         "https://c.tile.opentopomap.org/{z}/{x}/{y}.png"
-                    )
+                    ),
+                    forceRedownload = forceRedownload
                 ).map { it }
             }
             MapStyleBuilder.SOURCE_OSM_STANDARD -> {
@@ -1348,7 +1479,8 @@ class OfflineMapManager(private val context: Context) {
                     south = south,
                     east = east,
                     west = west,
-                    tileUrlTemplates = listOf("https://tile.openstreetmap.org/{z}/{x}/{y}.png")
+                    tileUrlTemplates = listOf("https://tile.openstreetmap.org/{z}/{x}/{y}.png"),
+                    forceRedownload = forceRedownload
                 ).map { it }
             }
             MapStyleBuilder.SOURCE_OPENFREEMAP_BRIGHT -> {
@@ -1361,7 +1493,8 @@ class OfflineMapManager(private val context: Context) {
                     minZoom = 6.0,
                     maxZoom = 12.0,
                     theme = MapVisualTheme.DAY,
-                    styleUrlOverride = "https://tiles.openfreemap.org/styles/bright"
+                    styleUrlOverride = "https://tiles.openfreemap.org/styles/bright",
+                    forceRedownload = forceRedownload
                 )
                 Result.success(null)
             }
@@ -1375,7 +1508,8 @@ class OfflineMapManager(private val context: Context) {
                     minZoom = 6.0,
                     maxZoom = 12.0,
                     theme = MapVisualTheme.DAY,
-                    styleUrlOverride = "https://tiles.openfreemap.org/styles/positron"
+                    styleUrlOverride = "https://tiles.openfreemap.org/styles/positron",
+                    forceRedownload = forceRedownload
                 )
                 Result.success(null)
             }
@@ -1389,7 +1523,8 @@ class OfflineMapManager(private val context: Context) {
                     minZoom = 6.0,
                     maxZoom = 12.0,
                     theme = MapVisualTheme.DAY,
-                    styleUrlOverride = "https://tiles.openfreemap.org/styles/liberty"
+                    styleUrlOverride = "https://tiles.openfreemap.org/styles/liberty",
+                    forceRedownload = forceRedownload
                 )
                 Result.success(null)
             }
@@ -1403,7 +1538,8 @@ class OfflineMapManager(private val context: Context) {
                     minZoom = 6.0,
                     maxZoom = 12.0,
                     theme = MapVisualTheme.DAY,
-                    styleUrlOverride = "https://tiles.openfreemap.org/styles/liberty"
+                    styleUrlOverride = "https://tiles.openfreemap.org/styles/liberty",
+                    forceRedownload = forceRedownload
                 )
                 Result.success(null)
             }
@@ -1426,19 +1562,14 @@ class OfflineMapManager(private val context: Context) {
         tileUrlTemplates: List<String>,
         minZoom: Int = 6,
         maxZoom: Int = 12,
-        maxTilesCap: Int = 1_800
+        maxTilesCap: Int = 1_800,
+        forceRedownload: Boolean = false
     ): Result<OfflineMapFileEntry> = withContext(Dispatchers.IO) {
-        val policy = NetworkPolicyGuard.checkDownloadAllowed(context)
-        if (policy != NetworkCheckResult.ALLOWED) {
-            val msg = NetworkPolicyGuard.blockMessage(policy, false)
-            _nativePackError.value = msg
-            return@withContext Result.failure(IllegalStateException(msg))
-        }
         require(tileUrlTemplates.isNotEmpty()) { "tileUrlTemplates must not be empty" }
         val safePackId = packId.trim().replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank {
             "pack_${System.currentTimeMillis()}"
         }
-        val packDir = File(tilePacksDir(), safePackId).apply { mkdirs() }
+        val packDir = File(tilePacksDir(), safePackId)
 
         val nLat = maxOf(north, south).coerceIn(-85.0511, 85.0511)
         val sLat = minOf(north, south).coerceIn(-85.0511, 85.0511)
@@ -1490,6 +1621,70 @@ class OfflineMapManager(private val context: Context) {
             }
         }
 
+        val providerKey = normalizeRasterProviderKey(tileUrlTemplates.first())
+        val siblingPackDirs: List<Pair<File, TilePackManifest>> = if (providerKey.isNotBlank()) {
+            tilePacksDir().listFiles()
+                ?.filter { it.isDirectory && it.absolutePath != packDir.absolutePath }
+                ?.mapNotNull { dir ->
+                    val m = readTilePackManifest(dir) ?: return@mapNotNull null
+                    if (normalizeRasterProviderKey(m.fallbackUrlTemplate) == providerKey) dir to m else null
+                }
+                .orEmpty()
+        } else {
+            emptyList()
+        }
+
+        if (!forceRedownload && tiles.isNotEmpty()) {
+            fun packCoversAndHasAllTiles(dir: File, manifest: TilePackManifest?): Boolean {
+                if (manifest == null) return false
+                if (!boundsContain(manifest.north, manifest.south, manifest.east, manifest.west, nLat, sLat, eLon, wLon)) {
+                    return false
+                }
+                if (manifest.minZoom > safeMinZoom || manifest.maxZoom < effectiveMaxZoom) {
+                    return false
+                }
+                return tiles.all { (z, x, y) ->
+                    val f = File(dir, "$z/$x/$y.png")
+                    f.exists() && f.isFile && f.length() > 0L
+                }
+            }
+
+            val ownManifest = if (packDir.isDirectory) readTilePackManifest(packDir) else null
+            val existingDir: File? = when {
+                packCoversAndHasAllTiles(packDir, ownManifest) -> packDir
+                else -> siblingPackDirs.firstOrNull { (dir, manifest) -> packCoversAndHasAllTiles(dir, manifest) }?.first
+            }
+
+            if (existingDir != null) {
+                val existingSize = existingDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+                val existingName = readTilePackManifest(existingDir)?.packId ?: existingDir.name
+                _pmtilesDownloads.value = _pmtilesDownloads.value + (id to PmtilesDownloadState(
+                    id = id,
+                    filename = title,
+                    isDownloading = false,
+                    progressFraction = 1f,
+                    bytesDownloaded = existingSize,
+                    totalBytes = existingSize
+                ))
+                return@withContext Result.success(
+                    OfflineMapFileEntry(
+                        file = existingDir,
+                        name = existingName,
+                        kind = "TILEPACK",
+                        sizeBytes = existingSize
+                    )
+                )
+            }
+        }
+
+        val policy = NetworkPolicyGuard.checkDownloadAllowed(context)
+        if (policy != NetworkCheckResult.ALLOWED) {
+            val msg = NetworkPolicyGuard.blockMessage(policy, false)
+            _nativePackError.value = msg
+            return@withContext Result.failure(IllegalStateException(msg))
+        }
+        packDir.mkdirs()
+
         val totalTiles = tiles.size.coerceAtLeast(1)
         val completedTiles = AtomicInteger(0)
         val succeededTiles = AtomicInteger(0)
@@ -1519,51 +1714,70 @@ class OfflineMapManager(private val context: Context) {
                         semaphore.withPermit {
                             if (!isActive) throw CancellationException("TilePack download cancelled")
                             val tileFile = File(packDir, "$z/$x/$y.png")
-                            if (tileFile.exists() && tileFile.isFile && tileFile.length() > 0L) {
+                            if (!forceRedownload && tileFile.exists() && tileFile.isFile && tileFile.length() > 0L) {
                                 bytesOnDisk.addAndGet(tileFile.length())
                                 succeededTiles.incrementAndGet()
                             } else {
-                                var saved = false
-                                for (attempt in 0..1) {
-                                    if (!isActive) throw CancellationException("TilePack download cancelled")
-                                    val template = tileUrlTemplates[(idx + attempt) % tileUrlTemplates.size]
-                                    val url = template
-                                        .replace("{z}", z.toString())
-                                        .replace("{x}", x.toString())
-                                        .replace("{y}", y.toString())
-                                    var retryAfterBackoff = false
-                                    try {
-                                        val req = Request.Builder()
-                                            .url(url)
-                                            .header("User-Agent", "KurveCounter-Android/1.0 (https://github.com/motogeek)")
-                                            .build()
-                                        httpClient.newCall(req).execute().use { resp ->
-                                            if ((resp.code == 429 || resp.code == 503) && attempt == 0) {
-                                                retryAfterBackoff = true
-                                            } else if (resp.isSuccessful) {
-                                                val bytes = resp.body?.bytes()
-                                                if (bytes != null && bytes.isNotEmpty()) {
-                                                    tileFile.parentFile?.mkdirs()
-                                                    val tmp = File(tileFile.parentFile, "$y.png.part")
-                                                    FileOutputStream(tmp).use { it.write(bytes) }
-                                                    if (tileFile.exists()) tileFile.delete()
-                                                    if (!tmp.renameTo(tileFile)) {
-                                                        tmp.copyTo(tileFile, overwrite = true)
-                                                        tmp.delete()
-                                                    }
-                                                    bytesOnDisk.addAndGet(bytes.size.toLong())
-                                                    succeededTiles.incrementAndGet()
-                                                    saved = true
-                                                }
+                                var copiedFromSibling = false
+                                if (!forceRedownload) {
+                                    for ((sibDir, _) in siblingPackDirs) {
+                                        val sibTile = File(sibDir, "$z/$x/$y.png")
+                                        if (sibTile.exists() && sibTile.isFile && sibTile.length() > 0L) {
+                                            try {
+                                                tileFile.parentFile?.mkdirs()
+                                                sibTile.copyTo(tileFile, overwrite = true)
+                                                bytesOnDisk.addAndGet(tileFile.length())
+                                                succeededTiles.incrementAndGet()
+                                                copiedFromSibling = true
+                                                break
+                                            } catch (_: Exception) {
                                             }
                                         }
-                                    } catch (ce: CancellationException) {
-                                        throw ce
-                                    } catch (_: Exception) {
                                     }
-                                    if (saved) break
-                                    if (retryAfterBackoff) {
-                                        delay(400L)
+                                }
+                                if (!copiedFromSibling) {
+                                    var saved = false
+                                    for (attempt in 0..1) {
+                                        if (!isActive) throw CancellationException("TilePack download cancelled")
+                                        val template = tileUrlTemplates[(idx + attempt) % tileUrlTemplates.size]
+                                        val url = template
+                                            .replace("{z}", z.toString())
+                                            .replace("{x}", x.toString())
+                                            .replace("{y}", y.toString())
+                                        var retryAfterBackoff = false
+                                        try {
+                                            val req = Request.Builder()
+                                                .url(url)
+                                                .header("User-Agent", "KurveCounter-Android/1.0 (https://github.com/motogeek)")
+                                                .build()
+                                            httpClient.newCall(req).execute().use { resp ->
+                                                if ((resp.code == 429 || resp.code == 503) && attempt == 0) {
+                                                    retryAfterBackoff = true
+                                                } else if (resp.isSuccessful) {
+                                                    val bytes = resp.body?.bytes()
+                                                    if (bytes != null && bytes.isNotEmpty()) {
+                                                        tileFile.parentFile?.mkdirs()
+                                                        val tmp = File(tileFile.parentFile, "$y.png.part")
+                                                        FileOutputStream(tmp).use { it.write(bytes) }
+                                                        if (tileFile.exists()) tileFile.delete()
+                                                        if (!tmp.renameTo(tileFile)) {
+                                                            tmp.copyTo(tileFile, overwrite = true)
+                                                            tmp.delete()
+                                                        }
+                                                        bytesOnDisk.addAndGet(bytes.size.toLong())
+                                                        succeededTiles.incrementAndGet()
+                                                        saved = true
+                                                    }
+                                                }
+                                            }
+                                        } catch (ce: CancellationException) {
+                                            throw ce
+                                        } catch (_: Exception) {
+                                        }
+                                        if (saved) break
+                                        if (retryAfterBackoff) {
+                                            delay(400L)
+                                        }
                                     }
                                 }
                             }
@@ -1673,20 +1887,44 @@ class OfflineMapManager(private val context: Context) {
         id: String,
         targetMapFilename: String,
         url: String,
-        isZip: Boolean = url.endsWith(".zip", ignoreCase = true)
+        isZip: Boolean = url.endsWith(".zip", ignoreCase = true),
+        forceRedownload: Boolean = false
     ): Result<OfflineMapFileEntry> = withContext(Dispatchers.IO) {
-        val policy = NetworkPolicyGuard.checkDownloadAllowed(context)
-        if (policy != NetworkCheckResult.ALLOWED) {
-            val msg = NetworkPolicyGuard.blockMessage(policy, false)
-            _nativePackError.value = msg
-            return@withContext Result.failure(IllegalStateException(msg))
-        }
         val safeName = targetMapFilename.replace(Regex("[^a-zA-Z0-9._-]"), "_")
             .let { if (it.endsWith(".map", true)) it else "$it.map" }
         val target = File(mapsforgeDir(), safeName)
+        if (!forceRedownload && isValidMapsforgeFile(target)) {
+            setActiveMapsforgeMapName(target.name)
+            _pmtilesDownloads.value = _pmtilesDownloads.value + (id to PmtilesDownloadState(
+                id = id,
+                filename = safeName,
+                isDownloading = false,
+                progressFraction = 1f,
+                bytesDownloaded = target.length(),
+                totalBytes = target.length()
+            ))
+            return@withContext Result.success(
+                OfflineMapFileEntry(
+                    file = target,
+                    name = target.name,
+                    kind = "MAPSFORGE_MAP",
+                    sizeBytes = target.length()
+                )
+            )
+        }
+        val targetKey = "mapsforge:${safeName.lowercase(Locale.US)}"
+        if (!inFlightFileTargets.add(targetKey)) {
+            return@withContext Result.failure(IllegalStateException("$safeName is already downloading"))
+        }
         val tmpDownload = File(mapsforgeDir(), if (isZip) "$safeName.zip.part" else "$safeName.part")
-        _pmtilesDownloads.value = _pmtilesDownloads.value + (id to PmtilesDownloadState(id, safeName, isDownloading = true))
         try {
+            val policy = NetworkPolicyGuard.checkDownloadAllowed(context)
+            if (policy != NetworkCheckResult.ALLOWED) {
+                val msg = NetworkPolicyGuard.blockMessage(policy, false)
+                _nativePackError.value = msg
+                return@withContext Result.failure(IllegalStateException(msg))
+            }
+            _pmtilesDownloads.value = _pmtilesDownloads.value + (id to PmtilesDownloadState(id, safeName, isDownloading = true))
             val req = Request.Builder().url(url).header("User-Agent", "KurveCounter-Android/1.0").build()
             val call = httpClient.newCall(req)
             activeDownloadCalls[id] = call
@@ -1794,17 +2032,43 @@ class OfflineMapManager(private val context: Context) {
             Result.failure(e)
         } finally {
             activeDownloadCalls.remove(id)
+            inFlightFileTargets.remove(targetKey)
         }
     }
 
     suspend fun downloadPmtilesFromUrl(
         id: String,
         filename: String,
-        url: String
+        url: String,
+        forceRedownload: Boolean = false
     ): Result<OfflineMapFileEntry> = withContext(Dispatchers.IO) {
         val safeName = filename.replace(Regex("[^a-zA-Z0-9._-]"), "_")
             .let { if (it.endsWith(".pmtiles", true)) it else "$it.pmtiles" }
         val target = File(pmtilesDir(), safeName)
+        val kind = if (safeName.contains("srtm", true) || safeName.contains("contour", true)) "SRTM_PMTILES" else "PMTILES"
+        if (!forceRedownload && isValidPmtilesFile(target)) {
+            _pmtilesDownloads.value = _pmtilesDownloads.value + (id to PmtilesDownloadState(
+                id = id,
+                filename = safeName,
+                isDownloading = false,
+                progressFraction = 1f,
+                bytesDownloaded = target.length(),
+                totalBytes = target.length()
+            ))
+            return@withContext Result.success(
+                OfflineMapFileEntry(
+                    file = target,
+                    name = target.name,
+                    kind = kind,
+                    sizeBytes = target.length(),
+                    pmtilesUri = "pmtiles://file://${target.absolutePath}"
+                )
+            )
+        }
+        val targetKey = "pmtiles:${safeName.lowercase(Locale.US)}"
+        if (!inFlightFileTargets.add(targetKey)) {
+            return@withContext Result.failure(IllegalStateException("$safeName is already downloading"))
+        }
         val tmp = File(pmtilesDir(), "$safeName.part")
         _pmtilesDownloads.value = _pmtilesDownloads.value + (id to PmtilesDownloadState(id, safeName, isDownloading = true))
         try {
@@ -1864,7 +2128,6 @@ class OfflineMapManager(private val context: Context) {
                 bytesDownloaded = target.length(),
                 totalBytes = target.length()
             ))
-            val kind = if (safeName.contains("srtm", true) || safeName.contains("contour", true)) "SRTM_PMTILES" else "PMTILES"
             Result.success(
                 OfflineMapFileEntry(
                     file = target,
@@ -1878,6 +2141,9 @@ class OfflineMapManager(private val context: Context) {
             tmp.delete()
             _pmtilesDownloads.value = _pmtilesDownloads.value + (id to PmtilesDownloadState(id, safeName, error = e.message))
             Result.failure(e)
+        } finally {
+            activeDownloadCalls.remove(id)
+            inFlightFileTargets.remove(targetKey)
         }
     }
 
@@ -1936,6 +2202,8 @@ class OfflineMapManager(private val context: Context) {
                                     south = existingManifest?.south ?: bounds?.latitudeSouth ?: 47.73,
                                     east = existingManifest?.east ?: bounds?.longitudeEast ?: 22.57,
                                     west = existingManifest?.west ?: bounds?.longitudeWest ?: 16.83,
+                                    minZoom = existingManifest?.minZoom ?: def?.minZoom ?: 6.0,
+                                    maxZoom = existingManifest?.maxZoom ?: def?.maxZoom ?: 12.0,
                                     completedBytes = compBytes,
                                     isComplete = isDone
                                 )
@@ -1980,7 +2248,8 @@ class OfflineMapManager(private val context: Context) {
         minZoom: Double = 6.0,
         maxZoom: Double = 13.0,
         theme: MapVisualTheme = MapVisualTheme.DAY,
-        styleUrlOverride: String? = null
+        styleUrlOverride: String? = null,
+        forceRedownload: Boolean = false
     ) {
         val policy = NetworkPolicyGuard.checkDownloadAllowed(context)
         if (policy != NetworkCheckResult.ALLOWED) {
@@ -1995,7 +2264,7 @@ class OfflineMapManager(private val context: Context) {
             styleUrlOverride
         } else {
             val styleJson = MapStyleBuilder.buildStyleJson(theme)
-            val key = "pyramid_${theme.code.lowercase(Locale.US)}_${System.currentTimeMillis()}"
+            val key = "pyramid_${theme.code.lowercase(Locale.US)}"
             mapsforgeTileServer.registerStyleJsonUrl(key, styleJson) ?: run {
                 val styleFile = File(context.cacheDir, "offline_pyramid_style_${theme.code.lowercase(Locale.US)}.json")
                 styleFile.writeText(styleJson)
@@ -2017,6 +2286,9 @@ class OfflineMapManager(private val context: Context) {
             else -> maxZoom
         }.coerceIn(safeMinZoom, 18.0)
 
+        val pendingKey = "${regionName.trim().lowercase(Locale.US)}|${resolvedStyleUrl.lowercase(Locale.US)}"
+        if (!pendingNativeDownloadKeys.add(pendingKey)) return
+
         val bounds = LatLngBounds.Builder()
             .include(LatLng(nLat, eLon))
             .include(LatLng(sLat, wLon))
@@ -2029,37 +2301,134 @@ class OfflineMapManager(private val context: Context) {
             context.resources.displayMetrics.density
         )
         val metadata = regionName.toByteArray(Charsets.UTF_8)
-        offlineManager.createOfflineRegion(definition, metadata, object : OfflineManager.CreateOfflineRegionCallback {
-            override fun onCreate(offlineRegion: OfflineRegion) {
-                _nativePackError.value = null
-                writeNativePackManifest(
-                    NativePackManifest(
-                        regionId = offlineRegion.id,
-                        name = regionName,
-                        styleUrl = resolvedStyleUrl,
-                        north = nLat,
-                        south = sLat,
-                        east = eLon,
-                        west = wLon,
-                        completedBytes = 0L,
-                        isComplete = false
-                    )
-                )
-                attachObserverAndStart(
-                    region = offlineRegion,
-                    name = regionName,
-                    styleUrl = resolvedStyleUrl,
-                    north = nLat,
-                    south = sLat,
-                    east = eLon,
-                    west = wLon
-                )
-            }
 
-            override fun onError(error: String) {
-                _nativePackError.value = error
+        fun createNewRegion() {
+            try {
+                offlineManager.createOfflineRegion(definition, metadata, object : OfflineManager.CreateOfflineRegionCallback {
+                    override fun onCreate(offlineRegion: OfflineRegion) {
+                        pendingNativeDownloadKeys.remove(pendingKey)
+                        _nativePackError.value = null
+                        writeNativePackManifest(
+                            NativePackManifest(
+                                regionId = offlineRegion.id,
+                                name = regionName,
+                                styleUrl = resolvedStyleUrl,
+                                north = nLat,
+                                south = sLat,
+                                east = eLon,
+                                west = wLon,
+                                minZoom = safeMinZoom,
+                                maxZoom = cappedMax,
+                                completedBytes = 0L,
+                                isComplete = false
+                            )
+                        )
+                        attachObserverAndStart(
+                            region = offlineRegion,
+                            name = regionName,
+                            styleUrl = resolvedStyleUrl,
+                            north = nLat,
+                            south = sLat,
+                            east = eLon,
+                            west = wLon,
+                            minZoom = safeMinZoom,
+                            maxZoom = cappedMax
+                        )
+                    }
+
+                    override fun onError(error: String) {
+                        pendingNativeDownloadKeys.remove(pendingKey)
+                        _nativePackError.value = error
+                    }
+                })
+            } catch (e: Exception) {
+                pendingNativeDownloadKeys.remove(pendingKey)
+                _nativePackError.value = e.message
             }
-        })
+        }
+
+        if (forceRedownload) {
+            createNewRegion()
+            return
+        }
+
+        try {
+            offlineManager.listOfflineRegions(object : OfflineManager.ListOfflineRegionsCallback {
+                override fun onList(offlineRegions: Array<OfflineRegion>?) {
+                    val existingRegion = offlineRegions.orEmpty().firstOrNull { region ->
+                        val def = region.definition as? OfflineTilePyramidRegionDefinition ?: return@firstOrNull false
+                        if (def.styleURL != resolvedStyleUrl) return@firstOrNull false
+                        val existingName = try {
+                            String(region.metadata, Charsets.UTF_8).trim()
+                        } catch (_: Exception) {
+                            ""
+                        }
+                        val nameMatches = existingName.isNotBlank() &&
+                            existingName.equals(regionName.trim(), ignoreCase = true)
+                        val existingBounds = def.bounds
+                        val boundsAndZoomCover = existingBounds != null && boundsContain(
+                            outerNorth = existingBounds.latitudeNorth,
+                            outerSouth = existingBounds.latitudeSouth,
+                            outerEast = existingBounds.longitudeEast,
+                            outerWest = existingBounds.longitudeWest,
+                            innerNorth = nLat,
+                            innerSouth = sLat,
+                            innerEast = eLon,
+                            innerWest = wLon
+                        ) && def.minZoom <= safeMinZoom + 0.01 && def.maxZoom >= cappedMax - 0.01
+                        nameMatches || boundsAndZoomCover
+                    }
+
+                    if (existingRegion == null) {
+                        createNewRegion()
+                        return
+                    }
+
+                    existingRegion.getStatus(object : OfflineRegion.OfflineRegionStatusCallback {
+                        override fun onStatus(status: OfflineRegionStatus?) {
+                            pendingNativeDownloadKeys.remove(pendingKey)
+                            _nativePackError.value = null
+                            if (isStatusCompleted(status)) {
+                                refreshNativeOfflinePacks()
+                                return
+                            }
+                            val existingName = try {
+                                String(existingRegion.metadata, Charsets.UTF_8).ifBlank { regionName }
+                            } catch (_: Exception) {
+                                regionName
+                            }
+                            val def = existingRegion.definition as? OfflineTilePyramidRegionDefinition
+                            val b = def?.bounds
+                            val isActive = status?.downloadState == OfflineRegion.STATE_ACTIVE
+                            attachObserverAndStart(
+                                region = existingRegion,
+                                name = existingName,
+                                styleUrl = def?.styleURL ?: resolvedStyleUrl,
+                                north = b?.latitudeNorth ?: nLat,
+                                south = b?.latitudeSouth ?: sLat,
+                                east = b?.longitudeEast ?: eLon,
+                                west = b?.longitudeWest ?: wLon,
+                                minZoom = def?.minZoom ?: safeMinZoom,
+                                maxZoom = def?.maxZoom ?: cappedMax,
+                                startDownload = !isActive
+                            )
+                        }
+
+                        override fun onError(error: String?) {
+                            pendingNativeDownloadKeys.remove(pendingKey)
+                            _nativePackError.value = error
+                        }
+                    })
+                }
+
+                override fun onError(error: String) {
+                    createNewRegion()
+                }
+            })
+        } catch (e: Exception) {
+            pendingNativeDownloadKeys.remove(pendingKey)
+            _nativePackError.value = e.message
+        }
     }
 
     private fun attachObserverAndStart(
@@ -2069,7 +2438,10 @@ class OfflineMapManager(private val context: Context) {
         north: Double = 49.62,
         south: Double = 47.73,
         east: Double = 22.57,
-        west: Double = 16.83
+        west: Double = 16.83,
+        minZoom: Double = 6.0,
+        maxZoom: Double = 12.0,
+        startDownload: Boolean = true
     ) {
         region.setObserver(object : OfflineRegion.OfflineRegionObserver {
             override fun onStatusChanged(status: OfflineRegionStatus) {
@@ -2096,6 +2468,8 @@ class OfflineMapManager(private val context: Context) {
                             south = south,
                             east = east,
                             west = west,
+                            minZoom = minZoom,
+                            maxZoom = maxZoom,
                             completedBytes = status.completedResourceSize,
                             isComplete = isDone
                         )
@@ -2113,7 +2487,9 @@ class OfflineMapManager(private val context: Context) {
                 _nativePackError.value = "Tile count limit exceeded ($limit)"
             }
         })
-        region.setDownloadState(OfflineRegion.STATE_ACTIVE)
+        if (startDownload) {
+            region.setDownloadState(OfflineRegion.STATE_ACTIVE)
+        }
     }
 
     fun setNativePackPaused(regionId: Long, paused: Boolean) {
@@ -2138,7 +2514,9 @@ class OfflineMapManager(private val context: Context) {
                         north = manifest?.north ?: def?.bounds?.latitudeNorth ?: 49.62,
                         south = manifest?.south ?: def?.bounds?.latitudeSouth ?: 47.73,
                         east = manifest?.east ?: def?.bounds?.longitudeEast ?: 22.57,
-                        west = manifest?.west ?: def?.bounds?.longitudeWest ?: 16.83
+                        west = manifest?.west ?: def?.bounds?.longitudeWest ?: 16.83,
+                        minZoom = manifest?.minZoom ?: def?.minZoom ?: 6.0,
+                        maxZoom = manifest?.maxZoom ?: def?.maxZoom ?: 12.0
                     )
                 }
             }
@@ -2201,6 +2579,46 @@ class OfflineMapManager(private val context: Context) {
         val OVERLAY_PALETTE = listOf("#00E5FF", "#FFEA00", "#00E676", "#FF4081", "#B388FF")
 
         val CONTINENT_FILTERS = listOf("All", "Europe", "Asia", "Africa", "Americas", "Oceania")
+
+        fun boundsContain(
+            outerNorth: Double,
+            outerSouth: Double,
+            outerEast: Double,
+            outerWest: Double,
+            innerNorth: Double,
+            innerSouth: Double,
+            innerEast: Double,
+            innerWest: Double,
+            toleranceDeg: Double = 0.02
+        ): Boolean {
+            if (!outerNorth.isFinite() || !outerSouth.isFinite() ||
+                !outerEast.isFinite() || !outerWest.isFinite() ||
+                !innerNorth.isFinite() || !innerSouth.isFinite() ||
+                !innerEast.isFinite() || !innerWest.isFinite() ||
+                !toleranceDeg.isFinite()
+            ) {
+                return false
+            }
+            val tol = toleranceDeg.coerceAtLeast(0.0)
+            val oN = maxOf(outerNorth, outerSouth)
+            val oS = minOf(outerNorth, outerSouth)
+            val oE = maxOf(outerEast, outerWest)
+            val oW = minOf(outerEast, outerWest)
+            val iN = maxOf(innerNorth, innerSouth)
+            val iS = minOf(innerNorth, innerSouth)
+            val iE = maxOf(innerEast, innerWest)
+            val iW = minOf(innerEast, innerWest)
+            return oN + tol >= iN && oS - tol <= iS && oE + tol >= iE && oW - tol <= iW
+        }
+
+        fun normalizeRasterProviderKey(template: String?): String {
+            val cleaned = template.orEmpty()
+                .trim()
+                .lowercase(Locale.US)
+                .removePrefix("https://")
+                .removePrefix("http://")
+            return cleaned.replace(Regex("""^(?:[a-d]|\{s\})\."""), "")
+        }
 
         fun findCountries(query: String, catalog: List<CountryMapSpec> = worldwideCatalog.value): List<CountryMapSpec> {
             val q = query.trim().lowercase(Locale.US)

@@ -176,11 +176,25 @@ class BackgroundDownloadService : Service() {
                 }
             }
 
+            var alreadyActive = false
             synchronized(stateLock) {
-                activeJobs.remove(taskId)?.cancel()
-                activeJobs[taskId] = job
-                taskProgress[taskId] = TaskState(title = title, fraction = 0f, status = title)
-                publishSummaryLocked()
+                if (activeJobs[taskId]?.isActive == true) {
+                    alreadyActive = true
+                    _summary.update { prev ->
+                        prev.copy(
+                            lastMessage = if (isSk) "$title: už sa sťahuje" else "$title: already downloading"
+                        )
+                    }
+                } else {
+                    activeJobs.remove(taskId)?.cancel()
+                    activeJobs[taskId] = job
+                    taskProgress[taskId] = TaskState(title = title, fraction = 0f, status = title)
+                    publishSummaryLocked()
+                }
+            }
+            if (alreadyActive) {
+                job.cancel()
+                return false
             }
 
             startForegroundServiceSafe(appCtx, title)
