@@ -134,6 +134,9 @@
     <string name="maps_theme_title">Render Theme</string>
     <string name="maps_text_scale">Label Text Scale</string>
     <string name="maps_import_theme">Import .xml Theme</string>
+    <string name="maps_source_info_title">Map Source &amp; Attribution</string>
+    <string name="maps_source_open_link">Open Provider</string>
+    <string name="action_close">Close</string>
 
     <!-- Android Auto -->
     <string name="car_app_title">KurveCounter Navigation</string>

@@ -421,7 +421,9 @@ class OfflineMapManager(private val context: Context) {
                     subtitleEn = "Offline Mapsforge .map • $sizeLabel",
                     subtitleSk = "Offline Mapsforge .map • $sizeLabel",
                     isOffline = true,
-                    kind = "MAPSFORGE_MAP"
+                    kind = "MAPSFORGE_MAP",
+                    attributionText = "© OpenStreetMap contributors • Offline Mapsforge / OpenAndroMaps (.map)",
+                    attributionUrl = "https://www.openstreetmap.org/copyright"
                 )
                 "TILEPACK" -> {
                     val manifest = readTilePackManifest(entry.file)
@@ -435,7 +437,9 @@ class OfflineMapManager(private val context: Context) {
                         subtitleEn = "Offline Raster Pack (z$minZ–z$maxZ) • $sizeLabel",
                         subtitleSk = "Offline rastrový balík (z$minZ–z$maxZ) • $sizeLabel",
                         isOffline = true,
-                        kind = "TILEPACK"
+                        kind = "TILEPACK",
+                        attributionText = "© OpenStreetMap contributors • Offline Raster TilePack",
+                        attributionUrl = "https://www.openstreetmap.org/copyright"
                     )
                 }
                 "PMTILES", "SRTM_PMTILES" -> MapSourceOption(
@@ -445,7 +449,9 @@ class OfflineMapManager(private val context: Context) {
                     subtitleEn = "Offline PMTiles • $sizeLabel",
                     subtitleSk = "Offline PMTiles • $sizeLabel",
                     isOffline = true,
-                    kind = "PMTILES"
+                    kind = "PMTILES",
+                    attributionText = "© OpenStreetMap contributors • Protomaps PMTiles",
+                    attributionUrl = "https://www.openstreetmap.org/copyright"
                 )
                 "STYLE_JSON" -> MapSourceOption(
                     id = "CUSTOM_STYLE:${entry.name}",
@@ -454,7 +460,9 @@ class OfflineMapManager(private val context: Context) {
                     subtitleEn = "Custom MapLibre JSON style • $sizeLabel",
                     subtitleSk = "Vlastný MapLibre JSON štýl • $sizeLabel",
                     isOffline = true,
-                    kind = "STYLE_JSON"
+                    kind = "STYLE_JSON",
+                    attributionText = "Custom MapLibre JSON style • Attribution per style source",
+                    attributionUrl = "https://maplibre.org"
                 )
                 else -> null
             }
@@ -470,7 +478,9 @@ class OfflineMapManager(private val context: Context) {
                     subtitleEn = "Offline OpenFreeMap Vector Pack",
                     subtitleSk = "Offline OpenFreeMap vektorový balík",
                     isOffline = true,
-                    kind = "NATIVE_PACK"
+                    kind = "NATIVE_PACK",
+                    attributionText = "© OpenStreetMap contributors • OpenFreeMap • OpenMapTiles (Offline Pack)",
+                    attributionUrl = "https://openfreemap.org"
                 )
             }
         }
@@ -483,7 +493,9 @@ class OfflineMapManager(private val context: Context) {
                     subtitleEn = "Offline OpenFreeMap Vector Pack",
                     subtitleSk = "Offline OpenFreeMap vektorový balík",
                     isOffline = true,
-                    kind = "NATIVE_PACK"
+                    kind = "NATIVE_PACK",
+                    attributionText = "© OpenStreetMap contributors • OpenFreeMap • OpenMapTiles (Offline Pack)",
+                    attributionUrl = "https://openfreemap.org"
                 )
             }
         }

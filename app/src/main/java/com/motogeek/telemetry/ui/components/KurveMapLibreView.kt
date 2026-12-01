@@ -207,7 +207,8 @@ fun KurveMapLibreView(
     onPreviewRouteClick: ((String) -> Unit)? = null,
     outboundSplitPointIndex: Int? = null,
     isDirectBeelineRoute: Boolean = false,
-    directConnectorPoints: List<Pair<Double, Double>> = emptyList()
+    directConnectorPoints: List<Pair<Double, Double>> = emptyList(),
+    showAttribution: Boolean = true
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -233,6 +234,7 @@ fun KurveMapLibreView(
     val currentOsmPoiPins by rememberUpdatedState(osmPoiPins)
     val currentRenderOptions by rememberUpdatedState(renderOptions)
     val currentIsPoiFilterActive by rememberUpdatedState(isPoiFilterActive)
+    val currentShowAttribution by rememberUpdatedState(showAttribution)
     var lastReportedBearing by remember { mutableDoubleStateOf(Double.NaN) }
 
     val isOutdoorTouring = resolvedStyle?.sourceId == MapStyleBuilder.SOURCE_OUTDOOR_TOURING
@@ -251,7 +253,7 @@ fun KurveMapLibreView(
             .textureMode(true)
             .compassEnabled(false)
             .logoEnabled(false)
-            .attributionEnabled(true)
+            .attributionEnabled(showAttribution)
         SmoothKurveMapView(context, options).apply {
             onTouchDownCancelTransitions = {
                 mapLibreMap?.cancelTransitions()
@@ -320,6 +322,11 @@ fun KurveMapLibreView(
                 localMapsforgeTileUrl = localMapsforgeTileUrl
             )
         }
+    }
+
+    LaunchedEffect(mapLibreMap, showAttribution) {
+        if (isDisposed || mapView.isDestroyed) return@LaunchedEffect
+        mapLibreMap?.uiSettings?.isAttributionEnabled = showAttribution
     }
 
     // Reload base style ONLY when the chosen map source/URL/base JSON actually changes — never touch camera!
@@ -677,7 +684,7 @@ fun KurveMapLibreView(
                     map.uiSettings.apply {
                         isCompassEnabled = false
                         isLogoEnabled = false
-                        isAttributionEnabled = true
+                        isAttributionEnabled = currentShowAttribution
                         isScrollGesturesEnabled = true
                         isHorizontalScrollGesturesEnabled = true
                         isZoomGesturesEnabled = true

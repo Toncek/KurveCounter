@@ -134,6 +134,9 @@
     <string name="maps_theme_title">ธีมการแสดงผล</string>
     <string name="maps_text_scale">ขนาดตัวอักษรป้ายชื่อ</string>
     <string name="maps_import_theme">นำเข้าธีม .xml</string>
+    <string name="maps_source_info_title">แหล่งที่มาและลิขสิทธิ์แผนที่</string>
+    <string name="maps_source_open_link">เปิดเว็บไซต์ผู้ให้บริการ</string>
+    <string name="action_close">ปิด</string>
 
     <!-- Android Auto -->
     <string name="car_app_title">KurveCounter นำทาง</string>

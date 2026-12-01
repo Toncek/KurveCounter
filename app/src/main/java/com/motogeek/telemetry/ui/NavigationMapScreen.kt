@@ -83,6 +83,7 @@ import com.motogeek.telemetry.domain.ble.BleTelemetrySnapshot
 import com.motogeek.telemetry.domain.maps.MapColorConfig
 import com.motogeek.telemetry.domain.maps.MapColorPreset
 import com.motogeek.telemetry.domain.maps.MapRenderOptions
+import com.motogeek.telemetry.domain.maps.MapSourceOption
 import com.motogeek.telemetry.domain.maps.MapStyleBuilder
 import com.motogeek.telemetry.domain.maps.MapVisualTheme
 import com.motogeek.telemetry.domain.navigation.OffRouteAction
@@ -1633,14 +1634,12 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                 modifier = if (isLandscape) {
                     Modifier
                         .align(Alignment.BottomStart)
-                        .navigationBarsPadding()
-                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
                         .fillMaxWidth(0.38f)
                         .widthIn(min = 260.dp, max = 380.dp)
                 } else {
                     Modifier
                         .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
                         .fillMaxWidth()
                         .padding(horizontal = 10.dp, vertical = 6.dp)
                 }
@@ -2028,8 +2027,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                 shadowElevation = overlayPalette.shadowElevation,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(bottom = 86.dp)
+                    .padding(bottom = 76.dp)
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
@@ -2301,8 +2299,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                     shadowElevation = overlayPalette.shadowElevation,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
-                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
                         .fillMaxWidth()
                 ) {
                     Row(
@@ -2376,8 +2373,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                 Row(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
-                        .navigationBarsPadding()
-                        .padding(start = 12.dp, bottom = 14.dp),
+                        .padding(start = 12.dp, bottom = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -2529,6 +2525,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
             previewRoutes = previewRoutes,
             selectedPreviewRouteId = selectedPreviewRoute?.routeId,
             cameraCommand = cameraCommand,
+            showAttribution = false,
             onUserMapDrag = {
                 followUser = false
                 userHasManuallyMovedMap = true
@@ -2737,8 +2734,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .zIndex(30f)
-                .navigationBarsPadding()
-                .padding(bottom = if (selectedTarget != null || previewRoutes.isNotEmpty()) 230.dp else 12.dp)
+                .padding(bottom = if (selectedTarget != null || previewRoutes.isNotEmpty()) 224.dp else 8.dp)
         )
     }
 
@@ -2987,12 +2983,14 @@ private fun MapSwitcherColorsOptionsSheet(
     onOpenAutoPoiSheet: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val appLang = LocalAppLang.current
     val isSk = appLang == AppLang.SK
     val settings by viewModel.settingsSnapshot.collectAsState()
     val themeStyleMenu by viewModel.offlineMapManager.activeThemeStyleMenu.collectAsState()
 
     var activeTab by remember { mutableIntStateOf(0) } // 0 = Maps, 1 = Colors, 2 = Options
+    var infoSource by remember { mutableStateOf<MapSourceOption?>(null) }
     var allSources by remember { mutableStateOf(viewModel.offlineMapManager.listAllMapSources()) }
     var customThemes by remember { mutableStateOf(viewModel.offlineMapManager.listCustomMapsforgeThemes()) }
     val activeMeta = remember(activeSourceId) {
@@ -3052,7 +3050,8 @@ private fun MapSwitcherColorsOptionsSheet(
                                     isOffline = true,
                                     onClick = {
                                         viewModel.updateSettings { it.selectedMapSourceId = src.id }
-                                    }
+                                    },
+                                    onInfoClick = { infoSource = src }
                                 )
                             }
                         }
@@ -3067,7 +3066,8 @@ private fun MapSwitcherColorsOptionsSheet(
                                 isOffline = false,
                                 onClick = {
                                     viewModel.updateSettings { it.selectedMapSourceId = src.id }
-                                }
+                                },
+                                onInfoClick = { infoSource = src }
                             )
                         }
 
@@ -3338,6 +3338,63 @@ private fun MapSwitcherColorsOptionsSheet(
                 }
             }
         }
+    }
+
+    infoSource?.let { src ->
+        AlertDialog(
+            containerColor = TftSurfaceDark,
+            onDismissRequest = { infoSource = null },
+            title = {
+                Text(
+                    text = if (isSk) src.titleSk else src.titleEn,
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = trRes(R.string.maps_source_info_title),
+                        color = TelemetryIceCyan,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = src.attributionText,
+                        color = Color.White,
+                        fontSize = 13.sp
+                    )
+                    Text(
+                        text = "Map engine: MapLibre Native",
+                        color = Color.LightGray,
+                        fontSize = 11.sp
+                    )
+                    Text(
+                        text = src.attributionUrl,
+                        color = TelemetryIceCyan,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(src.attributionUrl)))
+                        }
+                    }
+                ) {
+                    Text(trRes(R.string.maps_source_open_link), color = TelemetryIceCyan, fontWeight = FontWeight.Bold)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { infoSource = null }) {
+                    Text(trRes(R.string.action_close), color = RacingAmberPrimary, fontWeight = FontWeight.Bold)
+                }
+            }
+        )
     }
 }
 
@@ -3909,7 +3966,8 @@ private fun MapSourceRow(
     subtitle: String,
     selected: Boolean,
     isOffline: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onInfoClick: () -> Unit
 ) {
     Surface(
         color = if (selected) ApexEmeraldGreen.copy(alpha = 0.16f) else TftSurfaceElevated,
@@ -3934,8 +3992,24 @@ private fun MapSourceRow(
                 }
                 Text(subtitle, color = Color.Gray, fontSize = 10.sp)
             }
-            if (selected) {
-                Icon(Icons.Default.CheckCircle, contentDescription = null, tint = ApexEmeraldGreen, modifier = Modifier.size(20.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                IconButton(
+                    onClick = onInfoClick,
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Info,
+                        contentDescription = trRes(R.string.maps_source_info_title),
+                        tint = TelemetryIceCyan,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                if (selected) {
+                    Icon(Icons.Default.CheckCircle, contentDescription = null, tint = ApexEmeraldGreen, modifier = Modifier.size(20.dp))
+                }
             }
         }
     }
@@ -4102,10 +4176,9 @@ private fun BoxScope.MapTopOverlays(
             .align(if (isLandscape) Alignment.TopStart else Alignment.TopCenter)
             .zIndex(20f)
             .fillMaxWidth()
-            .statusBarsPadding()
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 4.dp),
         horizontalAlignment = Alignment.Start,
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+        verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         if (navState.isNavigating) {
             Surface(
@@ -4298,7 +4371,7 @@ private fun BoxScope.MapTopOverlays(
             }
             Column(
                 modifier = searchContainerModifier,
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                verticalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 Surface(
                     color = overlayPalette.surface,
@@ -4746,61 +4819,69 @@ private fun BoxScope.MapTopOverlays(
         Column(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .navigationBarsPadding()
                 .padding(
+                    top = if (navState.isNavigating && showInNavSearch) 152.dp else 84.dp,
                     end = 12.dp,
                     bottom = when {
-                        hasSelectedTarget && !isLandscape -> 240.dp
-                        navState.isNavigating -> 90.dp
-                        else -> 14.dp
+                        hasSelectedTarget && !isLandscape -> 230.dp
+                        navState.isNavigating -> 80.dp
+                        else -> 6.dp
                     }
                 ),
             horizontalAlignment = Alignment.End,
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             if (showToolsMenu) {
                 Surface(
                     color = overlayPalette.surface,
                     border = BorderStroke(1.dp, overlayPalette.border),
                     shape = RoundedCornerShape(14.dp),
-                    shadowElevation = 8.dp
+                    shadowElevation = 8.dp,
+                    modifier = Modifier.weight(1f, fill = false)
                 ) {
-                    Column(modifier = Modifier.padding(6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        TextButton(onClick = onOpenNearbyTripsSheet) {
+                    val menuBtnPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    val menuBtnModifier = Modifier.heightIn(min = 38.dp)
+                    Column(
+                        modifier = Modifier
+                            .padding(6.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        TextButton(onClick = onOpenNearbyTripsSheet, contentPadding = menuBtnPadding, modifier = menuBtnModifier) {
                             Icon(Icons.Default.Loop, contentDescription = null, tint = Color(0xFF00897B), modifier = Modifier.size(15.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(trRes(R.string.nav_nearby_trips), color = Color(0xFF00897B), fontSize = 12.sp, fontWeight = FontWeight.Black)
                         }
-                        TextButton(onClick = onOpenAutoPoiSheet) {
+                        TextButton(onClick = onOpenAutoPoiSheet, contentPadding = menuBtnPadding, modifier = menuBtnModifier) {
                             Icon(Icons.Default.Place, contentDescription = null, tint = overlayPalette.accentAmber, modifier = Modifier.size(15.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(trRes(R.string.nav_auto_poi_title), color = overlayPalette.accentAmber, fontSize = 12.sp, fontWeight = FontWeight.Black)
                         }
-                        TextButton(onClick = onOpenFavoritesSheet) {
+                        TextButton(onClick = onOpenFavoritesSheet, contentPadding = menuBtnPadding, modifier = menuBtnModifier) {
                             Icon(Icons.Default.Star, contentDescription = null, tint = if (overlayPalette.isDayMap) Color(0xFFD97706) else WarningGold, modifier = Modifier.size(15.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(trRes(R.string.nav_favorites_title), color = if (overlayPalette.isDayMap) Color(0xFFD97706) else WarningGold, fontSize = 12.sp, fontWeight = FontWeight.Black)
                         }
-                        TextButton(onClick = onToggle3d) {
+                        TextButton(onClick = onToggle3d, contentPadding = menuBtnPadding, modifier = menuBtnModifier) {
                             Text(if (is3dFollow) "3D → 2D" else "2D → 3D", color = overlayPalette.accentCyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
-                        TextButton(onClick = onOpenPlanner) {
+                        TextButton(onClick = onOpenPlanner, contentPadding = menuBtnPadding, modifier = menuBtnModifier) {
                             Text(tr("Route Planner", "Plánovač trás"), color = overlayPalette.accentEmerald, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
-                        TextButton(onClick = onToggleRoadbook) {
+                        TextButton(onClick = onToggleRoadbook, contentPadding = menuBtnPadding, modifier = menuBtnModifier) {
                             Text(tr("Rally Roadbook", "Rally Roadbook"), color = if (overlayPalette.isDayMap) Color(0xFFD97706) else WarningGold, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
-                        TextButton(onClick = onToggleBleScan) {
+                        TextButton(onClick = onToggleBleScan, contentPadding = menuBtnPadding, modifier = menuBtnModifier) {
                             Text(
                                 if (bleState.isScanning) tr("Stop BLE Scan", "Zastaviť BLE") else tr("BLE TPMS / OBD2", "BLE TPMS / OBD2"),
                                 color = if (bleState.isScanning) overlayPalette.accentEmerald else overlayPalette.textPrimary,
                                 fontSize = 12.sp
                             )
                         }
-                        TextButton(onClick = onToggleRainLock) {
+                        TextButton(onClick = onToggleRainLock, contentPadding = menuBtnPadding, modifier = menuBtnModifier) {
                             Text(tr("Rain Lock", "Zámok dažďa"), color = overlayPalette.textPrimary, fontSize = 12.sp)
                         }
-                        TextButton(onClick = onOpenOfflineMaps) {
+                        TextButton(onClick = onOpenOfflineMaps, contentPadding = menuBtnPadding, modifier = menuBtnModifier) {
                             Text(tr("Download Maps", "Stiahnuť mapy"), color = overlayPalette.accentCyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                     }
@@ -5012,8 +5093,6 @@ private fun BoxScope.RouteOptionsPreviewCard(
         modifier = if (isLandscape) {
             Modifier
                 .align(Alignment.CenterStart)
-                .statusBarsPadding()
-                .navigationBarsPadding()
                 .padding(8.dp)
                 .fillMaxWidth(0.36f)
                 .widthIn(min = 250.dp, max = 330.dp)
@@ -5021,7 +5100,6 @@ private fun BoxScope.RouteOptionsPreviewCard(
         } else {
             Modifier
                 .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
                 .fillMaxWidth()
                 .padding(horizontal = 10.dp, vertical = 6.dp)
         }

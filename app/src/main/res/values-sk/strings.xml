@@ -134,6 +134,9 @@
     <string name="maps_theme_title">Téma vykresľovania</string>
     <string name="maps_text_scale">Veľkosť písma mapy</string>
     <string name="maps_import_theme">Importovať .xml tému</string>
+    <string name="maps_source_info_title">Zdroj mapy a licencia</string>
+    <string name="maps_source_open_link">Otvoriť zdroj</string>
+    <string name="action_close">Zavrieť</string>
 
     <!-- Android Auto -->
     <string name="car_app_title">KurveCounter Navigácia</string>

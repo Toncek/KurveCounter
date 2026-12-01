@@ -3243,4 +3243,13 @@ class NavigationAndVehicleFeaturesTest {
         assertEquals("DEPART", multiLeg.instructions.first().turnType)
         assertEquals("ARRIVE", multiLeg.instructions.last().turnType)
     }
+
+    @Test
+    fun testOnlineMapSourcesHaveValidAttribution() {
+        assertTrue(MapStyleBuilder.ONLINE_MAP_SOURCES.isNotEmpty())
+        MapStyleBuilder.ONLINE_MAP_SOURCES.forEach { source ->
+            assertTrue("Blank attributionText for ${source.id}", source.attributionText.isNotBlank())
+            assertTrue("Invalid attributionUrl for ${source.id}", source.attributionUrl.startsWith("https://"))
+        }
+    }
 }

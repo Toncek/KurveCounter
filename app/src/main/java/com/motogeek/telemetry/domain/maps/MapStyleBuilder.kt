@@ -71,7 +71,9 @@ data class MapSourceOption(
     val subtitleEn: String,
     val subtitleSk: String,
     val isOffline: Boolean,
-    val kind: String // "ONLINE_VECTOR", "ONLINE_RASTER", "MAPSFORGE_MAP", "PMTILES", "STYLE_JSON"
+    val kind: String, // "ONLINE_VECTOR", "ONLINE_RASTER", "MAPSFORGE_MAP", "PMTILES", "STYLE_JSON"
+    val attributionText: String = "© OpenStreetMap contributors",
+    val attributionUrl: String = "https://www.openstreetmap.org/copyright"
 )
 
 data class ResolvedMapStyle(
@@ -175,7 +177,9 @@ object MapStyleBuilder {
             subtitleEn = "Global topo hillshade, mountain peaks & instant OSM POIs",
             subtitleSk = "Globálne tieňovanie hôr, vrcholy a okamžité OSM POI",
             isOffline = false,
-            kind = "ONLINE_VECTOR"
+            kind = "ONLINE_VECTOR",
+            attributionText = "© OpenStreetMap contributors • OpenFreeMap • OpenMapTiles • Elevation: Mapzen Terrarium",
+            attributionUrl = "https://openfreemap.org"
         ),
         MapSourceOption(
             id = SOURCE_OPENFREEMAP_LIBERTY,
@@ -184,7 +188,9 @@ object MapStyleBuilder {
             subtitleEn = "Crisp online OSM vector map, free & fast",
             subtitleSk = "Ostrá online OSM vektorová mapa, zadarmo",
             isOffline = false,
-            kind = "ONLINE_VECTOR"
+            kind = "ONLINE_VECTOR",
+            attributionText = "© OpenStreetMap contributors • OpenFreeMap • OpenMapTiles",
+            attributionUrl = "https://openfreemap.org"
         ),
         MapSourceOption(
             id = SOURCE_OPENFREEMAP_BRIGHT,
@@ -193,7 +199,9 @@ object MapStyleBuilder {
             subtitleEn = "High-visibility daylight vector map",
             subtitleSk = "Vysoko čitateľná denná vektorová mapa",
             isOffline = false,
-            kind = "ONLINE_VECTOR"
+            kind = "ONLINE_VECTOR",
+            attributionText = "© OpenStreetMap contributors • OpenFreeMap • OpenMapTiles",
+            attributionUrl = "https://openfreemap.org"
         ),
         MapSourceOption(
             id = SOURCE_OPENFREEMAP_POSITRON,
@@ -202,7 +210,9 @@ object MapStyleBuilder {
             subtitleEn = "Clean minimal vector canvas for route focus",
             subtitleSk = "Čistá minimalistická mapa pre zvýraznenie trasy",
             isOffline = false,
-            kind = "ONLINE_VECTOR"
+            kind = "ONLINE_VECTOR",
+            attributionText = "© OpenStreetMap contributors • OpenFreeMap • OpenMapTiles",
+            attributionUrl = "https://openfreemap.org"
         ),
         MapSourceOption(
             id = SOURCE_OSM_STANDARD,
@@ -211,7 +221,9 @@ object MapStyleBuilder {
             subtitleEn = "Classic OSM raster tiles worldwide",
             subtitleSk = "Klasické OSM dlaždice pre celý svet",
             isOffline = false,
-            kind = "ONLINE_RASTER"
+            kind = "ONLINE_RASTER",
+            attributionText = "© OpenStreetMap contributors (ODbL)",
+            attributionUrl = "https://www.openstreetmap.org/copyright"
         ),
         MapSourceOption(
             id = SOURCE_OPENTOPOMAP,
@@ -220,7 +232,9 @@ object MapStyleBuilder {
             subtitleEn = "Topographic hills, trails & elevation contours",
             subtitleSk = "Topografické kopce, chodníky a vrstevnice",
             isOffline = false,
-            kind = "ONLINE_RASTER"
+            kind = "ONLINE_RASTER",
+            attributionText = "Map data: © OpenStreetMap contributors, SRTM | Map style: © OpenTopoMap (CC-BY-SA)",
+            attributionUrl = "https://opentopomap.org/about"
         )
     )
 
