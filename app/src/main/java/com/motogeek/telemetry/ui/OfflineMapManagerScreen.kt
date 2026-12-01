@@ -1266,6 +1266,28 @@ fun OfflineMapManagerScreen(viewModel: MainViewModel, navController: NavControll
                                 nativePacks = nativePacks
                             )
                             fun startCountryDownload(forceRedownload: Boolean) {
+                                if (isVectorPackVersion) {
+                                    scope.launch {
+                                        val res = viewModel.offlineMapManager.downloadCountryMap(
+                                            selectedCountry,
+                                            selectedVersion,
+                                            forceRedownload = forceRedownload
+                                        )
+                                        if (res.isFailure) {
+                                            snackbarHostState.showSnackbar(
+                                                res.exceptionOrNull()?.message ?: appLang.pick("Download failed", "Sťahovanie zlyhalo")
+                                            )
+                                        } else {
+                                            snackbarHostState.showSnackbar(
+                                                appLang.pick(
+                                                    "Started $countryLabel ($versionLabel) download",
+                                                    "Spustené sťahovanie $countryLabel ($versionLabel)"
+                                                )
+                                            )
+                                        }
+                                    }
+                                    return
+                                }
                                 enqueueBackgroundDownload(
                                     taskId = dlKey,
                                     title = "$countryLabel ($versionLabel)"

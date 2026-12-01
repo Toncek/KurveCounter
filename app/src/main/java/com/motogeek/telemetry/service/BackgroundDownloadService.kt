@@ -45,10 +45,14 @@ class BackgroundDownloadService : Service() {
         val status: String
     )
 
+    @Volatile
+    private var hasEnteredForeground: Boolean = false
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
+        hasEnteredForeground = false
         activeService = this
         ensureNotificationChannel(this)
     }
@@ -68,23 +72,28 @@ class BackgroundDownloadService : Service() {
             } else {
                 startForeground(NOTIF_ID, notification)
             }
+            hasEnteredForeground = true
         } catch (_: SecurityException) {
-            stopSelf()
+            hasEnteredForeground = false
+            stopSelf(startId)
             return START_NOT_STICKY
         } catch (_: Exception) {
-            stopSelf()
+            hasEnteredForeground = false
+            stopSelf(startId)
             return START_NOT_STICKY
         }
 
         val shouldStop = intent?.action == ACTION_STOP || synchronized(stateLock) { activeJobs.isEmpty() }
         if (shouldStop) {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            hasEnteredForeground = false
             stopSelf(startId)
         }
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
+        hasEnteredForeground = false
         if (activeService === this) {
             activeService = null
         }
@@ -92,9 +101,10 @@ class BackgroundDownloadService : Service() {
     }
 
     private fun stopIfIdle() {
-        val idle = synchronized(stateLock) { activeJobs.isEmpty() }
-        if (idle) {
+        val activeCount = synchronized(stateLock) { activeJobs.size }
+        if (canStopServiceDirectly(hasActiveService = true, hasEnteredForeground = hasEnteredForeground, activeJobCount = activeCount)) {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            hasEnteredForeground = false
             stopSelf()
         }
     }
@@ -105,10 +115,16 @@ class BackgroundDownloadService : Service() {
         private const val ACTION_START = "com.motogeek.telemetry.action.BG_DOWNLOAD_START"
         private const val ACTION_STOP = "com.motogeek.telemetry.action.BG_DOWNLOAD_STOP"
         private const val EXTRA_TITLE = "extra_title"
-        private const val NOTIFY_THROTTLE_MS = 250L
+        private const val NOTIFY_THROTTLE_MS = 750L
+
+        internal fun canStopServiceDirectly(
+            hasActiveService: Boolean,
+            hasEnteredForeground: Boolean,
+            activeJobCount: Int
+        ): Boolean = hasActiveService && hasEnteredForeground && activeJobCount <= 0
 
         private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        private val mainHandler = Handler(Looper.getMainLooper())
+        private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
         private val stateLock = Any()
         private val activeJobs = LinkedHashMap<String, Job>()
         private val taskProgress = LinkedHashMap<String, TaskState>()
@@ -169,7 +185,7 @@ class BackgroundDownloadService : Service() {
                         }
                     }
                     if (shouldStop) {
-                        stopServiceIfIdle(appCtx)
+                        stopServiceIfIdle()
                     } else {
                         maybeNotifyProgress(appCtx, force = true)
                     }
@@ -218,7 +234,7 @@ class BackgroundDownloadService : Service() {
                 )
             }
             jobsToCancel.forEach { it.cancel() }
-            stopServiceIfIdle(appCtx)
+            stopServiceIfIdle()
         }
 
         private fun publishSummaryLocked(lastMessage: String? = null) {
@@ -237,6 +253,11 @@ class BackgroundDownloadService : Service() {
         }
 
         private fun startForegroundServiceSafe(appCtx: Context, title: String) {
+            val running = activeService
+            if (running != null && running.hasEnteredForeground) {
+                maybeNotifyProgress(appCtx, force = true)
+                return
+            }
             try {
                 val intent = Intent(appCtx, BackgroundDownloadService::class.java).apply {
                     action = ACTION_START
@@ -247,16 +268,10 @@ class BackgroundDownloadService : Service() {
             }
         }
 
-        private fun stopServiceIfIdle(appCtx: Context) {
-            activeService?.let { svc ->
-                mainHandler.post { svc.stopIfIdle() }
-            }
-            if (activeService == null) {
-                try {
-                    appCtx.stopService(Intent(appCtx, BackgroundDownloadService::class.java))
-                } catch (_: Exception) {
-                }
-            }
+        private fun stopServiceIfIdle() {
+            val svc = activeService ?: return
+            if (!svc.hasEnteredForeground) return
+            mainHandler.post { svc.stopIfIdle() }
         }
 
         private fun maybeNotifyProgress(appCtx: Context, force: Boolean = false) {

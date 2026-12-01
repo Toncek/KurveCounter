@@ -3739,4 +3739,36 @@ class NavigationAndVehicleFeaturesTest {
             tempRoot.deleteRecursively()
         }
     }
+
+    @Test
+    fun testBackgroundDownloadServiceDoesNotStopBeforeForeground() {
+        assertFalse(
+            com.motogeek.telemetry.service.BackgroundDownloadService.canStopServiceDirectly(
+                hasActiveService = false,
+                hasEnteredForeground = false,
+                activeJobCount = 0
+            )
+        )
+        assertFalse(
+            com.motogeek.telemetry.service.BackgroundDownloadService.canStopServiceDirectly(
+                hasActiveService = true,
+                hasEnteredForeground = false,
+                activeJobCount = 0
+            )
+        )
+        assertFalse(
+            com.motogeek.telemetry.service.BackgroundDownloadService.canStopServiceDirectly(
+                hasActiveService = true,
+                hasEnteredForeground = true,
+                activeJobCount = 1
+            )
+        )
+        assertTrue(
+            com.motogeek.telemetry.service.BackgroundDownloadService.canStopServiceDirectly(
+                hasActiveService = true,
+                hasEnteredForeground = true,
+                activeJobCount = 0
+            )
+        )
+    }
 }
