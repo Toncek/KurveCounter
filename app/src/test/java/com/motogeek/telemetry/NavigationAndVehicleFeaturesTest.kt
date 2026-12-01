@@ -3881,47 +3881,49 @@ class NavigationAndVehicleFeaturesTest {
 
         val tempDir = createTempDir(prefix = "kurve_resume_test_")
         try {
-            val partFile = File(tempDir, "test.pmtiles.part")
-            val url = "https://example.test/test.pmtiles"
+            kotlinx.coroutines.runBlocking {
+                val partFile = File(tempDir, "test.pmtiles.part")
+                val url = "https://example.test/test.pmtiles"
 
-            // Attempt 1 fails mid-stream -> .part and .meta MUST remain on disk!
-            var failedAsExpected = false
-            try {
-                com.motogeek.telemetry.domain.maps.ResumableFileDownloader.downloadWithResume(
+                // Attempt 1 fails mid-stream -> .part and .meta MUST remain on disk!
+                var failedAsExpected = false
+                try {
+                    com.motogeek.telemetry.domain.maps.ResumableFileDownloader.downloadWithResume(
+                        httpClient = client,
+                        url = url,
+                        partFile = partFile,
+                        expectedHeaderMagic = "PMTiles"
+                    )
+                } catch (_: java.io.IOException) {
+                    failedAsExpected = true
+                }
+                assertTrue(failedAsExpected)
+                assertTrue(partFile.exists())
+                assertEquals(splitOffset.toLong(), partFile.length())
+                assertTrue(com.motogeek.telemetry.domain.maps.ResumableFileDownloader.metaFileFor(partFile).exists())
+
+                // Attempt 2 resumes from byte 15 via HTTP 206 and completes full payload!
+                val res2 = com.motogeek.telemetry.domain.maps.ResumableFileDownloader.downloadWithResume(
                     httpClient = client,
                     url = url,
                     partFile = partFile,
                     expectedHeaderMagic = "PMTiles"
                 )
-            } catch (_: java.io.IOException) {
-                failedAsExpected = true
+                assertEquals(splitOffset.toLong(), res2.resumedFromBytes)
+                assertEquals(fullPayload.size.toLong(), res2.bytesDownloaded)
+                assertArrayEquals(fullPayload, partFile.readBytes())
+                assertFalse(com.motogeek.telemetry.domain.maps.ResumableFileDownloader.metaFileFor(partFile).exists())
+
+                // Attempt 3 handles HTTP 416 already-complete cleanly
+                val res3 = com.motogeek.telemetry.domain.maps.ResumableFileDownloader.downloadWithResume(
+                    httpClient = client,
+                    url = url,
+                    partFile = partFile,
+                    expectedHeaderMagic = "PMTiles"
+                )
+                assertEquals(fullPayload.size.toLong(), res3.bytesDownloaded)
+                assertEquals(fullPayload.size.toLong(), res3.resumedFromBytes)
             }
-            assertTrue(failedAsExpected)
-            assertTrue(partFile.exists())
-            assertEquals(splitOffset.toLong(), partFile.length())
-            assertTrue(com.motogeek.telemetry.domain.maps.ResumableFileDownloader.metaFileFor(partFile).exists())
-
-            // Attempt 2 resumes from byte 15 via HTTP 206 and completes full payload!
-            val res2 = com.motogeek.telemetry.domain.maps.ResumableFileDownloader.downloadWithResume(
-                httpClient = client,
-                url = url,
-                partFile = partFile,
-                expectedHeaderMagic = "PMTiles"
-            )
-            assertEquals(splitOffset.toLong(), res2.resumedFromBytes)
-            assertEquals(fullPayload.size.toLong(), res2.bytesDownloaded)
-            assertArrayEquals(fullPayload, partFile.readBytes())
-            assertFalse(com.motogeek.telemetry.domain.maps.ResumableFileDownloader.metaFileFor(partFile).exists())
-
-            // Attempt 3 handles HTTP 416 already-complete cleanly
-            val res3 = com.motogeek.telemetry.domain.maps.ResumableFileDownloader.downloadWithResume(
-                httpClient = client,
-                url = url,
-                partFile = partFile,
-                expectedHeaderMagic = "PMTiles"
-            )
-            assertEquals(fullPayload.size.toLong(), res3.bytesDownloaded)
-            assertEquals(fullPayload.size.toLong(), res3.resumedFromBytes)
         } finally {
             tempDir.deleteRecursively()
         }
@@ -4029,5 +4031,66 @@ class NavigationAndVehicleFeaturesTest {
         assertEquals("Return to Start", mergedWps.last().name)
         assertTrue(mergedWps.any { it.name == "Kamzík Panorama Viewpoint" && !it.isShapingPoint })
         assertTrue(mergedWps.any { it.name == "Devín Castle Ruins" && !it.isShapingPoint })
+    }
+
+    @Test
+    fun testCrashDetectorExpiresStaleImpactAfter60SecondsAtLowSpeed() {
+        val crash = CrashDetector()
+        // 5G pothole spike while riding at 40 km/h
+        assertFalse(crash.processSample(1_000L, 50.0, 0.0, 0.0, 40.0))
+
+        // Rider stays below 10 km/h (e.g. rolling slowly to a red light) past 60s expiry
+        assertFalse(crash.processSample(30_000L, 0.0, 0.0, 9.8, 5.0))
+        assertFalse(crash.processSample(62_000L, 0.0, 0.0, 9.8, 0.0))
+
+        // Even after waiting >15s completely still at 0 km/h, stale impact must NOT trigger
+        assertFalse(crash.processSample(70_000L, 0.0, 0.0, 9.8, 0.0))
+        assertFalse(crash.processSample(80_000L, 0.0, 0.0, 9.8, 0.0))
+        assertFalse(crash.isCrashTriggered)
+
+        // A fresh 5G impact followed by 15s stillness must still trigger normally
+        assertFalse(crash.processSample(90_000L, 50.0, 0.0, 0.0, 45.0))
+        assertFalse(crash.processSample(90_050L, 0.0, 0.0, 9.8, 0.0))
+        assertTrue(crash.processSample(106_000L, 0.0, 0.0, 9.8, 0.0))
+        assertTrue(crash.isCrashTriggered)
+    }
+
+    @Test
+    fun testMotorcycleSensorFusionEngineDecaysStaleGpsSpeedAfter10Seconds() {
+        val engine = MotorcycleSensorFusionEngine { }
+        engine.setVehicleProfile("MOTO_ROAD")
+
+        var tsNanos = 1_000_000_000L
+        var wallMs = 1_700_000_000_000L
+        for (i in 0..160) {
+            engine.processImu(tsNanos, 0.0, 0.0, 9.80665, 0.0, 0.0, 0.0, wallMs)
+            tsNanos += 10_000_000L
+            wallMs += 10L
+        }
+        engine.calibrateManualZero()
+
+        // Fresh GPS fix at 25 m/s (90 km/h)
+        engine.processGps(wallMs, 25.0, true, 90.0, true, 48.2, 17.2)
+        assertEquals(90.0, engine.currentSpeedKmh, 0.1)
+
+        // Within 10s window, yaw produces kinematic lateral G using active GPS speed (let 3.5 Hz filter settle)
+        for (i in 0 until 30) {
+            wallMs += 10L
+            tsNanos += 10_000_000L
+            engine.processImu(tsNanos, 0.0, 0.0, 9.80665, 0.0, 0.0, -0.35, wallMs)
+        }
+        assertEquals(90.0, engine.currentSpeedKmh, 0.1)
+        assertTrue("Active GPS must produce lateral G, was ${engine.currentLateralG}", kotlin.math.abs(engine.currentLateralG) > 0.5)
+
+        // Advance > 10_000 ms without any GPS fix -> speed and lateral G must decay to 0.0
+        wallMs += 10_500L // total 10_800 ms since last GPS update
+        tsNanos += 10_500_000_000L
+        engine.processImu(tsNanos, 0.0, 0.0, 9.80665, 0.0, 0.0, -0.35, wallMs)
+        assertEquals(0.0, engine.currentSpeedKmh, 0.001)
+        assertEquals(0.0, engine.currentLateralG, 0.001)
+
+        // Fresh GPS fix restores speed
+        engine.processGps(wallMs, 15.0, true, 90.0, true, 48.201, 17.201)
+        assertEquals(54.0, engine.currentSpeedKmh, 0.1)
     }
 }

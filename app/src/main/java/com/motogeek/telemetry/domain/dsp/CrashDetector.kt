@@ -43,8 +43,9 @@ class CrashDetector(
             return false
         }
 
-        // Expire stale impact after 60s if rider kept moving
-        if (timestampMs - impactTime > 60_000L && safeSpeed >= 10.0) {
+        // Unconditionally expire stale impact after 60s regardless of speed so a past pothole
+        // spike never triggers a false crash when stopping at a traffic light later.
+        if (timestampMs < impactTime || timestampMs - impactTime > IMPACT_EXPIRY_MS) {
             reset()
             return false
         }
@@ -66,5 +67,9 @@ class CrashDetector(
         impactDetectedAtMs = null
         stillnessStartedAtMs = null
         isCrashTriggered = false
+    }
+
+    companion object {
+        const val IMPACT_EXPIRY_MS = 60_000L
     }
 }

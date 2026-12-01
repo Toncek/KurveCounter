@@ -5,6 +5,7 @@ import android.app.Application
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.telephony.SmsManager
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
@@ -1337,6 +1338,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         block(telemetryPrefs)
         telemetryPrefs.refreshFlow()
         _appLanguage.value = AppLang.fromCode(telemetryPrefs.appLanguageCode)
+        val serviceState = TelemetryForegroundService.state.value
+        if (serviceState.isRiding || serviceState.isMonitoringStandby) {
+            val intent = Intent(getApplication(), TelemetryForegroundService::class.java).apply {
+                action = TelemetryForegroundService.ACTION_SYNC_PREFS
+            }
+            try {
+                getApplication<Application>().startService(intent)
+            } catch (_: Exception) {
+            }
+        }
     }
 
     fun setAvoidBorderCrossings(enabled: Boolean) {
@@ -1476,16 +1487,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun sendCrashSosSms(lat: Double, lon: Double) {
         val phone = telemetryPrefs.sosContactNumber.trim()
-        if (phone.isBlank()) return
+        if (phone.isBlank()) {
+            dismissCrashAlert()
+            return
+        }
+        val app = getApplication<Application>()
         val msg = "SOS KurveCounter! Crash detected at https://maps.google.com/?q=$lat,$lon"
-        val hasSms = ContextCompat.checkSelfPermission(getApplication(), Manifest.permission.SEND_SMS) ==
+        val hasSms = ContextCompat.checkSelfPermission(app, Manifest.permission.SEND_SMS) ==
             PackageManager.PERMISSION_GRANTED
         if (hasSms) {
             try {
-                @Suppress("DEPRECATION")
-                SmsManager.getDefault().sendTextMessage(phone, null, msg, null, null)
-                dismissCrashAlert()
-                return
+                val smsManager: SmsManager? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    app.getSystemService(SmsManager::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    SmsManager.getDefault()
+                }
+                if (smsManager != null) {
+                    smsManager.sendTextMessage(phone, null, msg, null, null)
+                    dismissCrashAlert()
+                    return
+                }
             } catch (_: Exception) {
             }
         }
@@ -1494,7 +1516,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 putExtra("sms_body", msg)
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK
             }
-            getApplication<Application>().startActivity(intent)
+            app.startActivity(intent)
         } catch (_: Exception) {
         }
         dismissCrashAlert()

@@ -2813,16 +2813,9 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
             }
         }
 
-        // Crash / Fall Detector 30-second SOS Countdown Overlay
-        liveState.crashDetectedEpochMs?.let {
-            var secondsLeft by remember(it) { mutableIntStateOf(30) }
-            LaunchedEffect(it) {
-                while (secondsLeft > 0) {
-                    delay(1000L)
-                    secondsLeft--
-                }
-                viewModel.sendCrashSosSms(curLat, curLon)
-            }
+        // Crash / Fall Detector 30-second SOS Countdown Overlay (driven by TelemetryForegroundService)
+        val secondsLeft = liveState.crashCountdownSec
+        if (liveState.crashDetectedEpochMs != null && secondsLeft != null) {
             Box(
                 modifier = Modifier.fillMaxSize().zIndex(40f).background(RedlineCrimson.copy(alpha = 0.92f)),
                 contentAlignment = Alignment.Center

@@ -63,8 +63,12 @@ class GoogleAuthManager(private val context: Context) {
         refreshAccount()
     }
 
-    fun hasDriveAccess(account: SignedInGoogleAccount? = getSignedInAccount()): Boolean =
-        account != null
+    fun hasDriveAccess(account: SignedInGoogleAccount? = getSignedInAccount()): Boolean {
+        if (account == null) return false
+        val googleAccount = GoogleSignIn.getLastSignedInAccount(context) ?: return false
+        if (!googleAccount.email.equals(account.email, ignoreCase = true)) return false
+        return GoogleSignIn.hasPermissions(googleAccount, Scope(DriveScopes.DRIVE_APPDATA))
+    }
 
     fun getSignInIntent(): Intent {
         return try {

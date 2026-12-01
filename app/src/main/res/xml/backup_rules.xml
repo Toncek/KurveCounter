@@ -7,6 +7,11 @@
     <exclude domain="file" path="mbgl-offline.db-journal" />
     <exclude domain="file" path="mbgl-offline.db-wal" />
     <exclude domain="file" path="mbgl-offline.db-shm" />
+    <exclude domain="file" path="datastore" />
+    <exclude domain="file" path="pre_restore_safety_snapshot.json" />
+    <exclude domain="sharedpref" path="motogeek_telemetry_prefs.xml" />
+    <exclude domain="sharedpref" path="google_drive_prefs.xml" />
+    <exclude domain="sharedpref" path="garage_sync.xml" />
     <exclude domain="external" path="maps" />
     <exclude domain="external" path="brouter" />
     <exclude domain="external" path="poi_cache_tiles" />

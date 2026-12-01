@@ -115,16 +115,22 @@ object GarageSyncMerge {
             }
             var distance = previous?.trackedDistance ?: firstCloud?.trackedDistance
             if (local.table == "motorcycles") {
-                val km = local.values["accumulatedTrackedKm"]?.jsonPrimitive?.doubleOrNull ?: 0.0
-                if (distance == null) distance = TrackedDistance(km)
-                else if (previous != null && km > distance.totalKm) {
+                val km = (local.values["accumulatedTrackedKm"]?.jsonPrimitive?.doubleOrNull ?: 0.0)
+                    .takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+                if (distance == null) {
+                    val cloudKm = firstCloud?.fields?.get("accumulatedTrackedKm")?.value?.jsonPrimitive?.doubleOrNull
+                        ?.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+                    distance = TrackedDistance(maxOf(km, cloudKm))
+                } else if (km > distance.totalKm) {
                     val increments = distance.increments.toMutableMap()
                     increments[device] = (increments[device] ?: 0.0) + km - distance.totalKm
                     distance = distance.copy(increments = increments)
                 }
-                fields["accumulatedTrackedKm"]?.let {
-                    fields["accumulatedTrackedKm"] = it.copy(value = JsonPrimitive(distance.totalKm))
-                }
+                fields["accumulatedTrackedKm"] = (fields["accumulatedTrackedKm"] ?: SyncField(JsonPrimitive(distance.totalKm), version))
+                    .let { existing ->
+                        if (existing.value.jsonPrimitive.doubleOrNull == distance.totalKm) existing
+                        else existing.copy(value = JsonPrimitive(distance.totalKm), version = version)
+                    }
             }
             rows[local.key] = SyncRow(local.table, local.id, fields, previous?.deleted ?: firstCloud?.deleted, distance)
         }

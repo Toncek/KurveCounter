@@ -89,6 +89,7 @@ class MotorcycleSensorFusionEngine(
     private var cornerApexLon = 0.0
 
     private var lastGpsTimeMs: Long = 0L
+    private var lastGpsUpdateMs: Long = 0L
     private var lastGpsLat = 0.0
     private var lastGpsLon = 0.0
     private var lastGpsSpeedMs = 0.0
@@ -137,6 +138,13 @@ class MotorcycleSensorFusionEngine(
         lastFilteredAy = fAy
         lastFilteredAz = fAz
 
+        val safeWallClockMs = if (wallClockMs > 0L) wallClockMs else (timestampNanos / 1_000_000L)
+        if (lastGpsUpdateMs > 0L && safeWallClockMs - lastGpsUpdateMs > GPS_STALE_TIMEOUT_MS) {
+            lastGpsSpeedMs = 0.0
+            currentSpeedKmh = 0.0
+            currentGpsYawRateDegSec = 0.0
+        }
+
         calibrator.processImuSample(timestampNanos, fAx, fAy, fAz)
 
         if (!calibrator.isCalibrated) {
@@ -152,7 +160,6 @@ class MotorcycleSensorFusionEngine(
         val yawRateRight = -bikeGz
         val speedMs = lastGpsSpeedMs
         val kinematicLateralG = (speedMs * yawRateRight / 9.80665).takeIf { it.isFinite() } ?: 0.0
-        val safeWallClockMs = if (wallClockMs > 0L) wallClockMs else (timestampNanos / 1_000_000L)
 
         if (calibrator.state == CalibrationState.LOCKED) {
             currentLongitudinalG = (bikeAx / 9.80665).takeIf { it.isFinite() }?.coerceIn(-3.0, 3.0) ?: 0.0
@@ -290,6 +297,7 @@ class MotorcycleSensorFusionEngine(
 
         lastGpsSpeedMs = finalSpeedMs
         lastGpsTimeMs = timestampMs
+        lastGpsUpdateMs = timestampMs
         if (isValidGps) {
             lastGpsLat = latitude
             lastGpsLon = longitude
@@ -571,12 +579,14 @@ class MotorcycleSensorFusionEngine(
         cornerApexLon = 0.0
 
         lastGpsTimeMs = 0L
+        lastGpsUpdateMs = 0L
         lastGpsSpeedMs = 0.0
         lastGpsBearingDeg = null
         lastImuTimestampNanos = 0L
     }
 
     companion object {
+        const val GPS_STALE_TIMEOUT_MS = 10_000L
         const val AUTO_START_SPEED_KMH = 20.0
         const val AUTO_STOP_MAX_SPEED_KMH = 5.0
         const val AUTO_STOP_DURATION_MS = 5 * 60 * 1000L

@@ -102,8 +102,9 @@ class MaintenanceEvaluator {
                         ServiceChecklistCatalog.itemMatchesAndCompletesTask(item, task)
                     }
             }.sortedWith(
-                compareByDescending<ServiceLogEntity> { it.odometerAtServiceKm }
-                    .thenByDescending { parseFlexibleLocalDate(it.performedAtIsoDate, LocalDate.MIN) }
+                compareByDescending<ServiceLogEntity> {
+                    parseFlexibleLocalDate(it.performedAtIsoDate, LocalDate.MIN)
+                }.thenByDescending { it.odometerAtServiceKm }
             )
 
             val lastLog = taskLogs.firstOrNull()
@@ -111,11 +112,15 @@ class MaintenanceEvaluator {
             var nextDueKm: Double? = null
             var remainingKm: Double? = null
             var remainingDays: Long? = null
+            var totalIntervalDays: Long? = null
 
             // Mileage based logic
-            val isEligibleForBreakIn = lastLog == null && task.firstBreakInAtKm != null
+            val breakInKm = task.firstBreakInAtKm
+            val isEligibleForBreakIn = lastLog == null &&
+                breakInKm != null &&
+                motorcycle.baseOdometerKm < breakInKm
             if (isEligibleForBreakIn) {
-                nextDueKm = task.firstBreakInAtKm
+                nextDueKm = breakInKm
             } else if (task.intervalKm != null) {
                 val lastPerformedKm = lastLog?.odometerAtServiceKm ?: 0.0
                 nextDueKm = lastPerformedKm + task.intervalKm
@@ -132,6 +137,7 @@ class MaintenanceEvaluator {
                 } ?: parseFlexibleLocalDate(motorcycle.startDateIso, currentDate)
                 val nextDueDate = lastDate.plusMonths(task.intervalMonths.toLong())
                 remainingDays = ChronoUnit.DAYS.between(currentDate, nextDueDate)
+                totalIntervalDays = ChronoUnit.DAYS.between(lastDate, nextDueDate)
             }
 
             // Determine status
@@ -160,9 +166,8 @@ class MaintenanceEvaluator {
             }
 
             var timeProgress = 0f
-            if (remainingDays != null && task.intervalMonths != null && task.intervalMonths > 0) {
-                val totalDays = task.intervalMonths * 30.4375f
-                val p = 1f - (remainingDays.toFloat() / totalDays)
+            if (remainingDays != null && totalIntervalDays != null && totalIntervalDays > 0L) {
+                val p = 1f - (remainingDays.toFloat() / totalIntervalDays.toFloat())
                 if (p.isFinite()) timeProgress = max(0f, p)
             }
 

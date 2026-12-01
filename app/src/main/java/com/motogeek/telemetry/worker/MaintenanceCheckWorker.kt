@@ -19,6 +19,7 @@ import com.motogeek.telemetry.data.local.MotoGeekRepository
 import com.motogeek.telemetry.domain.maintenance.MaintenanceEvaluator
 import com.motogeek.telemetry.domain.maintenance.TaskStatus
 import com.motogeek.telemetry.service.TelemetryPreferences
+import com.motogeek.telemetry.ui.theme.AppLang
 import kotlinx.coroutines.flow.first
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
@@ -56,7 +57,7 @@ class MaintenanceCheckWorker(
             }
 
             if (overdue.isNotEmpty() || dueSoon.isNotEmpty() || dueRemindersCount > 0) {
-                sendNotification(context, bike.displayName, overdue.size, dueSoon.size, dueRemindersCount)
+                sendNotification(context, bike.id, bike.displayName, overdue.size, dueSoon.size, dueRemindersCount)
             }
         }
         return Result.success()
@@ -64,6 +65,7 @@ class MaintenanceCheckWorker(
 
     private fun sendNotification(
         context: Context,
+        bikeId: String,
         bikeName: String,
         overdueCount: Int,
         dueSoonCount: Int,
@@ -77,11 +79,15 @@ class MaintenanceCheckWorker(
             if (!granted) return
         }
 
-        val isSk = TelemetryPreferences(context).appLanguageCode.equals("sk", ignoreCase = true)
+        val lang = AppLang.fromCode(TelemetryPreferences(context).appLanguageCode)
         val channelId = "maintenance_alerts"
         val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
-        val channelName = if (isSk) "Upozornenia na údržbu" else "Maintenance Alerts"
+        val channelName = lang.pick(
+            en = "Maintenance Alerts",
+            sk = "Upozornenia na údržbu",
+            th = "แจ้งเตือนการบำรุงรักษา"
+        )
         val channel = NotificationChannel(channelId, channelName, NotificationManager.IMPORTANCE_HIGH)
         notificationManager.createNotificationChannel(channel)
 
@@ -91,18 +97,30 @@ class MaintenanceCheckWorker(
         val pendingIntent: PendingIntent = PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_IMMUTABLE)
 
         val text = buildString {
-            if (isSk) {
-                if (overdueCount > 0) append("$overdueCount úloh(y) PO TERMÍNE. ")
-                if (dueSoonCount > 0) append("$dueSoonCount úloh(y) čoskoro. ")
-                if (dueRemindersCount > 0) append("$dueRemindersCount pripomienok splatných.")
-            } else {
-                if (overdueCount > 0) append("$overdueCount task(s) OVERDUE. ")
-                if (dueSoonCount > 0) append("$dueSoonCount task(s) due soon. ")
-                if (dueRemindersCount > 0) append("$dueRemindersCount reminder(s) due.")
+            when (lang) {
+                AppLang.SK -> {
+                    if (overdueCount > 0) append("$overdueCount úloh(y) PO TERMÍNE. ")
+                    if (dueSoonCount > 0) append("$dueSoonCount úloh(y) čoskoro. ")
+                    if (dueRemindersCount > 0) append("$dueRemindersCount pripomienok splatných.")
+                }
+                AppLang.TH -> {
+                    if (overdueCount > 0) append("$overdueCount รายการเกินกำหนด ")
+                    if (dueSoonCount > 0) append("$dueSoonCount รายการใกล้ถึงกำหนด ")
+                    if (dueRemindersCount > 0) append("$dueRemindersCount การแจ้งเตือนถึงกำหนด")
+                }
+                AppLang.EN -> {
+                    if (overdueCount > 0) append("$overdueCount task(s) OVERDUE. ")
+                    if (dueSoonCount > 0) append("$dueSoonCount task(s) due soon. ")
+                    if (dueRemindersCount > 0) append("$dueRemindersCount reminder(s) due.")
+                }
             }
         }.trim()
 
-        val title = if (isSk) "Upozornenie na údržbu: $bikeName" else "Maintenance Alert: $bikeName"
+        val title = lang.pick(
+            en = "Maintenance Alert: $bikeName",
+            sk = "Upozornenie na údržbu: $bikeName",
+            th = "แจ้งเตือนการบำรุงรักษา: $bikeName"
+        )
 
         val builder = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.mipmap.ic_launcher)
@@ -112,6 +130,6 @@ class MaintenanceCheckWorker(
             .setContentIntent(pendingIntent)
             .setAutoCancel(true)
 
-        notificationManager.notify(bikeName.hashCode(), builder.build())
+        notificationManager.notify(bikeId.hashCode(), builder.build())
     }
 }

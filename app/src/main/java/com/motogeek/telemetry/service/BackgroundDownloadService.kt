@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.wifi.WifiManager
+import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -77,11 +78,10 @@ class BackgroundDownloadService : Service() {
             )
             hasEnteredForeground = true
             acquireBackgroundLocks()
-        } catch (_: SecurityException) {
-            hasEnteredForeground = false
-            stopSelf(startId)
-            return START_NOT_STICKY
         } catch (_: Exception) {
+            val isSk = TelemetryPreferences(applicationContext).appLanguageCode.equals("sk", ignoreCase = true)
+            cancelJobsInternal(if (isSk) "Nepodarilo sa spustiť službu na pozadí." else "Failed to start background service.")
+            releaseBackgroundLocks()
             hasEnteredForeground = false
             stopSelf(startId)
             return START_NOT_STICKY
@@ -95,6 +95,23 @@ class BackgroundDownloadService : Service() {
             stopSelf(startId)
         }
         return START_NOT_STICKY
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            super.onTimeout(startId, fgsType)
+        }
+        val isSk = TelemetryPreferences(applicationContext).appLanguageCode.equals("sk", ignoreCase = true)
+        val timeoutMsg = if (isSk) {
+            "Časový limit sťahovania na pozadí vypršal."
+        } else {
+            "Background download time limit reached."
+        }
+        cancelJobsInternal(timeoutMsg)
+        releaseBackgroundLocks()
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        hasEnteredForeground = false
+        stopSelf()
     }
 
     override fun onDestroy() {
@@ -276,7 +293,23 @@ class BackgroundDownloadService : Service() {
                 return false
             }
 
-            startForegroundServiceSafe(appCtx, title)
+            if (!startForegroundServiceSafe(appCtx, title)) {
+                val failMsg = if (isSk) "$title: nepodarilo sa spustiť službu na pozadí" else "$title: failed to start background service"
+                var shouldStop = false
+                synchronized(stateLock) {
+                    if (activeJobs[taskId] === job) {
+                        activeJobs.remove(taskId)
+                        taskProgress.remove(taskId)
+                        publishSummaryLocked(lastMessage = failMsg)
+                        shouldStop = activeJobs.isEmpty()
+                    }
+                }
+                job.cancel()
+                if (shouldStop) {
+                    stopServiceIfIdle()
+                }
+                return false
+            }
             job.start()
             return true
         }
@@ -284,6 +317,11 @@ class BackgroundDownloadService : Service() {
         fun cancelAll(context: Context) {
             val appCtx = context.applicationContext
             val isSk = TelemetryPreferences(appCtx).appLanguageCode.equals("sk", ignoreCase = true)
+            cancelJobsInternal(if (isSk) "Sťahovanie bolo zrušené." else "Downloads cancelled.")
+            stopServiceIfIdle()
+        }
+
+        private fun cancelJobsInternal(message: String) {
             val jobsToCancel: List<Job>
             synchronized(stateLock) {
                 jobsToCancel = activeJobs.values.toList()
@@ -293,11 +331,10 @@ class BackgroundDownloadService : Service() {
                     activeCount = 0,
                     statusText = "",
                     progressFraction = 0f,
-                    lastMessage = if (isSk) "Sťahovanie bolo zrušené." else "Downloads cancelled."
+                    lastMessage = message
                 )
             }
             jobsToCancel.forEach { it.cancel() }
-            stopServiceIfIdle()
         }
 
         private fun publishSummaryLocked(lastMessage: String? = null) {
@@ -315,19 +352,21 @@ class BackgroundDownloadService : Service() {
             }
         }
 
-        private fun startForegroundServiceSafe(appCtx: Context, title: String) {
+        private fun startForegroundServiceSafe(appCtx: Context, title: String): Boolean {
             val running = activeService
             if (running != null && running.hasEnteredForeground) {
                 maybeNotifyProgress(appCtx, force = true)
-                return
+                return true
             }
-            try {
+            return try {
                 val intent = Intent(appCtx, BackgroundDownloadService::class.java).apply {
                     action = ACTION_START
                     putExtra(EXTRA_TITLE, title)
                 }
                 ContextCompat.startForegroundService(appCtx, intent)
+                true
             } catch (_: Exception) {
+                false
             }
         }
 

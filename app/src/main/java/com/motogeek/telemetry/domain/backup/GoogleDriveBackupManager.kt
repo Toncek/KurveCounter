@@ -106,44 +106,34 @@ class GoogleDriveBackupManager(
             currentAccountEmail()
                 ?: return@withContext Result.failure(Exception("Not signed in to Google Drive"))
 
-            // 1. Try Google Drive REST API if authenticated
-            run {
-                val restResult = runCatching {
-                    val drive = getDriveService() ?: error("Failed to initialize Google Drive service")
-                    val jsonString = importExportManager.generateBackupJsonString()
-                    val content = ByteArrayContent.fromString("application/json", jsonString)
+            // 1. Use Google Drive REST API when authenticated; surface REST exceptions directly
+            val drive = getDriveService()
+            if (drive != null) {
+                val jsonString = importExportManager.generateBackupJsonString()
+                val content = ByteArrayContent.fromString("application/json", jsonString)
 
-                    val fileMetadata = com.google.api.services.drive.model.File().apply {
-                        name = "kurvecounter_backup.json"
-                        parents = listOf("appDataFolder")
-                    }
-
-                    val files = drive.files().list()
-                        .setSpaces("appDataFolder")
-                        .setQ("name='kurvecounter_backup.json' and trashed = false")
-                        .setOrderBy("modifiedTime desc")
-                        .setPageSize(1)
-                        .setFields("files(id)")
-                        .execute()
-
-                    if (files.files.isNotEmpty()) {
-                        val fileId = files.files[0].id
-                        drive.files().update(fileId, null, content).execute()
-                    } else {
-                        drive.files().create(fileMetadata, content).execute()
-                    }
-
-                    lastBackupTimestamp = Instant.now().toEpochMilli()
-                    Unit
+                val fileMetadata = com.google.api.services.drive.model.File().apply {
+                    name = "kurvecounter_backup.json"
+                    parents = listOf("appDataFolder")
                 }
-                (restResult.exceptionOrNull() as? CancellationException)?.let { throw it }
-                if (restResult.exceptionOrNull() is com.google.api.client.googleapis.extensions.android.gms.auth.UserRecoverableAuthIOException) {
-                    return@withContext Result.failure(restResult.exceptionOrNull()!!)
+
+                val files = drive.files().list()
+                    .setSpaces("appDataFolder")
+                    .setQ("name='kurvecounter_backup.json' and trashed = false")
+                    .setOrderBy("modifiedTime desc")
+                    .setPageSize(1)
+                    .setFields("files(id)")
+                    .execute()
+
+                if (files.files.isNotEmpty()) {
+                    val fileId = files.files[0].id
+                    drive.files().update(fileId, null, content).execute()
+                } else {
+                    drive.files().create(fileMetadata, content).execute()
                 }
-                if (restResult.isSuccess) {
-                    return@withContext Result.success(Unit)
-                }
-                Log.w("DriveBackup", "REST API backup failed, falling back to SAF: ${restResult.exceptionOrNull()?.message}")
+
+                lastBackupTimestamp = Instant.now().toEpochMilli()
+                return@withContext Result.success(Unit)
             }
 
             // 2. Try saved SAF URI if available
@@ -183,64 +173,55 @@ class GoogleDriveBackupManager(
             currentAccountEmail()
                 ?: return@withContext Result.failure(Exception("Not signed in to Google Drive"))
 
-            // 1. Try Google Drive REST API if authenticated
-            run {
-                val restResult = runCatching {
-                    val drive = getDriveService() ?: error("Failed to initialize Google Drive service")
-                    val files = drive.files().list()
-                        .setSpaces("appDataFolder")
-                        .setQ("name='kurvecounter_backup.json' and trashed = false")
-                        .setOrderBy("modifiedTime desc")
-                        .setPageSize(1)
-                        .setFields("files(id)")
-                        .execute()
+            // 1. Use Google Drive REST API when authenticated; surface REST and import exceptions directly
+            val drive = getDriveService()
+            if (drive != null) {
+                val files = drive.files().list()
+                    .setSpaces("appDataFolder")
+                    .setQ("name='kurvecounter_backup.json' and trashed = false")
+                    .setOrderBy("modifiedTime desc")
+                    .setPageSize(1)
+                    .setFields("files(id)")
+                    .execute()
 
-                    if (files.files.isEmpty()) {
-                        error("No backup found on Google Drive AppData folder")
-                    }
+                if (files.files.isEmpty()) {
+                    return@withContext Result.failure(Exception("No backup found on Google Drive AppData folder"))
+                }
 
-                    val fileId = files.files[0].id
-                    val jsonString = ByteArrayOutputStream().use { outputStream ->
-                        drive.files().get(fileId).executeMediaAndDownloadTo(outputStream)
-                        outputStream.toString("UTF-8")
-                    }
-                    val result = importExportManager.importGarageBackupFromString(jsonString, restoreMode)
-                    (result.exceptionOrNull() as? CancellationException)?.let { throw it }
-                    if (result.isFailure) {
-                        throw (result.exceptionOrNull() ?: Exception("Failed to import restored data"))
-                    }
-                    Unit
+                val fileId = files.files[0].id
+                val jsonString = ByteArrayOutputStream().use { outputStream ->
+                    drive.files().get(fileId).executeMediaAndDownloadTo(outputStream)
+                    outputStream.toString("UTF-8")
                 }
-                (restResult.exceptionOrNull() as? CancellationException)?.let { throw it }
-                if (restResult.exceptionOrNull() is com.google.api.client.googleapis.extensions.android.gms.auth.UserRecoverableAuthIOException) {
-                    return@withContext Result.failure(restResult.exceptionOrNull()!!)
+                val result = importExportManager.importGarageBackupFromString(jsonString, restoreMode)
+                (result.exceptionOrNull() as? CancellationException)?.let { throw it }
+                if (result.isFailure) {
+                    return@withContext Result.failure(result.exceptionOrNull() ?: Exception("Failed to import restored data"))
                 }
-                if (restResult.isSuccess) {
-                    return@withContext Result.success(Unit)
-                }
-                Log.w("DriveBackup", "REST API restore failed, falling back to SAF: ${restResult.exceptionOrNull()?.message}")
+                return@withContext Result.success(Unit)
             }
 
             // 2. Try saved SAF URI if available
             val savedUriStr = accountUriKey()?.let { prefs.getString(it, null) }
             if (!savedUriStr.isNullOrBlank()) {
                 val uri = Uri.parse(savedUriStr)
-                val safResult = runCatching {
-                    val jsonString = context.contentResolver.openInputStream(uri)?.use { inputStream ->
+                val safJson = runCatching {
+                    context.contentResolver.openInputStream(uri)?.use { inputStream ->
                         inputStream.bufferedReader(Charsets.UTF_8).readText()
                     } ?: error("Could not open input stream for saved cloud backup URI")
-
+                }
+                (safJson.exceptionOrNull() as? CancellationException)?.let { throw it }
+                val jsonString = safJson.getOrNull()
+                if (jsonString != null) {
                     val result = importExportManager.importGarageBackupFromString(jsonString, restoreMode)
                     (result.exceptionOrNull() as? CancellationException)?.let { throw it }
-                    if (result.isFailure) {
-                        throw (result.exceptionOrNull() ?: Exception("Failed to import restored data"))
+                    return@withContext if (result.isSuccess) {
+                        Result.success(Unit)
+                    } else {
+                        Result.failure(result.exceptionOrNull() ?: Exception("Failed to import restored data"))
                     }
-                    Unit
                 }
-                if (safResult.isSuccess) {
-                    return@withContext Result.success(Unit)
-                }
-                Log.w("DriveBackup", "Saved SAF URI restore failed, requesting file selection: ${safResult.exceptionOrNull()?.message}")
+                Log.w("DriveBackup", "Saved SAF URI restore failed, requesting file selection: ${safJson.exceptionOrNull()?.message}")
             }
 
             // 3. Fallback: prompt user to pick backup file to restore

@@ -10,7 +10,193 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
 import java.util.UUID
 
+internal const val MAX_SYNC_STATE_CHUNK_CHARS = 450_000
+internal const val CHUNK_MANIFEST_PREFIX = "__CHUNKED__:"
+
 internal data class SyncTable(val name: String, val keys: List<String>, val numeric: Boolean = false)
+
+internal data class SyncColumnMeta(
+    val name: String,
+    val type: String,
+    val notNull: Boolean,
+    val defaultValue: String? = null
+)
+
+internal object CloudSyncStateCodec {
+    fun chunkKey(account: String, index: Int): String = "$account::chunk::$index"
+
+    fun encodeRows(
+        account: String,
+        state: LocalSyncState,
+        json: Json,
+        maxChunkChars: Int = MAX_SYNC_STATE_CHUNK_CHARS
+    ): List<Pair<String, String>> {
+        val encoded = json.encodeToString(state)
+        if (encoded.length <= maxChunkChars) {
+            return listOf(account to encoded)
+        }
+        val chunks = encoded.chunked(maxChunkChars)
+        return buildList(chunks.size + 1) {
+            add(account to "$CHUNK_MANIFEST_PREFIX${chunks.size}")
+            chunks.forEachIndexed { index, chunk ->
+                add(chunkKey(account, index) to chunk)
+            }
+        }
+    }
+
+    fun decodeState(
+        account: String,
+        json: Json,
+        readRow: (String) -> String?
+    ): LocalSyncState {
+        val manifestOrLegacy = readRow(account) ?: return LocalSyncState()
+        if (!manifestOrLegacy.startsWith(CHUNK_MANIFEST_PREFIX)) {
+            return json.decodeFromString<LocalSyncState>(manifestOrLegacy)
+        }
+        val count = manifestOrLegacy.removePrefix(CHUNK_MANIFEST_PREFIX).toIntOrNull()
+        require(count != null && count > 0) { "Corrupt sync state chunk manifest" }
+        val assembled = StringBuilder()
+        for (index in 0 until count) {
+            val chunk = readRow(chunkKey(account, index))
+                ?: error("Missing sync state chunk $index of $count")
+            assembled.append(chunk)
+        }
+        return json.decodeFromString<LocalSyncState>(assembled.toString())
+    }
+}
+
+internal object GarageSyncSchemaProjection {
+    private val knownDefaults: Map<Pair<String, String>, JsonElement> = mapOf(
+        ("motorcycles" to "name") to JsonPrimitive(""),
+        ("motorcycles" to "type") to JsonPrimitive("MotorCycle"),
+        ("motorcycles" to "startDateIso") to JsonPrimitive("01/01/2025"),
+        ("motorcycles" to "buyingPrice") to JsonPrimitive(0.0),
+        ("motorcycles" to "currencySymbol") to JsonPrimitive("€"),
+        ("motorcycles" to "vehicleProfileType") to JsonPrimitive("MOTO_ROAD"),
+        ("motorcycles" to "technicalSpecsJson") to JsonPrimitive("{}"),
+        ("maintenance_tasks" to "oemPartNumbersJson") to JsonPrimitive("[]"),
+        ("maintenance_tasks" to "notes") to JsonPrimitive(""),
+        ("service_logs" to "taskId") to JsonPrimitive("GENERAL_SERVICE"),
+        ("service_logs" to "serviceTitle") to JsonPrimitive("Periodic Maintenance"),
+        ("service_logs" to "locationOrShop") to JsonPrimitive("Home Garage"),
+        ("service_logs" to "performedBy") to JsonPrimitive("Self"),
+        ("service_logs" to "notes") to JsonPrimitive(""),
+        ("service_logs" to "checklistItemsJson") to JsonPrimitive("[]"),
+        ("service_logs" to "limitKm") to JsonPrimitive(5000.0),
+        ("service_logs" to "costEur") to JsonPrimitive(0.0),
+        ("fuel_logs" to "notes") to JsonPrimitive(""),
+        ("fuel_logs" to "isFullTank") to JsonPrimitive(0L),
+        ("reminders" to "isCompleted") to JsonPrimitive(0L),
+        ("planned_routes" to "targetVehicleProfile") to JsonPrimitive("MOTO_ROAD"),
+        ("planned_routes" to "routingProfile") to JsonPrimitive("MOTO_TWISTY"),
+        ("planned_routes" to "waypointsJson") to JsonPrimitive("[]"),
+        ("planned_routes" to "shapingPointsJson") to JsonPrimitive("[]"),
+        ("planned_routes" to "legsJson") to JsonPrimitive("[]"),
+        ("saved_waypoints" to "category") to JsonPrimitive("WAYPOINT")
+    )
+
+    fun expectedColumns(table: SyncTable, columns: Map<String, SyncColumnMeta>): Map<String, SyncColumnMeta> =
+        columns.filterKeys {
+            !(table.numeric && it == table.keys.single()) && !(table.name == "motorcycles" && it == "isActive")
+        }
+
+    fun parentColumn(tableName: String): String? = when (tableName) {
+        "corner_events", "telemetry_track_points" -> "rideId"
+        "motorcycles", "planned_routes", "saved_waypoints" -> null
+        else -> "motorcycleId"
+    }
+
+    fun validateRow(
+        table: SyncTable,
+        key: String,
+        row: SyncRow,
+        expected: Map<String, SyncColumnMeta>,
+        identityFn: (SyncTable, Map<String, JsonElement>) -> String
+    ) {
+        require(key == row.key && row.id.isNotBlank()) { "Invalid sync identity" }
+        row.trackedDistance?.let { distance ->
+            require(
+                row.table == "motorcycles" &&
+                    distance.baseKm.isFinite() && distance.baseKm >= 0 &&
+                    distance.increments.values.all { it.isFinite() && it >= 0 } &&
+                    distance.totalKm.isFinite()
+            ) {
+                "Invalid tracked distance"
+            }
+        }
+        if (!table.numeric) {
+            require(table.keys.all { pk ->
+                pk in expected && row.fields[pk]?.value?.let { it != JsonNull && it is JsonPrimitive } == true
+            }) {
+                "Missing required sync primary key"
+            }
+        }
+        if (row.deleted == null) {
+            parentColumn(table.name)?.let { parentCol ->
+                require(
+                    parentCol in expected &&
+                        row.fields[parentCol]?.value?.let { it != JsonNull && it is JsonPrimitive } == true
+                ) {
+                    "Missing required sync parent reference"
+                }
+            }
+        }
+        row.fields.forEach { (name, field) ->
+            require(field.value is JsonPrimitive) { "Invalid sync value" }
+            require(field.version.clock >= 0 && field.version.clock < Long.MAX_VALUE - 1) { "Invalid sync version" }
+            expected[name]?.let { col ->
+                require(!col.notNull || field.value != JsonNull) { "Missing required sync value" }
+            }
+        }
+        if (!table.numeric) require(identityFn(table, row.values()) == row.id) { "Sync primary key mismatch" }
+    }
+
+    fun projectForLocal(
+        table: SyncTable,
+        values: Map<String, JsonElement>,
+        expected: Map<String, SyncColumnMeta>,
+        fillMissing: Boolean
+    ): MutableMap<String, JsonElement> {
+        val projected = LinkedHashMap<String, JsonElement>(expected.size)
+        values.forEach { (name, value) ->
+            if (name in expected) projected[name] = value
+        }
+        if (fillMissing) {
+            expected.forEach { (name, col) ->
+                if (name !in projected) {
+                    projected[name] = defaultValueFor(table.name, col)
+                }
+            }
+        }
+        return projected
+    }
+
+    fun defaultValueFor(tableName: String, col: SyncColumnMeta): JsonElement {
+        knownDefaults[tableName to col.name]?.let { return it }
+        col.defaultValue?.trim()?.let { raw ->
+            parseSqliteDefault(raw, col.notNull)?.let { return it }
+        }
+        if (!col.notNull) return JsonNull
+        val upperType = col.type.uppercase()
+        return when {
+            "INT" in upperType -> JsonPrimitive(0L)
+            "REAL" in upperType || "FLOA" in upperType || "DOUB" in upperType -> JsonPrimitive(0.0)
+            else -> JsonPrimitive("")
+        }
+    }
+
+    private fun parseSqliteDefault(raw: String, notNull: Boolean): JsonElement? {
+        if (raw.equals("NULL", ignoreCase = true)) {
+            return if (notNull) null else JsonNull
+        }
+        if (raw.length >= 2 && raw.startsWith("'") && raw.endsWith("'")) {
+            return JsonPrimitive(raw.substring(1, raw.length - 1).replace("''", "'"))
+        }
+        raw.toLongOrNull()?.let { return JsonPrimitive(it) }
+        raw.toDoubleOrNull()?.let { return JsonPrimitive(it) }
+        return null
+    }
+}
 
 internal val garageSyncTables = listOf(
     SyncTable("motorcycles", listOf("id")),
@@ -42,9 +228,7 @@ class GarageSyncStore(private val database: MotoGeekDatabase) {
         database.withTransaction {
             verifySession()
             val db = database.openHelper.writableDatabase
-            val baseline = db.query("SELECT stateJson FROM cloud_sync_state WHERE accountEmail = ?", arrayOf(account)).use {
-                if (it.moveToFirst()) json.decodeFromString<LocalSyncState>(it.getString(0)) else LocalSyncState()
-            }
+            val baseline = readSyncState(db, account)
             val ids = mutableMapOf<String, MutableMap<String, String>>()
             val local = mutableListOf<LocalSyncRow>()
             val rawByKey = mutableMapOf<String, Map<String, JsonElement>>()
@@ -78,7 +262,8 @@ class GarageSyncStore(private val database: MotoGeekDatabase) {
                 }
             }
             val merged = GarageSyncMerge.capture(baseline.document, local, remote, device, System.currentTimeMillis())
-            validate(db, merged)
+            val schemaColumns = readSchemaColumns(db)
+            validate(schemaColumns, merged)
             val live = merged.rows.filterValues { isLive(it, merged) }
             verifySession()
 
@@ -91,15 +276,21 @@ class GarageSyncStore(private val database: MotoGeekDatabase) {
                 }
             }
             garageSyncTables.forEach { table ->
+                val expected = GarageSyncSchemaProjection.expectedColumns(table, schemaColumns.getValue(table.name))
                 live.values.filter { it.table == table.name }.sortedBy { it.id }.forEach { row ->
-                    val values = row.values().toMutableMap()
+                    val previous = rawByKey[row.key]
+                    val values = GarageSyncSchemaProjection.projectForLocal(
+                        table = table,
+                        values = row.values(),
+                        expected = expected,
+                        fillMissing = previous == null
+                    )
                     if ("rideId" in values) {
                         val globalRide = values.getValue("rideId").jsonPrimitive.content
                         val localRide = ids.getValue("ride_sessions").entries.firstOrNull { it.value == globalRide }?.key
                             ?: error("Synced ride reference is missing")
                         values["rideId"] = JsonPrimitive(localRide.toLong())
                     }
-                    val previous = rawByKey[row.key]
                     if (previous == null) {
                         if (table.name == "motorcycles") values["isActive"] = JsonPrimitive(0)
                         val inserted = db.insert(table.name, SQLiteDatabase.CONFLICT_ABORT, contentValues(values))
@@ -113,41 +304,64 @@ class GarageSyncStore(private val database: MotoGeekDatabase) {
             }
             // Keep the current selection; if its bike was deleted, select one of the remaining bikes.
             db.execSQL("UPDATE motorcycles SET isActive = 1 WHERE id = (SELECT id FROM motorcycles ORDER BY id LIMIT 1) AND NOT EXISTS (SELECT 1 FROM motorcycles WHERE isActive = 1)")
-            val state = LocalSyncState(merged, ids)
-            db.execSQL("INSERT OR REPLACE INTO cloud_sync_state(accountEmail, stateJson) VALUES (?, ?)",
-                arrayOf(account, json.encodeToString(state)))
+            writeSyncState(db, account, LocalSyncState(merged, ids))
             verifySession()
             merged
         }
 
-    private fun validate(db: SupportSQLiteDatabase, document: GarageSyncDocument) {
-        require(document.schemaVersion == 1) { "Update the app to sync this garage" }
-        val columns = garageSyncTables.associate { table ->
+    private fun readSyncState(db: SupportSQLiteDatabase, account: String): LocalSyncState =
+        CloudSyncStateCodec.decodeState(account, json) { key ->
+            db.query("SELECT stateJson FROM cloud_sync_state WHERE accountEmail = ?", arrayOf(key)).use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+        }
+
+    private fun writeSyncState(db: SupportSQLiteDatabase, account: String, state: LocalSyncState) {
+        val escaped = account
+            .replace("\\", "\\\\")
+            .replace("%", "\\%")
+            .replace("_", "\\_")
+        db.execSQL(
+            "DELETE FROM cloud_sync_state WHERE accountEmail = ? OR accountEmail LIKE ? ESCAPE '\\'",
+            arrayOf(account, "$escaped::chunk::%")
+        )
+        CloudSyncStateCodec.encodeRows(account, state, json).forEach { (key, value) ->
+            db.execSQL(
+                "INSERT OR REPLACE INTO cloud_sync_state(accountEmail, stateJson) VALUES (?, ?)",
+                arrayOf(key, value)
+            )
+        }
+    }
+
+    private fun readSchemaColumns(db: SupportSQLiteDatabase): Map<String, Map<String, SyncColumnMeta>> =
+        garageSyncTables.associate { table ->
             table.name to db.query("PRAGMA table_info(${table.name})").use { cursor ->
-                buildMap<String, Boolean> {
-                    while (cursor.moveToNext()) put(cursor.getString(1), cursor.getInt(3) == 1)
+                buildMap {
+                    while (cursor.moveToNext()) {
+                        val name = cursor.getString(1)
+                        put(
+                            name,
+                            SyncColumnMeta(
+                                name = name,
+                                type = cursor.getString(2).orEmpty(),
+                                notNull = cursor.getInt(3) == 1,
+                                defaultValue = if (cursor.isNull(4)) null else cursor.getString(4)
+                            )
+                        )
+                    }
                 }
             }
         }
+
+    private fun validate(
+        schemaColumns: Map<String, Map<String, SyncColumnMeta>>,
+        document: GarageSyncDocument
+    ) {
+        require(document.schemaVersion == 1) { "Update the app to sync this garage" }
         document.rows.forEach { (key, row) ->
             val table = garageSyncTables.firstOrNull { it.name == row.table } ?: error("Unsupported sync table")
-            require(key == row.key && row.id.isNotBlank()) { "Invalid sync identity" }
-            row.trackedDistance?.let { distance ->
-                require(row.table == "motorcycles" && distance.baseKm.isFinite() && distance.baseKm >= 0 &&
-                    distance.increments.values.all { it.isFinite() && it >= 0 } && distance.totalKm.isFinite()) {
-                    "Invalid tracked distance"
-                }
-            }
-            val expected = columns.getValue(row.table).filterKeys {
-                !(table.numeric && it == table.keys.single()) && !(table.name == "motorcycles" && it == "isActive")
-            }
-            require(row.fields.keys == expected.keys) { "Incompatible sync columns; update all devices" }
-            row.fields.forEach { (name, field) ->
-                require(field.value is JsonPrimitive) { "Invalid sync value" }
-                require(field.version.clock >= 0 && field.version.clock < Long.MAX_VALUE - 1) { "Invalid sync version" }
-                require(!expected.getValue(name) || field.value != JsonNull) { "Missing required sync value" }
-            }
-            if (!table.numeric) require(identity(table, row.values()) == row.id) { "Sync primary key mismatch" }
+            val expected = GarageSyncSchemaProjection.expectedColumns(table, schemaColumns.getValue(row.table))
+            GarageSyncSchemaProjection.validateRow(table, key, row, expected, ::identity)
         }
     }
 

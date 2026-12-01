@@ -30,5 +30,6 @@ data class LiveTelemetryState(
     val altitudeMeters: Double = 0.0,
     val bearingDeg: Double = 0.0,
     val pitchDeg: Double = 0.0,
-    val crashDetectedEpochMs: Long? = null
+    val crashDetectedEpochMs: Long? = null,
+    val crashCountdownSec: Int? = null
 )

@@ -47,7 +47,7 @@ object DriveSyncScheduler {
 
     fun enqueue(context: Context, afterCurrent: Boolean = false) {
         val prefs = com.motogeek.telemetry.service.TelemetryPreferences(context)
-        if (!prefs.autoSyncGarageAndRoutes && !afterCurrent) return
+        if (!prefs.autoSyncGarageAndRoutes) return
         val email = GoogleAuthManager(context).getSignedInAccount()?.email ?: return
         val current = mutableStatus.value
         if (current.account != email || current.phase !in setOf(DriveSyncPhase.SYNCING, DriveSyncPhase.NEEDS_PERMISSION)) {
@@ -67,19 +67,23 @@ object DriveSyncScheduler {
         val email = GoogleAuthManager(context).getSignedInAccount()?.email ?: return
         val prefs = com.motogeek.telemetry.service.TelemetryPreferences(context)
         val netType = if (prefs.syncWifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED
-        mutableStatus.value = DriveSyncStatus(email, DriveSyncPhase.WAITING)
+        val current = mutableStatus.value
+        if (current.account != email || current.phase != DriveSyncPhase.SYNCING) {
+            mutableStatus.value = DriveSyncStatus(email, DriveSyncPhase.WAITING)
+        }
         val request = OneTimeWorkRequestBuilder<GarageSyncWorker>()
             .setInputData(workDataOf("account" to email))
             .setConstraints(Constraints.Builder().setRequiredNetworkType(netType).build())
             .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
             .build()
-        WorkManager.getInstance(context).enqueueUniqueWork(WORK_NAME, ExistingWorkPolicy.REPLACE, request)
+        WorkManager.getInstance(context).enqueueUniqueWork(WORK_NAME, ExistingWorkPolicy.APPEND_OR_REPLACE, request)
     }
 
     fun report(value: DriveSyncStatus) { mutableStatus.value = value }
 
-    fun cancel(context: Context) {
+    @Synchronized fun cancel(context: Context) {
         pendingChange?.cancel()
+        pendingChange = null
         WorkManager.getInstance(context).cancelUniqueWork(WORK_NAME)
         mutableStatus.value = DriveSyncStatus()
     }

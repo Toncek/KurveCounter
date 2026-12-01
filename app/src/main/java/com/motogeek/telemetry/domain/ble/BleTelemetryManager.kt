@@ -9,9 +9,12 @@ import android.bluetooth.BluetoothGattCharacteristic
 import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
+import android.bluetooth.BluetoothStatusCodes
 import android.bluetooth.le.BluetoothLeScanner
 import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
@@ -24,6 +27,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.UUID
@@ -59,11 +63,19 @@ class BleTelemetryManager(private val context: Context) {
     val snapshot: StateFlow<BleTelemetrySnapshot> = _snapshot.asStateFlow()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val gattLock = Any()
+    private val obdBufferLock = Any()
     private var scanner: BluetoothLeScanner? = null
     private var scanCallback: ScanCallback? = null
+    private var scanTimeoutJob: Job? = null
+    @Volatile
     private var obdGatt: BluetoothGatt? = null
+    @Volatile
     private var obdWriteChar: BluetoothGattCharacteristic? = null
     private var obdPollJob: Job? = null
+    private var descriptorFallbackJob: Job? = null
+    private var obdConsecutiveFailures: Int = 0
+    private var obdNextReconnectAllowedAtMs: Long = 0L
     private val obdBuffer = StringBuilder()
 
     fun hasBlePermissions(): Boolean {
@@ -82,45 +94,108 @@ class BleTelemetryManager(private val context: Context) {
         val adapter = manager.adapter ?: return
         if (!adapter.isEnabled) return
         val leScanner = adapter.bluetoothLeScanner ?: return
+
+        // Always stop any active scan first to avoid leaking ScanCallback registrations.
+        if (scanCallback != null || scanTimeoutJob != null) {
+            stopScanning()
+        }
         scanner = leScanner
+
+        val settings = ScanSettings.Builder()
+            .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+            .build()
 
         val cb = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
                 parseScanResult(result)
             }
+
+            override fun onScanFailed(errorCode: Int) {
+                scanTimeoutJob?.cancel()
+                scanTimeoutJob = null
+                if (scanCallback === this) {
+                    scanCallback = null
+                }
+                _snapshot.update { it.copy(isScanning = false) }
+            }
         }
         scanCallback = cb
-        _snapshot.value = _snapshot.value.copy(isScanning = true)
+        _snapshot.update { it.copy(isScanning = true) }
         try {
-            leScanner.startScan(cb)
-        } catch (_: SecurityException) {
-            _snapshot.value = _snapshot.value.copy(isScanning = false)
+            leScanner.startScan(emptyList<ScanFilter>(), settings, cb)
+            scanTimeoutJob?.cancel()
+            scanTimeoutJob = scope.launch {
+                delay(SCAN_TIMEOUT_MS)
+                stopScanning()
+            }
+        } catch (_: Exception) {
+            scanTimeoutJob?.cancel()
+            scanTimeoutJob = null
+            scanCallback = null
+            _snapshot.update { it.copy(isScanning = false) }
         }
     }
 
     @SuppressLint("MissingPermission")
     fun stopScanning() {
+        scanTimeoutJob?.cancel()
+        scanTimeoutJob = null
         val cb = scanCallback
+        scanCallback = null
         if (cb != null) {
             try {
                 scanner?.stopScan(cb)
-            } catch (_: SecurityException) {}
+            } catch (_: Exception) {}
         }
-        scanCallback = null
-        disconnectObd2()
-        _snapshot.value = _snapshot.value.copy(isScanning = false)
+        _snapshot.update { it.copy(isScanning = false) }
     }
 
     @SuppressLint("MissingPermission")
     fun disconnectObd2() {
+        synchronized(gattLock) {
+            obdConsecutiveFailures = 0
+            obdNextReconnectAllowedAtMs = 0L
+            cleanupObdGattLocked()
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun handleGattDisconnected(gatt: BluetoothGatt) {
+        synchronized(gattLock) {
+            if (obdGatt !== gatt) {
+                try {
+                    gatt.close()
+                } catch (_: Exception) {}
+                return
+            }
+            recordFailureBackoffLocked()
+            cleanupObdGattLocked()
+        }
+    }
+
+    private fun recordFailureBackoffLocked() {
+        obdConsecutiveFailures = (obdConsecutiveFailures + 1).coerceAtMost(5)
+        val backoffMs = (RECONNECT_BASE_BACKOFF_MS shl (obdConsecutiveFailures - 1).coerceAtMost(4))
+            .coerceAtMost(RECONNECT_MAX_BACKOFF_MS)
+        obdNextReconnectAllowedAtMs = System.currentTimeMillis() + backoffMs
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun cleanupObdGattLocked() {
+        descriptorFallbackJob?.cancel()
+        descriptorFallbackJob = null
         obdPollJob?.cancel()
         obdPollJob = null
         obdWriteChar = null
-        try {
-            obdGatt?.disconnect()
-            obdGatt?.close()
-        } catch (_: Exception) {}
+        val gatt = obdGatt
         obdGatt = null
+        synchronized(obdBufferLock) {
+            obdBuffer.clear()
+        }
+        try {
+            gatt?.disconnect()
+            gatt?.close()
+        } catch (_: Exception) {}
     }
 
     @SuppressLint("MissingPermission")
@@ -131,13 +206,14 @@ class BleTelemetryManager(private val context: Context) {
         if (mfg != null && mfg.size() > 0 && (name.contains("TPMS", true) || mfg.keyAt(0) == 0x0100)) {
             val bytes = mfg.valueAt(0) ?: return
             parseTpmsBeaconBytes(bytes, name)?.let { reading ->
-                val current = _snapshot.value
-                val updated = if (reading.wheelLabel.startsWith("F", true)) {
-                    current.copy(frontTpms = reading)
-                } else {
-                    current.copy(rearTpms = reading)
+                _snapshot.update { current ->
+                    val updated = if (reading.wheelLabel.startsWith("F", true)) {
+                        current.copy(frontTpms = reading)
+                    } else {
+                        current.copy(rearTpms = reading)
+                    }
+                    updated.copy(warningMessage = evaluateWarnings(updated))
                 }
-                _snapshot.value = updated.copy(warningMessage = evaluateWarnings(updated))
             }
         }
         val serviceUuids = record.serviceUuids.orEmpty().map { it.uuid.toString().lowercase() }
@@ -146,7 +222,9 @@ class BleTelemetryManager(private val context: Context) {
             name.contains("VEEPEAK", true) ||
             name.contains("VGATE", true) ||
             serviceUuids.any { it.startsWith("0000fff0") || it.startsWith("0000ffe0") || it.startsWith("000018f0") }
-        if (looksLikeObd2 && obdGatt == null && result.device != null) {
+        if (looksLikeObd2 && obdGatt == null && result.device != null &&
+            System.currentTimeMillis() >= obdNextReconnectAllowedAtMs
+        ) {
             connectObd2Device(result.device)
         }
     }
@@ -154,55 +232,120 @@ class BleTelemetryManager(private val context: Context) {
     @SuppressLint("MissingPermission")
     private fun connectObd2Device(device: BluetoothDevice) {
         if (!hasBlePermissions()) return
-        try {
-            obdGatt = device.connectGatt(context, false, object : BluetoothGattCallback() {
-                override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
-                    if (newState == BluetoothProfile.STATE_CONNECTED) {
-                        try { gatt.discoverServices() } catch (_: SecurityException) {}
-                    } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                        disconnectObd2()
-                    }
-                }
-
-                override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
-                    if (status != BluetoothGatt.GATT_SUCCESS) return
-                    val service = gatt.services.firstOrNull { svc ->
-                        val id = svc.uuid.toString().lowercase()
-                        id.startsWith("0000fff0") || id.startsWith("0000ffe0") || id.startsWith("000018f0")
-                    } ?: return
-                    val notifyChar = service.characteristics.firstOrNull {
-                        (it.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0
-                    }
-                    val writeChar = service.characteristics.firstOrNull {
-                        (it.properties and (BluetoothGattCharacteristic.PROPERTY_WRITE or BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE)) != 0
-                    }
-                    obdWriteChar = writeChar
-                    if (notifyChar != null) {
-                        try {
-                            gatt.setCharacteristicNotification(notifyChar, true)
-                            val cccd = notifyChar.getDescriptor(UUID.fromString("00002902-0000-1000-8000-00805f9b34fb"))
-                            if (cccd != null) {
-                                @Suppress("DEPRECATION")
-                                cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-                                @Suppress("DEPRECATION")
-                                gatt.writeDescriptor(cccd)
+        synchronized(gattLock) {
+            if (obdGatt != null || System.currentTimeMillis() < obdNextReconnectAllowedAtMs) return
+            try {
+                val gatt = device.connectGatt(context, false, object : BluetoothGattCallback() {
+                    override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
+                        if (obdGatt !== gatt) {
+                            if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                                try { gatt.close() } catch (_: Exception) {}
                             }
-                        } catch (_: SecurityException) {}
+                            return
+                        }
+                        if (newState == BluetoothProfile.STATE_CONNECTED) {
+                            synchronized(gattLock) {
+                                obdConsecutiveFailures = 0
+                                obdNextReconnectAllowedAtMs = 0L
+                            }
+                            try { gatt.discoverServices() } catch (_: SecurityException) {}
+                        } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                            handleGattDisconnected(gatt)
+                        }
                     }
-                    startObd2Polling(gatt)
-                }
 
-                @Suppress("DEPRECATION")
-                override fun onCharacteristicChanged(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
-                    val chunk = characteristic.value?.toString(Charsets.US_ASCII).orEmpty()
-                    handleObd2Chunk(chunk)
+                    override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
+                        if (status != BluetoothGatt.GATT_SUCCESS || obdGatt !== gatt) return
+                        val service = gatt.services.firstOrNull { svc ->
+                            val id = svc.uuid.toString().lowercase()
+                            id.startsWith("0000fff0") || id.startsWith("0000ffe0") || id.startsWith("000018f0")
+                        } ?: return
+                        val notifyChar = service.characteristics.firstOrNull {
+                            (it.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0
+                        }
+                        val writeChar = service.characteristics.firstOrNull {
+                            (it.properties and (BluetoothGattCharacteristic.PROPERTY_WRITE or BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE)) != 0
+                        }
+                        obdWriteChar = writeChar
+                        if (notifyChar != null) {
+                            try {
+                                gatt.setCharacteristicNotification(notifyChar, true)
+                                val cccd = notifyChar.getDescriptor(CCCD_UUID)
+                                if (cccd != null && writeCccdDescriptor(gatt, cccd)) {
+                                    descriptorFallbackJob?.cancel()
+                                    descriptorFallbackJob = scope.launch {
+                                        delay(DESCRIPTOR_WRITE_TIMEOUT_MS)
+                                        if (obdGatt === gatt && obdPollJob?.isActive != true) {
+                                            startObd2Polling(gatt)
+                                        }
+                                    }
+                                    return
+                                }
+                            } catch (_: SecurityException) {}
+                        }
+                        startObd2Polling(gatt)
+                    }
+
+                    override fun onDescriptorWrite(
+                        gatt: BluetoothGatt,
+                        descriptor: BluetoothGattDescriptor,
+                        status: Int
+                    ) {
+                        if (obdGatt !== gatt || descriptor.uuid != CCCD_UUID) return
+                        descriptorFallbackJob?.cancel()
+                        descriptorFallbackJob = null
+                        if (obdPollJob?.isActive != true) {
+                            startObd2Polling(gatt)
+                        }
+                    }
+
+                    override fun onCharacteristicChanged(
+                        gatt: BluetoothGatt,
+                        characteristic: BluetoothGattCharacteristic,
+                        value: ByteArray
+                    ) {
+                        if (obdGatt !== gatt) return
+                        handleObd2Chunk(value.toString(Charsets.US_ASCII))
+                    }
+
+                    @Suppress("DEPRECATION")
+                    override fun onCharacteristicChanged(
+                        gatt: BluetoothGatt,
+                        characteristic: BluetoothGattCharacteristic
+                    ) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU || obdGatt !== gatt) return
+                        val chunk = characteristic.value?.toString(Charsets.US_ASCII).orEmpty()
+                        handleObd2Chunk(chunk)
+                    }
+                })
+                if (gatt != null) {
+                    obdGatt = gatt
+                } else {
+                    recordFailureBackoffLocked()
                 }
-            })
-        } catch (_: SecurityException) {}
+            } catch (_: SecurityException) {}
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun writeCccdDescriptor(gatt: BluetoothGatt, cccd: BluetoothGattDescriptor): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                gatt.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) == BluetoothStatusCodes.SUCCESS
+            } else {
+                @Suppress("DEPRECATION")
+                cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                @Suppress("DEPRECATION")
+                gatt.writeDescriptor(cccd)
+            }
+        } catch (_: Exception) {
+            false
+        }
     }
 
     @SuppressLint("MissingPermission")
     private fun startObd2Polling(gatt: BluetoothGatt) {
+        if (obdGatt !== gatt) return
         obdPollJob?.cancel()
         obdPollJob = scope.launch {
             sendObdCommand(gatt, "ATE0\r")
@@ -221,34 +364,62 @@ class BleTelemetryManager(private val context: Context) {
     @SuppressLint("MissingPermission")
     private fun sendObdCommand(gatt: BluetoothGatt, cmd: String) {
         val ch = obdWriteChar ?: return
+        val bytes = cmd.toByteArray(Charsets.US_ASCII)
         try {
-            @Suppress("DEPRECATION")
-            ch.value = cmd.toByteArray(Charsets.US_ASCII)
-            @Suppress("DEPRECATION")
-            gatt.writeCharacteristic(ch)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val writeType = if ((ch.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0) {
+                    BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+                } else {
+                    BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                }
+                gatt.writeCharacteristic(ch, bytes, writeType)
+            } else {
+                @Suppress("DEPRECATION")
+                ch.value = bytes
+                @Suppress("DEPRECATION")
+                gatt.writeCharacteristic(ch)
+            }
         } catch (_: Exception) {}
     }
 
     private fun handleObd2Chunk(chunk: String) {
         if (chunk.isEmpty()) return
-        obdBuffer.append(chunk)
-        if (!obdBuffer.contains(">") && !obdBuffer.contains("\r")) return
-        val lines = obdBuffer.toString().split('\r', '\n', '>')
-        obdBuffer.clear()
-        lines.forEach { rawLine ->
-            val line = rawLine.trim()
-            if (line.isBlank()) return@forEach
+        val completedFrames = mutableListOf<String>()
+        synchronized(obdBufferLock) {
+            obdBuffer.append(chunk)
+            var start = 0
+            for (i in 0 until obdBuffer.length) {
+                val c = obdBuffer[i]
+                if (c == '\r' || c == '\n' || c == '>') {
+                    if (i > start) {
+                        val frame = obdBuffer.substring(start, i).trim()
+                        if (frame.isNotEmpty()) {
+                            completedFrames.add(frame)
+                        }
+                    }
+                    start = i + 1
+                }
+            }
+            if (start > 0) {
+                obdBuffer.delete(0, start)
+            }
+            if (obdBuffer.length > 1024) {
+                obdBuffer.clear()
+            }
+        }
+        completedFrames.forEach { line ->
             val parsed = parseObd2AsciiResponse(line) ?: return@forEach
-            val current = _snapshot.value
-            val prev = current.obd2 ?: BleObd2Reading()
-            val merged = BleObd2Reading(
-                coolantTempC = parsed.coolantTempC ?: prev.coolantTempC,
-                batteryVoltageV = parsed.batteryVoltageV ?: prev.batteryVoltageV,
-                engineRpm = parsed.engineRpm ?: prev.engineRpm,
-                updatedAtMs = System.currentTimeMillis()
-            )
-            val updated = current.copy(obd2 = merged)
-            _snapshot.value = updated.copy(warningMessage = evaluateWarnings(updated))
+            _snapshot.update { current ->
+                val prev = current.obd2 ?: BleObd2Reading()
+                val merged = BleObd2Reading(
+                    coolantTempC = parsed.coolantTempC ?: prev.coolantTempC,
+                    batteryVoltageV = parsed.batteryVoltageV ?: prev.batteryVoltageV,
+                    engineRpm = parsed.engineRpm ?: prev.engineRpm,
+                    updatedAtMs = System.currentTimeMillis()
+                )
+                val updated = current.copy(obd2 = merged)
+                updated.copy(warningMessage = evaluateWarnings(updated))
+            }
         }
     }
 
@@ -273,6 +444,12 @@ class BleTelemetryManager(private val context: Context) {
     }
 
     companion object {
+        private const val SCAN_TIMEOUT_MS = 30_000L
+        private const val DESCRIPTOR_WRITE_TIMEOUT_MS = 1_500L
+        private const val RECONNECT_BASE_BACKOFF_MS = 2_000L
+        private const val RECONNECT_MAX_BACKOFF_MS = 30_000L
+        private val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
+
         /**
          * Decodes standard 8-to-18 byte BLE TPMS advertisement payload:
          * byte 0: sensor/wheel index (0/1 = Front, 2/3 = Rear)

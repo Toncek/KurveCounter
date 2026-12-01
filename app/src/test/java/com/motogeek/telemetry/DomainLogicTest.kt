@@ -554,4 +554,129 @@ class DomainLogicTest {
         assertTrue(engine.checkAutoStopTimeout(restartedStopMs + 300_000L, 5.0))
         assertTrue(engine.isAutoStopTriggered)
     }
+
+    @Test
+    fun testMaintenanceEvaluatorUsedBikeBaselineAndBreakInSkipping() {
+        val evaluator = MaintenanceEvaluator()
+        val now = LocalDate.of(2026, 6, 1)
+        val oilTask = MaintenanceTaskEntity(
+            taskId = "STD_ENGINE_OIL",
+            motorcycleId = "bike_used",
+            category = "Engine",
+            taskName = "Engine Oil & Filter",
+            actionType = "Replace",
+            firstBreakInAtKm = 1000.0,
+            intervalKm = 10000.0,
+            intervalMonths = 12,
+            warningThresholdKm = 500.0,
+            warningThresholdDays = 30,
+            oemPartNumbersJson = "[]",
+            notes = ""
+        )
+
+        // Used bike added at 5,000 km (past 1,000 km break-in, below 10,000 km interval): skips break-in, next due = 10,000 km (OK)
+        val usedBike = MotorcycleEntity(
+            id = "bike_used",
+            make = "Yamaha",
+            model = "MT-09",
+            year = 2021,
+            engineDisplacementCc = 890,
+            baseOdometerKm = 5000.0,
+            accumulatedTrackedKm = 0.0,
+            manualAdjustmentOffsetKm = 0.0,
+            technicalSpecsJson = "{}",
+            startDateIso = "2026-01-01",
+            isActive = true
+        )
+        val initialEval = evaluator.evaluate(usedBike, listOf(oilTask), emptyList(), now).single()
+        assertEquals(TaskStatus.OK, initialEval.status)
+        assertEquals(10000.0, initialEval.nextDueOdometerKm!!, 0.01)
+        assertEquals(5000.0, initialEval.remainingKm!!, 0.01)
+
+        // Riding past 12,000 km without logging any service triggers OVERDUE against 10,000 km (not 1,000 km break-in)
+        val overdueBike = usedBike.copy(baseOdometerKm = 12000.0)
+        val overdueEval = evaluator.evaluate(overdueBike, listOf(oilTask), emptyList(), now).single()
+        assertEquals(TaskStatus.OVERDUE, overdueEval.status)
+        assertEquals(10000.0, overdueEval.nextDueOdometerKm!!, 0.01)
+        assertEquals(-2000.0, overdueEval.remainingKm!!, 0.01)
+
+        // Boundary: baseOdometerKm == firstBreakInAtKm also skips break-in
+        val atBreakInBike = usedBike.copy(baseOdometerKm = 1000.0)
+        val atBreakInEval = evaluator.evaluate(atBreakInBike, listOf(oilTask), emptyList(), now).single()
+        assertEquals(TaskStatus.OK, atBreakInEval.status)
+        assertEquals(10000.0, atBreakInEval.nextDueOdometerKm!!, 0.01)
+        assertEquals(9000.0, atBreakInEval.remainingKm!!, 0.01)
+
+        // Below break-in: baseOdometerKm < firstBreakInAtKm still schedules break-in at 1,000 km
+        val preBreakInBike = usedBike.copy(baseOdometerKm = 300.0)
+        val preBreakInEval = evaluator.evaluate(preBreakInBike, listOf(oilTask), emptyList(), now).single()
+        assertEquals(1000.0, preBreakInEval.nextDueOdometerKm!!, 0.01)
+        assertEquals(700.0, preBreakInEval.remainingKm!!, 0.01)
+    }
+
+    @Test
+    fun testMaintenanceEvaluatorNewerZeroKmTimeLogPriorityAndExactTimeProgress() {
+        val evaluator = MaintenanceEvaluator()
+        val bike = MotorcycleEntity(
+            id = "bike_time_log",
+            make = "Honda",
+            model = "CB650R",
+            year = 2022,
+            engineDisplacementCc = 649,
+            baseOdometerKm = 15000.0,
+            accumulatedTrackedKm = 0.0,
+            manualAdjustmentOffsetKm = 0.0,
+            technicalSpecsJson = "{}",
+            startDateIso = "2024-01-01",
+            isActive = true
+        )
+        val brakeFluidTask = MaintenanceTaskEntity(
+            taskId = "STD_BRAKE_FLUID",
+            motorcycleId = bike.id,
+            category = "Brakes",
+            taskName = "Brake Fluid Flush",
+            actionType = "Replace",
+            firstBreakInAtKm = null,
+            intervalKm = null,
+            intervalMonths = 12,
+            warningThresholdKm = null,
+            warningThresholdDays = 30,
+            oemPartNumbersJson = "[]",
+            notes = ""
+        )
+
+        val olderMileageLog = ServiceLogEntity(
+            motorcycleId = bike.id,
+            taskId = "STD_BRAKE_FLUID",
+            serviceTitle = "Brake Fluid Flush",
+            odometerAtServiceKm = 12000.0,
+            performedAtIsoDate = "2024-06-01"
+        )
+        val newerTimeOnlyLog = ServiceLogEntity(
+            motorcycleId = bike.id,
+            taskId = "STD_BRAKE_FLUID",
+            serviceTitle = "Brake Fluid Flush",
+            odometerAtServiceKm = 0.0,
+            performedAtIsoDate = "2026-01-01"
+        )
+
+        // Newer 0.0 km log (2026-01-01) must take precedence over older 12,000 km log (2024-06-01)
+        val eval = evaluator.evaluate(
+            bike,
+            listOf(brakeFluidTask),
+            listOf(olderMileageLog, newerTimeOnlyLog),
+            LocalDate.of(2026, 7, 2)
+        ).single()
+
+        assertEquals(TaskStatus.OK, eval.status)
+        assertEquals(183L, eval.remainingDays)
+        assertEquals(1f - (183f / 365f), eval.progressFraction, 0.0001f)
+
+        // Exact ChronoUnit.DAYS.between(lastDate, nextDueDate) on 1-month Feb interval (28 days)
+        val monthlyTask = brakeFluidTask.copy(taskId = "STD_MONTHLY", intervalMonths = 1)
+        val febBike = bike.copy(startDateIso = "2026-02-01")
+        val febEval = evaluator.evaluate(febBike, listOf(monthlyTask), emptyList(), LocalDate.of(2026, 2, 15)).single()
+        assertEquals(14L, febEval.remainingDays)
+        assertEquals(0.5f, febEval.progressFraction, 0.0001f)
+    }
 }
