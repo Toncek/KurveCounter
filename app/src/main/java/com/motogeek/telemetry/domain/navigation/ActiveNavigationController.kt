@@ -28,6 +28,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -97,10 +98,16 @@ class ActiveNavigationController(
 
     private var lastSpokenInstructionIndex: Int = -1
     private var lastPassiveOffTrackAlertMs: Long = 0L
+    @Volatile
     private var lastGpsLat: Double? = null
+    @Volatile
     private var lastGpsLon: Double? = null
+    @Volatile
     private var lastRecalcAtMs: Long = 0L
+    @Volatile
     private var originalPlannedPoints: List<RoutePoint> = emptyList()
+    @Volatile
+    private var lastRouteProgressIndex: Int = 0
     private var offRouteMutedUntilMs: Long = 0L
     private var offRouteDetectedAtMs: Long = 0L
     private var offRouteCountdownJob: Job? = null
@@ -119,6 +126,7 @@ class ActiveNavigationController(
         val instructions = BrouterRoutingEngine.buildGeometryInstructions(pts)
         val totalDist = computePolylineLengthMeters(pts)
         originalPlannedPoints = pts
+        lastRouteProgressIndex = 0
         offRouteMutedUntilMs = 0L
         offRouteDetectedAtMs = 0L
         offRouteCountdownJob?.cancel()
@@ -168,6 +176,7 @@ class ActiveNavigationController(
         }
         lastSpokenInstructionIndex = -1
         originalPlannedPoints = route.points
+        lastRouteProgressIndex = 0
         offRouteMutedUntilMs = 0L
         offRouteDetectedAtMs = 0L
         offRouteCountdownJob?.cancel()
@@ -199,6 +208,7 @@ class ActiveNavigationController(
         offRouteDetectedAtMs = 0L
         offRouteMutedUntilMs = 0L
         originalPlannedPoints = emptyList()
+        lastRouteProgressIndex = 0
         _state.update {
             ActiveNavigationUiState(
                 isRainLockEnabled = false,
@@ -258,6 +268,7 @@ class ActiveNavigationController(
         if (res.isSuccess) {
             val newRoute = res.getOrThrow()
             originalPlannedPoints = newRoute.points
+            lastRouteProgressIndex = 0
             _state.update {
                 it.copy(
                     isRecalculating = false,
@@ -339,7 +350,12 @@ class ActiveNavigationController(
             return
         }
 
-        val (offTrackM, nearestIdx) = GeoUtils.minDistanceToPolylineMeters(lat, lon, cur.routePoints)
+        val (offTrackM, nearestIdx) = findNearestPointMonotonic(
+            lat = lat,
+            lon = lon,
+            routePoints = cur.routePoints,
+            offTrackThresholdMeters = prefs.offTrackAlertMeters.toDouble()
+        )
         val remainingPts = cur.routePoints.drop(nearestIdx)
         val remainingDistM = computePolylineLengthMeters(remainingPts)
         val estSpeedMs = max(speedKmh / 3.6, 12.0)
@@ -654,6 +670,7 @@ class ActiveNavigationController(
                 16.6
             }
             val totalDur = (totalDist / avgSpeedMs).toLong().coerceAtLeast(1L)
+            lastRouteProgressIndex = 0
             _state.update {
                 it.copy(
                     isRecalculating = false,
@@ -687,6 +704,7 @@ class ActiveNavigationController(
         if (res.isSuccess) {
             val route = res.getOrThrow()
             originalPlannedPoints = route.points
+            lastRouteProgressIndex = 0
             _state.update {
                 it.copy(
                     isRecalculating = false,
@@ -726,6 +744,69 @@ class ActiveNavigationController(
 
     fun resetTrip2() {
         _state.update { it.copy(trip2Km = 0.0) }
+    }
+
+    fun shutdown() {
+        offRouteCountdownJob?.cancel()
+        offRouteCountdownJob = null
+        scope.cancel()
+        voiceSpeaker.shutdown()
+    }
+
+    private fun findNearestPointMonotonic(
+        lat: Double,
+        lon: Double,
+        routePoints: List<RoutePoint>,
+        offTrackThresholdMeters: Double
+    ): Pair<Double, Int> {
+        if (routePoints.isEmpty()) return Double.MAX_VALUE to -1
+        if (routePoints.size == 1) {
+            return GeoUtils.minDistanceToPolylineMeters(lat, lon, routePoints)
+        }
+
+        val lastIdx = routePoints.lastIndex
+        val progressIdx = lastRouteProgressIndex.coerceIn(0, lastIdx)
+        val backSlack = if (routePoints.size >= 10) 3 else 0
+        val winStart = (progressIdx - backSlack).coerceIn(0, lastIdx - 1)
+        val maxForwardSteps = if (routePoints.size < 6) {
+            (routePoints.size / 2).coerceAtLeast(1)
+        } else {
+            (routePoints.size / 3).coerceAtLeast(2)
+        }
+        val maxWinEnd = (progressIdx + maxForwardSteps).coerceAtMost(lastIdx)
+        var winEnd = (progressIdx + 1).coerceAtMost(lastIdx)
+        var forwardDist = 0.0
+        var i = progressIdx
+        while (i < maxWinEnd) {
+            forwardDist += GeoUtils.distanceMeters(
+                routePoints[i].latitude, routePoints[i].longitude,
+                routePoints[i + 1].latitude, routePoints[i + 1].longitude
+            )
+            winEnd = i + 1
+            if (forwardDist >= 2_000.0 && (winEnd - progressIdx) >= minOf(4, maxForwardSteps)) {
+                break
+            }
+            i++
+        }
+        if (winEnd <= winStart) {
+            winEnd = (winStart + 1).coerceAtMost(lastIdx)
+        }
+
+        val window = routePoints.subList(winStart, winEnd + 1)
+        val (winDist, relIdx) = GeoUtils.minDistanceToPolylineMeters(lat, lon, window)
+        val winAbsIdx = (winStart + relIdx).coerceIn(0, lastIdx)
+
+        if (winDist <= offTrackThresholdMeters) {
+            lastRouteProgressIndex = maxOf(progressIdx, winAbsIdx)
+            return winDist to winAbsIdx
+        }
+
+        val (fullDist, fullIdx) = GeoUtils.minDistanceToPolylineMeters(lat, lon, routePoints)
+        if (fullDist <= offTrackThresholdMeters) {
+            lastRouteProgressIndex = maxOf(progressIdx, fullIdx.coerceIn(0, lastIdx))
+            return fullDist to fullIdx
+        }
+        return if (fullDist < winDist) fullDist to fullIdx else winDist to winAbsIdx
     }
 
     private suspend fun persistState(remainingOverride: List<RoutePoint>? = null) {

@@ -12,14 +12,18 @@ import com.motogeek.telemetry.service.NetworkCheckResult
 import com.motogeek.telemetry.service.NetworkPolicyGuard
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.job
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -1128,6 +1132,7 @@ assign initialcost = if motoaccess then borderpenalty else 1000000
 object BrouterSegmentManager {
     private const val BASE_URL = "https://brouter.de/brouter/segments4/"
     private const val LOOKUPS_URL = "https://brouter.de/brouter/profiles2/lookups.dat"
+    private const val USER_AGENT = "KurveCounter/1.0 (Android)"
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS)
@@ -1240,7 +1245,8 @@ object BrouterSegmentManager {
         BrouterAssetInstaller.ensureInstalled(context)
         val lookups = File(BrouterAssetInstaller.profilesDir(context), "lookups.dat")
         if (!lookups.exists() || lookups.length() == 0L) {
-            downloadLookupsDat(context)
+            val lookupsRes = downloadLookupsDat(context)
+            if (lookupsRes.isFailure) return
         }
         val segName = rd5FilenameFor(lat, lon)
         val segFile = File(BrouterAssetInstaller.segmentsDir(context), segName)
@@ -1265,7 +1271,14 @@ object BrouterSegmentManager {
         val lookups = File(BrouterAssetInstaller.profilesDir(context), "lookups.dat")
         if (!lookups.exists() || lookups.length() == 0L) {
             _routingStatus.value = "Downloading BRouter lookups.dat…"
-            downloadLookupsDat(context)
+            val lookupsRes = downloadLookupsDat(context)
+            if (lookupsRes.isFailure) {
+                _routingStatus.value = null
+                return@withLock Result.failure(
+                    lookupsRes.exceptionOrNull()
+                        ?: IllegalStateException("Failed to download lookups.dat")
+                )
+            }
         }
         val segDir = BrouterAssetInstaller.segmentsDir(context)
         val required = requiredRd5FilesForWaypoints(waypoints)
@@ -1334,6 +1347,7 @@ object BrouterSegmentManager {
                     httpClient = httpClient,
                     url = "$BASE_URL$filename",
                     partFile = tmpFile,
+                    userAgent = USER_AGENT,
                     forceRedownload = forceRedownload,
                     onProgress = { downloaded, total ->
                         val frac = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
@@ -1401,7 +1415,10 @@ object BrouterSegmentManager {
             val tmpFile = File(BrouterAssetInstaller.profilesDir(context), "lookups.dat.part")
             updateState("lookups.dat", Rd5DownloadState("lookups.dat", isDownloading = true))
             try {
-                val req = Request.Builder().url(LOOKUPS_URL).build()
+                val req = Request.Builder()
+                    .url(LOOKUPS_URL)
+                    .header("User-Agent", USER_AGENT)
+                    .build()
                 httpClient.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) {
                         val err = "HTTP ${resp.code} downloading lookups.dat"
@@ -1414,12 +1431,22 @@ object BrouterSegmentManager {
                     }
                 }
                 if (outFile.exists()) outFile.delete()
-                tmpFile.renameTo(outFile)
+                if (!tmpFile.renameTo(outFile)) {
+                    tmpFile.copyTo(outFile, overwrite = true)
+                    tmpFile.delete()
+                }
+                if (!outFile.exists() || outFile.length() == 0L) {
+                    throw IOException("Failed to finalize lookups.dat")
+                }
                 updateState(
                     "lookups.dat",
                     Rd5DownloadState("lookups.dat", isDownloading = false, progressFraction = 1f, bytesDownloaded = outFile.length(), totalBytes = outFile.length())
                 )
                 Result.success(outFile)
+            } catch (ce: CancellationException) {
+                tmpFile.delete()
+                updateState("lookups.dat", Rd5DownloadState("lookups.dat", isDownloading = false))
+                throw ce
             } catch (e: Exception) {
                 tmpFile.delete()
                 updateState("lookups.dat", Rd5DownloadState("lookups.dat", isDownloading = false, error = e.message))
@@ -1472,6 +1499,7 @@ class BrouterRoutingEngine(private val context: Context) {
 
         // Route sequentially per chunk (each leg <= 120 km air distance)
         for (i in 0 until chunkedWaypoints.size - 1) {
+            currentCoroutineContext().ensureActive()
             val fromWp = chunkedWaypoints[i]
             val toWp = chunkedWaypoints[i + 1]
             val chunkRes = routingConcurrencySemaphore.withPermit {
@@ -1582,7 +1610,7 @@ class BrouterRoutingEngine(private val context: Context) {
         return File(dir, "trekking.brf")
     }
 
-    private fun routeSinglePair(
+    private suspend fun routeSinglePair(
         fromWp: RouteWaypoint,
         toWp: RouteWaypoint,
         profileFile: File,
@@ -1591,6 +1619,7 @@ class BrouterRoutingEngine(private val context: Context) {
         avoidBorders: Boolean = false,
         nogoZones: List<NogoZone> = emptyList()
     ): Result<OsmTrack> {
+        var engine: RoutingEngine? = null
         return try {
             val ctx = RoutingContext().apply {
                 localFunction = profileFile.absolutePath
@@ -1602,43 +1631,71 @@ class BrouterRoutingEngine(private val context: Context) {
                 if (avoidBorders) {
                     keyValues = hashMapOf("avoid_borders" to "1")
                 }
-                if (nogoZones.isNotEmpty()) {
-                    val nodes = nogoZones.mapIndexed { idx, zone ->
-                        OsmNodeNamed().apply {
-                            ilat = ((zone.latitude + 90.0) * 1_000_000.0).toInt()
-                            ilon = ((zone.longitude + 180.0) * 1_000_000.0).toInt()
+                val validNogoZones = nogoZones.filter {
+                    it.latitude.isFinite() && it.longitude.isFinite() &&
+                        it.latitude in -90.0..90.0 && it.longitude in -180.0..180.0 &&
+                        it.radiusMeters.isFinite() && it.radiusMeters > 0.0
+                }
+                if (validNogoZones.isNotEmpty()) {
+                    val nodes = validNogoZones.mapIndexed { idx, zone ->
+                        toOsmNode(zone.latitude, zone.longitude, "nogo_border_$idx").apply {
                             radius = zone.radiusMeters
                             isNogo = true
                             nogoWeight = Double.NaN
-                            name = "nogo_border_$idx"
                         }
                     }
                     RoutingContext.prepareNogoPoints(nodes)
                     // prepareNogoPoints defaults non-"nogo<int>" names to 20m, so restore exact radiusMeters
                     nodes.forEachIndexed { idx, node ->
-                        node.radius = nogoZones[idx].radiusMeters
+                        node.radius = validNogoZones[idx].radiusMeters
                     }
                     nogopoints = nodes
                 }
             }
             val n1 = toOsmNode(fromWp.latitude, fromWp.longitude, fromWp.name.ifBlank { "Start" })
             val n2 = toOsmNode(toWp.latitude, toWp.longitude, toWp.name.ifBlank { "Via" })
-            val engine = RoutingEngine(null, null, segDir, listOf(n1, n2), ctx, RoutingEngine.BROUTER_ENGINEMODE_ROUTING)
-            engine.quite = true
-            engine.doRun(60_000L)
-            val err = engine.errorMessage
-            val track = engine.foundTrack
+            val createdEngine = RoutingEngine(null, null, segDir, listOf(n1, n2), ctx, RoutingEngine.BROUTER_ENGINEMODE_ROUTING).apply {
+                quite = true
+            }
+            engine = createdEngine
+            val completed = withTimeoutOrNull(65_000L) {
+                val cancelHandle = currentCoroutineContext().job.invokeOnCompletion { cause ->
+                    if (cause != null) {
+                        createdEngine.terminate()
+                    }
+                }
+                try {
+                    currentCoroutineContext().ensureActive()
+                    createdEngine.doRun(60_000L)
+                    true
+                } finally {
+                    cancelHandle.dispose()
+                }
+            }
+            currentCoroutineContext().ensureActive()
+            if (completed == null) {
+                createdEngine.terminate()
+                return Result.failure(IllegalStateException("BRouter routing timed out"))
+            }
+            val err = createdEngine.errorMessage
+            val track = createdEngine.foundTrack
             if (track != null && !track.nodes.isNullOrEmpty()) {
                 Result.success(track)
             } else {
                 Result.failure(IllegalStateException(err ?: "BRouter failed to find route"))
             }
+        } catch (ce: CancellationException) {
+            engine?.terminate()
+            throw ce
         } catch (t: Throwable) {
             Result.failure(t)
         }
     }
 
     private fun toOsmNode(lat: Double, lon: Double, label: String): OsmNodeNamed {
+        require(lat.isFinite() && lon.isFinite() && lat in -90.0..90.0 && lon in -180.0..180.0) {
+            "Invalid coordinate ($lat, $lon) for BRouter node '$label'"
+        }
         return OsmNodeNamed().apply {
             name = label
             ilat = ((lat + 90.0) * 1_000_000.0).toInt()
@@ -1666,7 +1723,7 @@ class BrouterRoutingEngine(private val context: Context) {
 
     companion object {
         const val MAX_CHUNK_AIR_KM = 120.0
-        private val routingConcurrencySemaphore = Semaphore(2)
+        private val routingConcurrencySemaphore = Semaphore(1)
 
         /**
          * Splits any waypoint leg whose great-circle air distance exceeds [maxAirKm] (default 120 km)

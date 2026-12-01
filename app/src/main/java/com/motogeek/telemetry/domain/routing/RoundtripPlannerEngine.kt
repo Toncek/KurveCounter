@@ -1333,7 +1333,8 @@ class RoundtripPlannerEngine(
                 val detourWaypoints = insertDetourPoisIntoCircularWaypoints(
                     baseWaypoints = chosenWaypoints,
                     routePoints = baseRoutePoints,
-                    detourPoisWithIndex = detours
+                    detourPoisWithIndex = detours,
+                    loopRadiusKm = computeTargetLoopRadiusKm(targetKm)
                 )
                 val detourRes = routePlannerEngine.planRouteForStyle(
                     waypoints = detourWaypoints,
@@ -1346,10 +1347,20 @@ class RoundtripPlannerEngine(
 
                 val detourRoute = detourRes.getOrThrow()
                 val detourKm = detourRoute.distanceMeters / 1000.0
+                val detourSplitIdx = LoopOverlapAnalyzer.findOutboundSplitIndex(
+                    points = detourRoute.points,
+                    anchorLat = null,
+                    anchorLon = null
+                )
+                val detourOverlapPct = LoopOverlapAnalyzer.computeOutboundReturnOverlapPercent(
+                    points = detourRoute.points,
+                    splitIndex = detourSplitIdx
+                )
                 val borderOk = !avoidBorders || detourRoute.borderAnalysis?.crossesBorder != true || currCrosses
                 val withinTol = isWithinDistanceTolerance(detourKm, targetKm)
                 val shortDetour = (detourKm - baseKm) <= maxDetourBudgetKm
-                if (!borderOk || !withinTol || !shortDetour) return false
+                val overlapOk = !LoopOverlapAnalyzer.exceedsOverlapLimit(detourOverlapPct)
+                if (!borderOk || !withinTol || !shortDetour || !overlapOk) return false
 
                 chosenStops = detours.map { (poi, _) ->
                     val (distToBaseKm, _) = distanceToPolylineKm(poi.latitude, poi.longitude, baseRoutePoints)
@@ -1361,11 +1372,8 @@ class RoundtripPlannerEngine(
                 }
                 chosenRoute = detourRoute
                 chosenWaypoints = detourRoute.waypoints.ifEmpty { detourWaypoints }
-                splitIdx = LoopOverlapAnalyzer.findOutboundSplitIndex(
-                    points = chosenRoute.points,
-                    anchorLat = null,
-                    anchorLon = null
-                )
+                splitIdx = detourSplitIdx
+                overlapPct = detourOverlapPct
                 return true
             }
 
@@ -1987,6 +1995,7 @@ class RoundtripPlannerEngine(
             "viewpoint", "cafe", "café", "restaurant", "sights", "sight",
             "attraction", "poi", "point of interest", "food", "fuel", "parking"
         )
+        private val UTILITY_POI_REGEX = Regex("\\b(atm|fuel|parking|hospital|clinic|pharmacy|repair|supermarket)\\b")
 
         fun isWithinDistanceTolerance(
             actualKm: Double,
@@ -2168,11 +2177,7 @@ class RoundtripPlannerEngine(
                 append(poi.localName).append(' ')
                 append(poi.englishName.orEmpty())
             }.lowercase(Locale.ROOT)
-            if (containsAny(
-                    catAndName,
-                    "fuel", "parking", "atm", "hospital", "clinic", "pharmacy", "repair", "supermarket"
-                )
-            ) {
+            if (UTILITY_POI_REGEX.containsMatchIn(catAndName)) {
                 return WorthyPoiDecision(
                     isWorthy = false,
                     score = 0.0,
@@ -2185,28 +2190,6 @@ class RoundtripPlannerEngine(
                 append(catAndName).append(' ')
                 append(poi.description.orEmpty())
             }.lowercase(Locale.ROOT)
-            val hasScenicKeyword = containsAny(
-                fullDescriptor,
-                "viewpoint", "lookout", "panorama", "scenic", "vyhliad", "rozhľad", "rozhlad",
-                "temple", "wat", "shrine", "sanctuary", "place_of_worship", "place of worship",
-                "monastery", "abbey", "pagoda", "cathedral", "basilica", "church", "chapel",
-                "waterfall", "vodopád", "vodopad", "cascade", "gorge", "canyon", "tiesňava", "roklina",
-                "castle", "fortress", "chateau", "citadel", "ruins", "ruin", "hrad", "zámok", "zamok",
-                "peak", "mountain", "pass", "saddle", "volcano", "ridge", "sedlo", "štít", "stit", "vrch",
-                "sights", "pamiatk", "monument", "memorial", "attraction", "historic", "museum", "heritage", "lake", "cave"
-            )
-            if (!hasScenicKeyword && containsAny(
-                    fullDescriptor,
-                    "fuel", "parking", "atm", "hospital", "clinic", "pharmacy", "repair", "supermarket"
-                )
-            ) {
-                return WorthyPoiDecision(
-                    isWorthy = false,
-                    score = 0.0,
-                    distanceToRouteKm = distanceToRouteKm,
-                    reason = "Utility POI excluded"
-                )
-            }
 
             val baseScore = scoreScenicPoi(poi)
             val proximityBonus = (1.0 - (distanceToRouteKm / maxCorridorKm).coerceIn(0.0, 1.0)) * 15.0
@@ -2327,12 +2310,14 @@ class RoundtripPlannerEngine(
 
         /**
          * Inserts worthy detour POIs into [baseWaypoints] ordered along [routePoints], dropping any
-         * intermediate shaping point within 3.0 km of an inserted POI to prevent zigzags.
+         * intermediate shaping point within a loop-scaled radius (`0.5..3.0` km) of an inserted POI
+         * while preserving monotonic loop ordering across shaping waypoints.
          */
         fun insertDetourPoisIntoCircularWaypoints(
             baseWaypoints: List<RouteWaypoint>,
             routePoints: List<RoutePoint>,
-            detourPoisWithIndex: List<Pair<PoiResultItem, Int>>
+            detourPoisWithIndex: List<Pair<PoiResultItem, Int>>,
+            loopRadiusKm: Double? = null
         ): List<RouteWaypoint> {
             if (baseWaypoints.size < 2 || detourPoisWithIndex.isEmpty()) return baseWaypoints
             val startWp = baseWaypoints.first()
@@ -2343,31 +2328,81 @@ class RoundtripPlannerEngine(
                 emptyList()
             }
 
+            val effectiveLoopRadiusKm = if (loopRadiusKm != null && loopRadiusKm.isFinite() && loopRadiusKm > 0.0) {
+                loopRadiusKm
+            } else {
+                val maxWpDistKm = baseWaypoints.maxOfOrNull {
+                    GeoUtils.distanceMeters(startWp.latitude, startWp.longitude, it.latitude, it.longitude) / 1000.0
+                } ?: 0.0
+                val maxPtDistKm = routePoints.maxOfOrNull {
+                    GeoUtils.distanceMeters(startWp.latitude, startWp.longitude, it.latitude, it.longitude) / 1000.0
+                } ?: 0.0
+                maxOf(maxWpDistKm, maxPtDistKm) / 2.0
+            }
+            val dropRadiusKm = minOf(3.0, maxOf(0.5, effectiveLoopRadiusKm * 0.35))
+
             data class IndexedWaypoint(
                 val waypoint: RouteWaypoint,
                 val routeIndex: Int,
-                val sortOrder: Int
+                val sequenceOrder: Int,
+                val sortGroup: Int
             )
 
             val merged = mutableListOf<IndexedWaypoint>()
             val maxRouteIdx = (routePoints.size - 1).coerceAtLeast(0)
+            val interiorMinIdx = if (routePoints.size > 2) 1 else 0
+            val interiorMaxIdx = if (routePoints.size > 2) maxRouteIdx - 1 else maxRouteIdx
+
+            val cumDist = if (routePoints.size >= 2) {
+                RouteTerrainClassifier.buildCumulativeDistances(routePoints)
+            } else {
+                DoubleArray(0)
+            }
+            val totalRouteMeters = cumDist.lastOrNull() ?: 0.0
+            var monotonicCursor = interiorMinIdx
 
             intermediateWps.forEachIndexed { idx, wp ->
+                val routeIdx = if (routePoints.size > 2) {
+                    val expectedFrac = (idx + 1).toDouble() / (intermediateWps.size + 1).toDouble()
+                    val searchStart = monotonicCursor.coerceIn(interiorMinIdx, interiorMaxIdx)
+                    val remainingAfter = (intermediateWps.size - 1 - idx).coerceAtLeast(0)
+                    val searchEnd = (interiorMaxIdx - remainingAfter).coerceAtLeast(searchStart)
+                    var bestIdx = searchStart
+                    var bestCost = Double.MAX_VALUE
+                    for (k in searchStart..searchEnd) {
+                        val pt = routePoints[k]
+                        val distM = GeoUtils.distanceMeters(wp.latitude, wp.longitude, pt.latitude, pt.longitude)
+                        val fracPenaltyM = if (totalRouteMeters > 0.0) {
+                            abs((cumDist[k] / totalRouteMeters) - expectedFrac) * (totalRouteMeters * 0.15)
+                        } else {
+                            0.0
+                        }
+                        val cost = distM + fracPenaltyM
+                        if (cost < bestCost) {
+                            bestCost = cost
+                            bestIdx = k
+                        }
+                    }
+                    monotonicCursor = (bestIdx + 1).coerceAtMost(interiorMaxIdx)
+                    bestIdx
+                } else if (routePoints.isNotEmpty()) {
+                    idx.coerceIn(0, maxRouteIdx)
+                } else {
+                    idx
+                }
+
                 val nearDetour = wp.isShapingPoint && detourPoisWithIndex.any { (poi, _) ->
-                    (GeoUtils.distanceMeters(wp.latitude, wp.longitude, poi.latitude, poi.longitude) / 1000.0) < 3.0
+                    (GeoUtils.distanceMeters(wp.latitude, wp.longitude, poi.latitude, poi.longitude) / 1000.0) < dropRadiusKm
                 }
                 if (!nearDetour) {
-                    val routeIdx = if (routePoints.isNotEmpty()) {
-                        distanceToPolylineKm(wp.latitude, wp.longitude, routePoints).second.coerceIn(0, maxRouteIdx)
-                    } else {
-                        idx
-                    }
-                    merged.add(IndexedWaypoint(wp, routeIdx, 0))
+                    merged.add(IndexedWaypoint(wp, routeIdx, idx, 0))
                 }
             }
 
             detourPoisWithIndex.forEachIndexed { idx, (poi, rawRouteIdx) ->
-                val clampedIdx = if (routePoints.isNotEmpty()) {
+                val clampedIdx = if (routePoints.size > 2) {
+                    rawRouteIdx.coerceIn(interiorMinIdx, interiorMaxIdx)
+                } else if (routePoints.isNotEmpty()) {
                     rawRouteIdx.coerceIn(0, maxRouteIdx)
                 } else {
                     idx
@@ -2380,11 +2415,15 @@ class RoundtripPlannerEngine(
                     isShapingPoint = false,
                     iconCategory = poi.category.takeIf { it.isNotBlank() }
                 )
-                merged.add(IndexedWaypoint(wp, clampedIdx, 1 + idx))
+                merged.add(IndexedWaypoint(wp, clampedIdx, idx, 1))
             }
 
             val orderedMiddle = merged
-                .sortedWith(compareBy<IndexedWaypoint> { it.routeIndex }.thenBy { it.sortOrder })
+                .sortedWith(
+                    compareBy<IndexedWaypoint> { it.routeIndex }
+                        .thenBy { it.sortGroup }
+                        .thenBy { it.sequenceOrder }
+                )
                 .map { it.waypoint }
 
             return listOf(startWp) + orderedMiddle + listOf(endWp)
@@ -2487,7 +2526,7 @@ class RoundtripPlannerEngine(
                 matchedScenic = true
             }
 
-            if (!matchedScenic && containsAny(descriptor, "fuel", "parking", "hospital", "clinic", "pharmacy", "repair", "atm")) {
+            if (!matchedScenic && UTILITY_POI_REGEX.containsMatchIn(descriptor)) {
                 score -= 25.0
             }
 

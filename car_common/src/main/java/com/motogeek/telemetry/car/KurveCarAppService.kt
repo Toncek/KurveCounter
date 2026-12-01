@@ -56,7 +56,12 @@ import java.time.ZonedDateTime
 import java.util.Locale
 
 private fun localizedCarContext(base: Context, langCode: String): Context {
-    val locale = Locale.forLanguageTag(if (langCode.equals("sk", true)) "sk" else "en")
+    val tag = when {
+        langCode.equals("th", ignoreCase = true) -> "th"
+        langCode.equals("sk", ignoreCase = true) -> "sk"
+        else -> "en"
+    }
+    val locale = Locale.forLanguageTag(tag)
     val config = Configuration(base.resources.configuration).apply { setLocale(locale) }
     return base.createConfigurationContext(config)
 }
@@ -579,6 +584,25 @@ object CarNavigationNotificationHelper {
     @Volatile
     private var lastPostedAtMs: Long = 0L
 
+    @Volatile
+    private var channelCreated: Boolean = false
+
+    private fun ensureChannel(manager: NotificationManager, locCtx: Context) {
+        if (channelCreated) return
+        synchronized(this) {
+            if (channelCreated) return
+            if (manager.getNotificationChannel(CHANNEL_ID) == null) {
+                val channel = NotificationChannel(
+                    CHANNEL_ID,
+                    locCtx.getString(R.string.car_nav_channel_name),
+                    NotificationManager.IMPORTANCE_HIGH
+                )
+                manager.createNotificationChannel(channel)
+            }
+            channelCreated = true
+        }
+    }
+
     fun postOrUpdate(context: Context, snap: CarNavSnapshot) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
@@ -596,12 +620,7 @@ object CarNavigationNotificationHelper {
         lastPostedAtMs = now
 
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        val channel = NotificationChannel(
-            CHANNEL_ID,
-            locCtx.getString(R.string.car_nav_channel_name),
-            NotificationManager.IMPORTANCE_HIGH
-        )
-        manager.createNotificationChannel(channel)
+        ensureChannel(manager, locCtx)
 
         val mapped = CarManeuverMapper.mapTurn(snap.turnType)
         val extender = CarAppExtender.Builder()

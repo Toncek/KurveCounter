@@ -4,13 +4,14 @@ import com.motogeek.telemetry.domain.routing.GeoUtils
 import com.motogeek.telemetry.domain.routing.PolylineCodec
 import com.motogeek.telemetry.domain.routing.RoutePoint
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -21,16 +22,13 @@ import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import okhttp3.Call
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.net.URLEncoder
-import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.roundToLong
@@ -356,15 +354,11 @@ class OsmFreeSearchClient(
     private val diskWriteLock = Any()
     private val prefetchLock = Any()
     private val inFlightPrefetchCoords = mutableListOf<Pair<Double, Double>>()
-    private val nominatimMutex = Mutex()
-
-    @Volatile
-    private var lastNominatimCallMs: Long = 0L
 
     private suspend fun <T> withNominatimThrottle(block: () -> T): T = nominatimMutex.withLock {
         val last = lastNominatimCallMs
-        if (last > 0L) {
-            val elapsed = System.currentTimeMillis() - last
+        if (last != Long.MIN_VALUE) {
+            val elapsed = monotonicNowMs() - last
             if (elapsed in 0 until NOMINATIM_MIN_INTERVAL_MS) {
                 delay(NOMINATIM_MIN_INTERVAL_MS - elapsed)
             }
@@ -372,8 +366,22 @@ class OsmFreeSearchClient(
         try {
             block()
         } finally {
-            lastNominatimCallMs = System.currentTimeMillis()
+            lastNominatimCallMs = monotonicNowMs()
         }
+    }
+
+    private suspend fun <T> withPhotonThrottle(block: () -> T): T = photonSemaphore.withPermit {
+        photonPaceMutex.withLock {
+            val last = lastPhotonCallMs
+            if (last != Long.MIN_VALUE) {
+                val elapsed = monotonicNowMs() - last
+                if (elapsed in 0 until PHOTON_MIN_INTERVAL_MS) {
+                    delay(PHOTON_MIN_INTERVAL_MS - elapsed)
+                }
+            }
+            lastPhotonCallMs = monotonicNowMs()
+        }
+        block()
     }
     private val cache = object : LinkedHashMap<String, PoiCacheEntry>(MAX_CACHE_ENTRIES, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, PoiCacheEntry>?): Boolean =
@@ -1272,7 +1280,7 @@ class OsmFreeSearchClient(
                     )
                     if (wildcardOverpassQuery.isNotEmpty()) {
                         launch(Dispatchers.IO) {
-                            val raw = executeOverpassParallelRace(wildcardOverpassQuery)
+                            val raw = executeOverpassSequentialFailover(wildcardOverpassQuery)
                             if (!raw.isNullOrBlank()) {
                                 val parsed = parseOverpassWildcardResponse(
                                     rawJson = raw,
@@ -1431,15 +1439,21 @@ class OsmFreeSearchClient(
                 .header("Accept", "application/json")
                 .header("Accept-Language", acceptLang)
                 .build()
-            httpClient.newCall(req).execute().use { resp ->
-                if (resp.isSuccessful) {
-                    val label = parsePhotonReverseResponse(resp.body?.string().orEmpty())
-                    if (!label.isNullOrBlank()) {
-                        putCache(revKey, ReverseCacheEntry(label = label, timestampMs = clockMs()))
-                        return@withContext label
+            val label = withPhotonThrottle {
+                httpClient.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        parsePhotonReverseResponse(resp.body?.string().orEmpty())
+                    } else {
+                        null
                     }
                 }
             }
+            if (!label.isNullOrBlank()) {
+                putCache(revKey, ReverseCacheEntry(label = label, timestampMs = clockMs()))
+                return@withContext label
+            }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
         }
 
@@ -1684,7 +1698,7 @@ class OsmFreeSearchClient(
                 }
                 launch(Dispatchers.IO) {
                     val query = buildOverpassNearbyQuery(category, centerLat, centerLon, primaryOverpassRadius)
-                    val raw = executeOverpassParallelRace(query)
+                    val raw = executeOverpassSequentialFailover(query)
                     if (!raw.isNullOrBlank()) {
                         val parsed = parseOverpassResponse(
                             rawJson = raw,
@@ -1698,7 +1712,7 @@ class OsmFreeSearchClient(
                 }
             }
 
-            // Step 3: Local-language Nominatim + wider Overpass race when close sources yielded < 4 POIs
+            // Step 3: Local-language Nominatim + wider Overpass failover when close sources yielded < 4 POIs
             if (collected.size < 4) {
                 val countryCode = countryCodeResolver?.invoke(centerLat, centerLon)
                 val localKeyword = resolveSearchQueriesForLocation(
@@ -1721,7 +1735,7 @@ class OsmFreeSearchClient(
             }
             if (collected.size < (safeLimit / 2).coerceAtLeast(25) && maxRadius > 45_000) {
                 val widerQuery = buildOverpassNearbyQuery(category, centerLat, centerLon, maxRadius)
-                val widerRaw = executeOverpassParallelRace(widerQuery)
+                val widerRaw = executeOverpassSequentialFailover(widerQuery)
                 if (!widerRaw.isNullOrBlank()) {
                     val parsed = parseOverpassResponse(
                         rawJson = widerRaw,
@@ -1817,7 +1831,7 @@ class OsmFreeSearchClient(
                 }
             }
 
-            // Stage 2: Combined Overpass parallel race when online, merged with Stage 1 local items
+            // Stage 2: Combined Overpass sequential mirror failover when online, merged with Stage 1 local items
             if (isOnlineAllowedProvider()) {
                 val query = buildCombinedCategoriesOverpassQuery(
                     categories = missingCategories,
@@ -1826,7 +1840,7 @@ class OsmFreeSearchClient(
                     radiusMeters = safeRadius
                 )
                 if (query.isNotBlank()) {
-                    val raw = executeOverpassParallelRace(query)
+                    val raw = executeOverpassSequentialFailover(query)
                     if (!raw.isNullOrBlank()) {
                         val resolvedByCategory = parseCombinedOverpassResponse(
                             rawJson = raw,
@@ -1990,41 +2004,37 @@ class OsmFreeSearchClient(
             var anyOnlineSourceSucceeded = false
 
             coroutineScope {
-                // Source 2a: Overpass parallel mirror race
+                // Source 2a: Overpass sequential mirror failover (rate-limited, one batch at a time)
                 launch(Dispatchers.IO) {
                     val batches = targetCategories.chunked(4)
                     var overpassSucceeded = false
                     var overpassCount = 0
-                    coroutineScope {
-                        for ((ptLat, ptLon) in samplePoints) {
-                            launch(Dispatchers.IO) {
-                                for (batch in batches) {
-                                    val query = buildCombinedCategoriesOverpassQuery(batch, ptLat, ptLon, subRadius)
-                                    if (query.isBlank()) continue
-                                    val raw = executeOverpassParallelRace(query)
-                                    if (!raw.isNullOrBlank()) {
-                                        val parsed = parseCombinedOverpassResponse(raw, batch, ptLat, ptLon)
-                                        val newlyAppendedCats = LinkedHashSet<OsmPoiCategory>()
-                                        val batchItemsByCat = mutableMapOf<OsmPoiCategory, List<PoiResultItem>>()
-                                        for ((cat, items) in parsed) {
-                                            val within = filterToRadius(items)
-                                            if (within.isNotEmpty()) {
-                                                batchItemsByCat[cat] = within
-                                                newlyAppendedCats += cat
-                                            }
-                                        }
-                                        collectMutex.withLock {
-                                            overpassSucceeded = true
-                                            anyOnlineSourceSucceeded = true
-                                            for ((cat, within) in batchItemsByCat) {
-                                                rawByCategory.getValue(cat) += within
-                                                overpassCount += within.size
-                                            }
-                                            if (newlyAppendedCats.isNotEmpty()) {
-                                                sourcesUsed.add("Overpass")
-                                                persistIncrementalCategories(newlyAppendedCats)
-                                            }
-                                        }
+                    for ((ptLat, ptLon) in samplePoints) {
+                        for (batch in batches) {
+                            val query = buildCombinedCategoriesOverpassQuery(batch, ptLat, ptLon, subRadius)
+                            if (query.isBlank()) continue
+                            val raw = executeOverpassSequentialFailover(query)
+                            if (!raw.isNullOrBlank()) {
+                                val parsed = parseCombinedOverpassResponse(raw, batch, ptLat, ptLon)
+                                val newlyAppendedCats = LinkedHashSet<OsmPoiCategory>()
+                                val batchItemsByCat = mutableMapOf<OsmPoiCategory, List<PoiResultItem>>()
+                                for ((cat, items) in parsed) {
+                                    val within = filterToRadius(items)
+                                    if (within.isNotEmpty()) {
+                                        batchItemsByCat[cat] = within
+                                        newlyAppendedCats += cat
+                                    }
+                                }
+                                collectMutex.withLock {
+                                    overpassSucceeded = true
+                                    anyOnlineSourceSucceeded = true
+                                    for ((cat, within) in batchItemsByCat) {
+                                        rawByCategory.getValue(cat) += within
+                                        overpassCount += within.size
+                                    }
+                                    if (newlyAppendedCats.isNotEmpty()) {
+                                        sourcesUsed.add("Overpass")
+                                        persistIncrementalCategories(newlyAppendedCats)
                                     }
                                 }
                             }
@@ -2041,38 +2051,25 @@ class OsmFreeSearchClient(
                     }
                 }
 
-                // Source 2b: Bounded Nominatim
+                // Source 2b: Bounded Nominatim (sequentially throttled via companion mutex)
                 launch(Dispatchers.IO) {
                     val perCat = targetCategories.associateWith { mutableListOf<PoiResultItem>() }
                     var nomCount = 0
-                    val perPointLock = Mutex()
-                    coroutineScope {
-                        for ((ptLat, ptLon) in samplePoints) {
-                            launch(Dispatchers.IO) {
-                                for (catChunk in targetCategories.chunked(4)) {
-                                    coroutineScope {
-                                        for (cat in catChunk) {
-                                            launch(Dispatchers.IO) {
-                                                val nomItems = executeBoundedNominatim(
-                                                    query = cat.fallbackQuery,
-                                                    centerLat = ptLat,
-                                                    centerLon = ptLon,
-                                                    radiusMeters = subRadius,
-                                                    limit = 25,
-                                                    routePolyline = emptyList(),
-                                                    categoryLabelOverride = cat.label(false)
-                                                )
-                                                val within = filterToRadius(nomItems)
-                                                if (within.isNotEmpty()) {
-                                                    perPointLock.withLock {
-                                                        perCat.getValue(cat) += within
-                                                        nomCount += within.size
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
+                    for ((ptLat, ptLon) in samplePoints) {
+                        for (cat in targetCategories) {
+                            val nomItems = executeBoundedNominatim(
+                                query = cat.fallbackQuery,
+                                centerLat = ptLat,
+                                centerLon = ptLon,
+                                radiusMeters = subRadius,
+                                limit = 25,
+                                routePolyline = emptyList(),
+                                categoryLabelOverride = cat.label(false)
+                            )
+                            val within = filterToRadius(nomItems)
+                            if (within.isNotEmpty()) {
+                                perCat.getValue(cat) += within
+                                nomCount += within.size
                             }
                         }
                     }
@@ -2096,36 +2093,32 @@ class OsmFreeSearchClient(
                     }
                 }
 
-                // Source 2c: Photon (&osm_tag=...)
+                // Source 2c: Photon (&osm_tag=..., bounded concurrency)
                 launch(Dispatchers.IO) {
                     val perCat = targetCategories.associateWith { mutableListOf<PoiResultItem>() }
                     var photonSucceeded = false
                     var photonCount = 0
                     val perPointLock = Mutex()
-                    coroutineScope {
-                        for ((ptLat, ptLon) in samplePoints) {
-                            launch(Dispatchers.IO) {
-                                for (catChunk in targetCategories.chunked(4)) {
-                                    coroutineScope {
-                                        for (cat in catChunk) {
-                                            launch(Dispatchers.IO) {
-                                                val (photonItems, err) = executePhotonSearch(
-                                                    query = cat.fallbackQuery,
-                                                    nearLat = ptLat,
-                                                    nearLon = ptLon,
-                                                    limit = 25,
-                                                    osmTag = "${cat.overpassTagKey}:${cat.overpassTagValue}",
-                                                    categoryLabelOverride = cat.label(false)
-                                                )
-                                                val within = filterToRadius(photonItems)
-                                                if (err == null || within.isNotEmpty()) {
-                                                    perPointLock.withLock {
-                                                        if (err == null) photonSucceeded = true
-                                                        if (within.isNotEmpty()) {
-                                                            perCat.getValue(cat) += within
-                                                            photonCount += within.size
-                                                        }
-                                                    }
+                    for ((ptLat, ptLon) in samplePoints) {
+                        for (catChunk in targetCategories.chunked(2)) {
+                            coroutineScope {
+                                for (cat in catChunk) {
+                                    launch(Dispatchers.IO) {
+                                        val (photonItems, err) = executePhotonSearch(
+                                            query = cat.fallbackQuery,
+                                            nearLat = ptLat,
+                                            nearLon = ptLon,
+                                            limit = 25,
+                                            osmTag = "${cat.overpassTagKey}:${cat.overpassTagValue}",
+                                            categoryLabelOverride = cat.label(false)
+                                        )
+                                        val within = filterToRadius(photonItems)
+                                        if (err == null || within.isNotEmpty()) {
+                                            perPointLock.withLock {
+                                                if (err == null) photonSucceeded = true
+                                                if (within.isNotEmpty()) {
+                                                    perCat.getValue(cat) += within
+                                                    photonCount += within.size
                                                 }
                                             }
                                         }
@@ -2362,7 +2355,7 @@ class OsmFreeSearchClient(
                     corridorMeters = safeCorridor
                 )
                 if (overpassQl != null) {
-                    val raw = executeOverpassParallelRace(overpassQl)
+                    val raw = executeOverpassSequentialFailover(overpassQl)
                     if (!raw.isNullOrBlank()) {
                         val parsed = parseOverpassResponse(
                             rawJson = raw,
@@ -2413,72 +2406,48 @@ class OsmFreeSearchClient(
         Result.success(fullMerged.take(safeLimit))
     }
 
-    private suspend fun executeOverpassParallelRace(overpassQuery: String): String? {
+    private suspend fun executeOverpassSequentialFailover(overpassQuery: String): String? {
         if (!isOnlineAllowedProvider() || OVERPASS_MIRRORS.isEmpty()) return null
-        return coroutineScope {
-            val winner = CompletableDeferred<String?>()
-            val activeCalls = Collections.synchronizedList(mutableListOf<Call>())
-            val remaining = AtomicInteger(OVERPASS_MIRRORS.size)
-
-            val jobs = OVERPASS_MIRRORS.map { mirrorUrl ->
-                launch(Dispatchers.IO) {
-                    try {
-                        if (winner.isCompleted) return@launch
-                        val body = FormBody.Builder()
-                            .add("data", overpassQuery)
-                            .build()
-                        val req = Request.Builder()
-                            .url(mirrorUrl)
-                            .header("User-Agent", USER_AGENT)
-                            .header("Accept", "*/*")
-                            .post(body)
-                            .build()
-                        val call = httpClient.newCall(req)
-                        activeCalls.add(call)
-                        if (winner.isCompleted) {
-                            call.cancel()
-                            return@launch
-                        }
-                        call.execute().use { resp ->
-                            if (resp.isSuccessful) {
-                                val payload = resp.body?.string().orEmpty()
-                                if (payload.contains("\"elements\"") && winner.complete(payload)) {
-                                    synchronized(activeCalls) {
-                                        activeCalls.forEach { other ->
-                                            if (other !== call) other.cancel()
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    } catch (e: Exception) {
-                        if (e is CancellationException) throw e
-                    } finally {
-                        if (remaining.decrementAndGet() == 0 && !winner.isCompleted) {
-                            winner.complete(null)
-                        }
+        return overpassSemaphore.withPermit {
+            for (mirrorUrl in OVERPASS_MIRRORS) {
+                val last = lastOverpassCallMs
+                if (last != Long.MIN_VALUE) {
+                    val elapsed = monotonicNowMs() - last
+                    if (elapsed in 0 until OVERPASS_MIN_INTERVAL_MS) {
+                        delay(OVERPASS_MIN_INTERVAL_MS - elapsed)
                     }
                 }
-            }
-
-            try {
-                val result = winner.await()
-                synchronized(activeCalls) {
-                    activeCalls.forEach { it.cancel() }
+                try {
+                    val body = FormBody.Builder()
+                        .add("data", overpassQuery)
+                        .build()
+                    val req = Request.Builder()
+                        .url(mirrorUrl)
+                        .header("User-Agent", USER_AGENT)
+                        .header("Accept", "*/*")
+                        .post(body)
+                        .build()
+                    val payload = httpClient.newCall(req).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            resp.body?.string().orEmpty().takeIf { it.contains("\"elements\"") }
+                        } else {
+                            null
+                        }
+                    }
+                    if (payload != null) return@withPermit payload
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Fail over sequentially to the next Overpass mirror
+                } finally {
+                    lastOverpassCallMs = monotonicNowMs()
                 }
-                jobs.forEach { it.cancel() }
-                result
-            } catch (t: Throwable) {
-                synchronized(activeCalls) {
-                    activeCalls.forEach { it.cancel() }
-                }
-                jobs.forEach { it.cancel() }
-                throw t
             }
+            null
         }
     }
 
-    private fun executePhotonCategorySearch(
+    private suspend fun executePhotonCategorySearch(
         category: OsmPoiCategory,
         centerLat: Double,
         centerLon: Double,
@@ -2497,7 +2466,7 @@ class OsmFreeSearchClient(
         return items.filter { (it.distanceMeters ?: Double.MAX_VALUE) <= maxPhotonDist }
     }
 
-    private fun executePhotonSearch(
+    private suspend fun executePhotonSearch(
         query: String,
         nearLat: Double?,
         nearLon: Double?,
@@ -2522,19 +2491,23 @@ class OsmFreeSearchClient(
                 .header("Accept", "application/json")
                 .header("Accept-Language", acceptLanguageHeader(countryCode))
                 .build()
-            httpClient.newCall(req).execute().use { resp ->
-                if (resp.isSuccessful) {
-                    val body = resp.body?.string().orEmpty()
-                    parsePhotonSearchResponse(
-                        rawJson = body,
-                        nearLat = nearLat,
-                        nearLon = nearLon,
-                        categoryLabelOverride = categoryLabelOverride
-                    ) to null
-                } else {
-                    emptyList<PoiResultItem>() to IllegalStateException("Photon HTTP ${resp.code}")
+            withPhotonThrottle {
+                httpClient.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val body = resp.body?.string().orEmpty()
+                        parsePhotonSearchResponse(
+                            rawJson = body,
+                            nearLat = nearLat,
+                            nearLon = nearLon,
+                            categoryLabelOverride = categoryLabelOverride
+                        ) to null
+                    } else {
+                        emptyList<PoiResultItem>() to IllegalStateException("Photon HTTP ${resp.code}")
+                    }
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             emptyList<PoiResultItem>() to e
         }
@@ -2696,6 +2669,25 @@ class OsmFreeSearchClient(
         const val DEFAULT_DISK_CACHE_MB = 256
         const val REGIONAL_SEARCH_RADIUS_METERS = 500_000
         private const val NOMINATIM_MIN_INTERVAL_MS = 1_150L
+        private const val OVERPASS_MIN_INTERVAL_MS = 400L
+        private const val PHOTON_MIN_INTERVAL_MS = 200L
+        private val nominatimMutex = Mutex()
+        @Volatile
+        private var lastNominatimCallMs: Long = Long.MIN_VALUE
+        private val overpassSemaphore = Semaphore(1)
+        @Volatile
+        private var lastOverpassCallMs: Long = Long.MIN_VALUE
+        private val photonSemaphore = Semaphore(2)
+        private val photonPaceMutex = Mutex()
+        @Volatile
+        private var lastPhotonCallMs: Long = Long.MIN_VALUE
+
+        private fun monotonicNowMs(): Long = try {
+            val rt = android.os.SystemClock.elapsedRealtime()
+            if (rt > 0L) rt else System.nanoTime() / 1_000_000L
+        } catch (_: Throwable) {
+            System.nanoTime() / 1_000_000L
+        }
         private const val MAX_WARM_LOAD_TILES = 60
         private const val TILE_BUCKET_SLACK_METERS = 600.0
         private const val PREFETCH_DEDUP_DISTANCE_METERS = 3_000.0

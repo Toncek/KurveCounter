@@ -4093,4 +4093,169 @@ class NavigationAndVehicleFeaturesTest {
         engine.processGps(wallMs, 15.0, true, 90.0, true, 48.201, 17.201)
         assertEquals(54.0, engine.currentSpeedKmh, 0.1)
     }
+
+    @Test
+    fun testEvaluatePoiWorthinessAllowsAtmosphereAndHospitalityScenicPois() {
+        val atmosphereViewpoint = PoiResultItem(
+            id = "poi_atmosphere",
+            name = "Atmosphere Panorama Viewpoint",
+            category = "Viewpoint",
+            address = "Bratislava",
+            latitude = 48.18,
+            longitude = 17.11,
+            source = PoiLayerSource.OSM_FREE_SEARCH,
+            rating = 4.6
+        )
+        val hospitalityCastle = PoiResultItem(
+            id = "poi_hospitality",
+            name = "Hospitality Heritage Castle",
+            category = "Sights",
+            address = "Carpathians",
+            latitude = 48.22,
+            longitude = 17.18,
+            source = PoiLayerSource.OSM_FREE_SEARCH,
+            wikipediaTag = "en:Hospitality_Castle"
+        )
+        val actualAtm = PoiResultItem(
+            id = "poi_atm",
+            name = "City ATM",
+            category = "ATM",
+            address = "Center",
+            latitude = 48.15,
+            longitude = 17.12,
+            source = PoiLayerSource.OSM_FREE_SEARCH
+        )
+        val actualHospital = PoiResultItem(
+            id = "poi_hospital",
+            name = "Regional Hospital",
+            category = "Hospital",
+            address = "Center",
+            latitude = 48.16,
+            longitude = 17.13,
+            source = PoiLayerSource.OSM_FREE_SEARCH
+        )
+
+        assertTrue(RoundtripPlannerEngine.evaluatePoiWorthiness(atmosphereViewpoint, 0.5, 4.0).isWorthy)
+        assertTrue(RoundtripPlannerEngine.evaluatePoiWorthiness(hospitalityCastle, 0.6, 4.0).isWorthy)
+        assertFalse(RoundtripPlannerEngine.evaluatePoiWorthiness(actualAtm, 0.2, 4.0).isWorthy)
+        assertFalse(RoundtripPlannerEngine.evaluatePoiWorthiness(actualHospital, 0.2, 4.0).isWorthy)
+    }
+
+    @Test
+    fun testSmall25KmLoopRetainsShapingPointsAndPreservesOrderOnDetourInsert() {
+        val startLat = 48.1486
+        val startLon = 17.1077
+        val smallWps = RoundtripPlannerEngine.buildCircularLoopWaypoints(
+            startLat = startLat,
+            startLon = startLon,
+            targetDistanceKm = 25,
+            directionBearingDeg = 45.0,
+            clockwise = true
+        )
+        assertEquals(5, smallWps.size)
+        val syntheticRoute = smallWps.map { RoutePoint(it.latitude, it.longitude) }
+
+        // Midpoint between Loop Point 1 and Loop Point 2 (~2.1 km from each on a 25 km loop):
+        // scaled drop radius (~1.04 km) must NOT drop either shaping point.
+        val midLat = (smallWps[1].latitude + smallWps[2].latitude) / 2.0
+        val midLon = (smallWps[1].longitude + smallWps[2].longitude) / 2.0
+        val midPoi = PoiResultItem(
+            id = "mid_scenic",
+            name = "Mid Loop Viewpoint",
+            category = "Viewpoint",
+            address = "",
+            latitude = midLat,
+            longitude = midLon,
+            source = PoiLayerSource.OSM_FREE_SEARCH,
+            rating = 4.7
+        )
+        val midMerged = RoundtripPlannerEngine.insertDetourPoisIntoCircularWaypoints(
+            baseWaypoints = smallWps,
+            routePoints = syntheticRoute,
+            detourPoisWithIndex = listOf(midPoi to 1)
+        )
+        assertEquals("Start", midMerged.first().name)
+        assertEquals("Return to Start", midMerged.last().name)
+        assertEquals(3, midMerged.count { it.isShapingPoint })
+        assertTrue(midMerged.any { it.name == "Mid Loop Viewpoint" && !it.isShapingPoint })
+
+        // POI close to Loop Point 1 (~0.3 km away) drops only Loop Point 1 and retains Loop Points 2 & 3
+        val nearWp1Poi = PoiResultItem(
+            id = "near_wp1",
+            name = "Forest Lookout",
+            category = "Viewpoint",
+            address = "",
+            latitude = smallWps[1].latitude + 0.0025,
+            longitude = smallWps[1].longitude,
+            source = PoiLayerSource.OSM_FREE_SEARCH,
+            rating = 4.8
+        )
+        val nearMerged = RoundtripPlannerEngine.insertDetourPoisIntoCircularWaypoints(
+            baseWaypoints = smallWps,
+            routePoints = syntheticRoute,
+            detourPoisWithIndex = listOf(nearWp1Poi to 1)
+        )
+        assertEquals(2, nearMerged.count { it.isShapingPoint })
+        assertTrue(nearMerged.any { it.name == "Loop Point 2" })
+        assertTrue(nearMerged.any { it.name == "Loop Point 3" })
+
+        // Even with start/return overlap near Loop Point 1, shaping points preserve monotonic order
+        val overlappedRoute = listOf(
+            RoutePoint(smallWps[0].latitude, smallWps[0].longitude),
+            RoutePoint(smallWps[1].latitude + 0.001, smallWps[1].longitude),
+            RoutePoint(smallWps[2].latitude, smallWps[2].longitude),
+            RoutePoint(smallWps[3].latitude, smallWps[3].longitude),
+            RoutePoint(smallWps[1].latitude, smallWps[1].longitude), // return leg swings right over Loop Point 1
+            RoutePoint(smallWps[4].latitude, smallWps[4].longitude)
+        )
+        val ordered = RoundtripPlannerEngine.insertDetourPoisIntoCircularWaypoints(
+            baseWaypoints = smallWps,
+            routePoints = overlappedRoute,
+            detourPoisWithIndex = listOf(midPoi to 2)
+        )
+        val shapingNames = ordered.filter { it.isShapingPoint }.map { it.name }
+        assertEquals(listOf("Loop Point 1", "Loop Point 2", "Loop Point 3"), shapingNames)
+    }
+
+    @Test
+    fun testStopInsertionPlannerNeverPlacesStopAfterDestination() {
+        val navWps = listOf(
+            NavWaypointState("w0", 48.0, 17.0, "Start", isReached = true),
+            NavWaypointState("w1", 48.1, 17.0, "Mid"),
+            NavWaypointState("w2", 48.2, 17.0, "End")
+        )
+        // Stop located slightly beyond End (w2): OPTIMAL_DETOUR must still insert BEFORE End
+        val pastEndStop = NavWaypointState("stop_past_end", 48.205, 17.0, "Cafe Past End")
+
+        val optimal = StopInsertionPlanner.insertStop(
+            waypoints = navWps,
+            currentIndex = 1,
+            newStop = pastEndStop,
+            strategy = StopInsertStrategy.OPTIMAL_DETOUR,
+            currentLat = 48.05,
+            currentLon = 17.0
+        )
+        assertEquals("w2", optimal.last().id)
+        assertEquals("stop_past_end", optimal[optimal.size - 2].id)
+
+        val atLastOptimal = StopInsertionPlanner.insertStop(
+            waypoints = navWps,
+            currentIndex = 2,
+            newStop = pastEndStop,
+            strategy = StopInsertStrategy.OPTIMAL_DETOUR,
+            currentLat = 48.15,
+            currentLon = 17.0
+        )
+        assertEquals("w2", atLastOptimal.last().id)
+        assertEquals("stop_past_end", atLastOptimal[atLastOptimal.size - 2].id)
+
+        val outOfBoundsNext = StopInsertionPlanner.insertStop(
+            waypoints = navWps,
+            currentIndex = 10,
+            newStop = pastEndStop,
+            strategy = StopInsertStrategy.INSERT_NEXT
+        )
+        assertEquals("w2", outOfBoundsNext.last().id)
+        assertEquals("stop_past_end", outOfBoundsNext[outOfBoundsNext.size - 2].id)
+    }
 }

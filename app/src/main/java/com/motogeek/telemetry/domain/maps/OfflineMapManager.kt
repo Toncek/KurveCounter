@@ -362,8 +362,16 @@ class OfflineMapManager(private val context: Context) {
         }
     }
 
-    private val mapsforgeTileServer: MapsforgeTileServer by lazy {
+    private val mapsforgeTileServerLazy = lazy {
         MapsforgeTileServer(context.applicationContext)
+    }
+
+    private val mapsforgeTileServer: MapsforgeTileServer by mapsforgeTileServerLazy
+
+    fun shutdown() {
+        if (mapsforgeTileServerLazy.isInitialized()) {
+            mapsforgeTileServer.shutdown()
+        }
     }
 
     val poiExtractor: MapsforgePoiExtractor by lazy {
@@ -524,7 +532,7 @@ class OfflineMapManager(private val context: Context) {
     private fun findBestLocalOfflineSourceId(): String? {
         getActiveMapsforgeFile()?.let { return "OFFLINE_MAPSFORGE:${it.name}" }
         val localEntries = listLocalMapEntries()
-        localEntries.firstOrNull { it.kind == "MAPSFORGE" }?.let { return "OFFLINE_MAPSFORGE:${it.name}" }
+        localEntries.firstOrNull { it.kind == "MAPSFORGE_MAP" }?.let { return "OFFLINE_MAPSFORGE:${it.name}" }
         localEntries.firstOrNull { it.kind == "TILEPACK" }?.let { return "OFFLINE_TILEPACK:${it.name}" }
         listNativePackManifests().firstOrNull { it.isComplete || it.completedBytes > 0L }?.let {
             return "OFFLINE_NATIVE_PACK:${it.regionId}"
@@ -1018,6 +1026,12 @@ class OfflineMapManager(private val context: Context) {
                     IllegalArgumentException("'$fileName' is not a valid Mapsforge binary OSM .map file (expected 'mapsforge binary OSM' header).")
                 )
             }
+            if ((kind == "PMTILES" || kind == "SRTM_PMTILES") && !isValidPmtilesFile(tmpFile)) {
+                tmpFile.delete()
+                return@withContext Result.failure(
+                    IllegalArgumentException("'$fileName' is not a valid PMTiles archive (expected 'PMTiles' magic header).")
+                )
+            }
             if (destFile.exists()) destFile.delete()
             if (!tmpFile.renameTo(destFile)) {
                 tmpFile.copyTo(destFile, overwrite = true)
@@ -1495,18 +1509,11 @@ class OfflineMapManager(private val context: Context) {
                 ).map { it }
             }
             MapStyleBuilder.SOURCE_OSM_STANDARD -> {
-                val packId = "${slug}_osm_standard"
-                downloadRasterTilePack(
-                    id = "AREA_$packId",
-                    packId = packId,
-                    title = "$regionName (OSM Standard)",
-                    north = north,
-                    south = south,
-                    east = east,
-                    west = west,
-                    tileUrlTemplates = listOf("https://tile.openstreetmap.org/{z}/{x}/{y}.png"),
-                    forceRedownload = forceRedownload
-                ).map { it }
+                Result.failure(
+                    IllegalArgumentException(
+                        "Bulk offline tile downloads from tile.openstreetmap.org are not permitted under the OSM Tile Usage Policy. Use OpenFreeMap vector packs or a Mapsforge .map file instead."
+                    )
+                )
             }
             MapStyleBuilder.SOURCE_OPENFREEMAP_BRIGHT,
             MapStyleBuilder.SOURCE_OPENFREEMAP_POSITRON,
@@ -2574,7 +2581,9 @@ class OfflineMapManager(private val context: Context) {
                         return Result.success(Unit)
                     }
                     if (seenActive && !pack.isActive) {
-                        return Result.success(Unit)
+                        return Result.failure(
+                            IllegalStateException("Offline region $regionName paused or stopped before completion")
+                        )
                     }
                 } else {
                     if (seenPack) {

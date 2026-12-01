@@ -12,6 +12,7 @@ import android.hardware.display.VirtualDisplay
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.Settings
 import android.view.Surface
 import android.view.TextureView
 import android.view.View
@@ -98,40 +99,44 @@ class CarMapContainer(
         if (attachedOverlay || presentation != null) return
         val w = widthPx.coerceAtLeast(1)
         val h = heightPx.coerceAtLeast(1)
-        try {
-            val params = WindowManager.LayoutParams(
-                w,
-                h,
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                    WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
-                PixelFormat.TRANSLUCENT
-            )
-            windowManager.addView(rootContainer, params)
-            attachedOverlay = true
-        } catch (_: Exception) {
-            // Standard MapLibre Android Auto fallback: VirtualDisplay + Presentation attaches TextureView to a real window
+        if (Settings.canDrawOverlays(context)) {
             try {
-                val vd = displayManager.createVirtualDisplay(
-                    "KurveCarMapDisplay",
+                val params = WindowManager.LayoutParams(
                     w,
                     h,
-                    dpi.coerceAtLeast(160),
-                    null,
-                    DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
+                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                        WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                        WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+                    PixelFormat.TRANSLUCENT
                 )
-                virtualDisplay = vd
-                val pres = Presentation(context.applicationContext, vd.display)
-                pres.setContentView(rootContainer)
-                pres.show()
-                presentation = pres
+                windowManager.addView(rootContainer, params)
+                attachedOverlay = true
+                return
             } catch (_: Exception) {
-                val wSpec = View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY)
-                val hSpec = View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY)
-                rootContainer.measure(wSpec, hSpec)
-                rootContainer.layout(0, 0, w, h)
+                // Fall back to VirtualDisplay + Presentation below
             }
+        }
+        // Standard MapLibre Android Auto fallback: VirtualDisplay + Presentation attaches TextureView to a real window
+        try {
+            val vd = displayManager.createVirtualDisplay(
+                "KurveCarMapDisplay",
+                w,
+                h,
+                dpi.coerceAtLeast(160),
+                null,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
+            )
+            virtualDisplay = vd
+            val pres = Presentation(context.applicationContext, vd.display)
+            pres.setContentView(rootContainer)
+            pres.show()
+            presentation = pres
+        } catch (_: Exception) {
+            val wSpec = View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY)
+            val hSpec = View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY)
+            rootContainer.measure(wSpec, hSpec)
+            rootContainer.layout(0, 0, w, h)
         }
     }
 

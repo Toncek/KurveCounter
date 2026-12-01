@@ -140,17 +140,18 @@ object StopInsertionPlanner {
         currentLon: Double? = null
     ): List<NavWaypointState> {
         if (waypoints.isEmpty()) return listOf(newStop)
-        val safeCurr = currentIndex.coerceIn(0, waypoints.size)
+        val maxInsertIdx = if (waypoints.size >= 2) waypoints.size - 1 else waypoints.size
+        val safeCurr = currentIndex.coerceIn(0, maxInsertIdx)
         if (strategy == StopInsertStrategy.INSERT_NEXT || safeCurr >= waypoints.size - 1) {
-            val insertAt = min(safeCurr, waypoints.size)
+            val insertAt = min(safeCurr, maxInsertIdx)
             return waypoints.toMutableList().apply { add(insertAt, newStop) }
         }
 
-        // Optimal Detour: evaluate inserting between every pair of remaining waypoints
+        // Optimal Detour: evaluate inserting between remaining waypoints before the final destination
         var bestIndex = safeCurr
         var bestDeltaMeters = Double.MAX_VALUE
 
-        for (idx in safeCurr..waypoints.size) {
+        for (idx in safeCurr until waypoints.size) {
             val prevLat: Double
             val prevLon: Double
             if (idx == safeCurr && currentLat != null && currentLon != null) {
@@ -164,17 +165,13 @@ object StopInsertionPlanner {
                 prevLon = newStop.longitude
             }
 
-            val delta = if (idx < waypoints.size) {
-                val next = waypoints[idx]
-                val baseDist = if (idx > 0 || (currentLat != null && currentLon != null)) {
-                    GeoUtils.distanceMeters(prevLat, prevLon, next.latitude, next.longitude)
-                } else 0.0
-                val viaStop = GeoUtils.distanceMeters(prevLat, prevLon, newStop.latitude, newStop.longitude) +
-                    GeoUtils.distanceMeters(newStop.latitude, newStop.longitude, next.latitude, next.longitude)
-                viaStop - baseDist
-            } else {
-                GeoUtils.distanceMeters(prevLat, prevLon, newStop.latitude, newStop.longitude)
-            }
+            val next = waypoints[idx]
+            val baseDist = if (idx > 0 || (currentLat != null && currentLon != null)) {
+                GeoUtils.distanceMeters(prevLat, prevLon, next.latitude, next.longitude)
+            } else 0.0
+            val viaStop = GeoUtils.distanceMeters(prevLat, prevLon, newStop.latitude, newStop.longitude) +
+                GeoUtils.distanceMeters(newStop.latitude, newStop.longitude, next.latitude, next.longitude)
+            val delta = viaStop - baseDist
 
             if (delta < bestDeltaMeters) {
                 bestDeltaMeters = delta
@@ -182,6 +179,6 @@ object StopInsertionPlanner {
             }
         }
 
-        return waypoints.toMutableList().apply { add(bestIndex, newStop) }
+        return waypoints.toMutableList().apply { add(bestIndex.coerceAtMost(maxInsertIdx), newStop) }
     }
 }

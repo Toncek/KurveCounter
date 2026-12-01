@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="car_app_title">KurveCounter</string>
+    <string name="car_nav_channel_name">การนำทาง Android Auto</string>
+    <string name="car_permission_needed">ต้องอนุญาตสิทธิ์ตำแหน่งบนโทรศัพท์ของคุณเพื่อนำทาง</string>
+    <string name="car_sim_mode">โหมดจำลองสาธิต</string>
+    <string name="car_sim_mode_review">โหมดจำลองสาธิต (รีวิว)</string>
+    <string name="car_stop_sim_mode">หยุดโหมดจำลองสาธิต</string>
+    <string name="car_follow_route">ไปตามเส้นทาง</string>
+    <string name="car_continue">ไปต่อ</string>
+    <string name="car_destination">จุดหมายปลายทาง</string>
+    <string name="car_poi_short">จุดสนใจ</string>
+    <string name="car_stop_nav">หยุด</string>
+    <string name="car_recenter">จัดกึ่งกลาง</string>
+    <string name="car_saved_routes">เส้นทางที่บันทึกไว้</string>
+    <string name="car_saved_routes_sub">เลือกเส้นทางที่ซิงค์ไว้</string>
+    <string name="car_poi_search">จุดสนใจใกล้เคียง</string>
+    <string name="car_poi_search_sub">ร้านกาแฟ ปั๊มน้ำมัน จุดชมวิว</string>
+    <string name="car_no_saved_routes">ยังไม่มีเส้นทางที่บันทึกไว้</string>
+    <string name="car_no_poi">ไม่พบจุดสนใจ</string>
+    <string name="car_voice_destination">จุดหมายด้วยเสียง</string>
+</resources>

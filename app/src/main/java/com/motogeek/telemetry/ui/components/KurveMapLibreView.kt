@@ -1,6 +1,8 @@
 package com.motogeek.telemetry.ui.components
 
+import android.content.ComponentCallbacks2
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.RectF
 import android.view.MotionEvent
@@ -63,6 +65,9 @@ import org.maplibre.android.style.sources.RasterDemSource
 import org.maplibre.android.style.sources.TileSet
 import org.maplibre.android.style.sources.VectorSource
 import org.maplibre.geojson.Point
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 import kotlin.math.abs
@@ -144,6 +149,32 @@ private class FollowCameraTracker {
     var lastIs3d: Boolean = false
 }
 
+private class MapListenerRegistry {
+    var map: MapLibreMap? = null
+    var onCameraMove: MapLibreMap.OnCameraMoveListener? = null
+    var onCameraIdle: MapLibreMap.OnCameraIdleListener? = null
+    var onCameraMoveStarted: MapLibreMap.OnCameraMoveStartedListener? = null
+    var onMapClick: MapLibreMap.OnMapClickListener? = null
+    var onMapLongClick: MapLibreMap.OnMapLongClickListener? = null
+
+    fun unregisterAll() {
+        val targetMap = map
+        if (targetMap != null) {
+            onCameraMove?.let { runCatching { targetMap.removeOnCameraMoveListener(it) } }
+            onCameraIdle?.let { runCatching { targetMap.removeOnCameraIdleListener(it) } }
+            onCameraMoveStarted?.let { runCatching { targetMap.removeOnCameraMoveStartedListener(it) } }
+            onMapClick?.let { runCatching { targetMap.removeOnMapClickListener(it) } }
+            onMapLongClick?.let { runCatching { targetMap.removeOnMapLongClickListener(it) } }
+        }
+        onCameraMove = null
+        onCameraIdle = null
+        onCameraMoveStarted = null
+        onMapClick = null
+        onMapLongClick = null
+        map = null
+    }
+}
+
 private const val EMPTY_FC = """{"type":"FeatureCollection","features":[]}"""
 
 private val KURVE_CUSTOM_LAYER_IDS = setOf(
@@ -222,7 +253,9 @@ fun KurveMapLibreView(
     var loadedStyle by remember { mutableStateOf<Style?>(null) }
     var vectorWasCustomStyled by remember { mutableStateOf(false) }
     var isDisposed by remember { mutableStateOf(false) }
+    var isMapViewDestroyed by remember { mutableStateOf(false) }
     val followTracker = remember { FollowCameraTracker() }
+    val listenerRegistry = remember { MapListenerRegistry() }
 
     val currentOnMapClick by rememberUpdatedState(onMapClick)
     val currentOnMapLongClick by rememberUpdatedState(onMapLongClick)
@@ -256,18 +289,45 @@ fun KurveMapLibreView(
             .attributionEnabled(showAttribution)
         SmoothKurveMapView(context, options).apply {
             onTouchDownCancelTransitions = {
-                mapLibreMap?.cancelTransitions()
+                if (!isDisposed && !isMapViewDestroyed) {
+                    mapLibreMap?.cancelTransitions()
+                }
             }
             onUserDragStart = {
-                currentOnUserMapDrag?.invoke()
+                if (!isDisposed && !isMapViewDestroyed) {
+                    currentOnUserMapDrag?.invoke()
+                }
             }
             onCreate(null)
         }
     }
 
     DisposableEffect(lifecycleOwner, mapView) {
+        fun destroyMapViewOnce() {
+            if (!isMapViewDestroyed) {
+                isMapViewDestroyed = true
+                mapView.onDestroy()
+            }
+        }
+
+        val componentCallbacks = object : ComponentCallbacks2 {
+            override fun onTrimMemory(level: Int) {}
+
+            override fun onConfigurationChanged(newConfig: Configuration) {}
+
+            @Suppress("OVERRIDE_DEPRECATION")
+            override fun onLowMemory() {
+                if (!isDisposed && !isMapViewDestroyed) {
+                    try {
+                        mapView.onLowMemory()
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+        }
+
         val observer = LifecycleEventObserver { _, event ->
-            if (isDisposed) return@LifecycleEventObserver
+            if (isDisposed || isMapViewDestroyed) return@LifecycleEventObserver
             try {
                 when (event) {
                     Lifecycle.Event.ON_START -> mapView.onStart()
@@ -276,26 +336,40 @@ fun KurveMapLibreView(
                     Lifecycle.Event.ON_STOP -> mapView.onStop()
                     Lifecycle.Event.ON_DESTROY -> {
                         isDisposed = true
+                        listenerRegistry.unregisterAll()
                         loadedStyle = null
                         mapLibreMap = null
-                        mapView.onDestroy()
+                        destroyMapViewOnce()
                     }
                     else -> {}
                 }
             } catch (_: Throwable) {
             }
         }
+        context.registerComponentCallbacks(componentCallbacks)
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             isDisposed = true
+            listenerRegistry.unregisterAll()
             loadedStyle = null
             mapLibreMap = null
+            mapView.onTouchDownCancelTransitions = null
+            mapView.onUserDragStart = null
             lifecycleOwner.lifecycle.removeObserver(observer)
             try {
-                mapView.onPause()
-                mapView.onStop()
-                mapView.onDestroy()
+                context.unregisterComponentCallbacks(componentCallbacks)
             } catch (_: Throwable) {
+            }
+            if (!isMapViewDestroyed) {
+                try {
+                    mapView.onPause()
+                    mapView.onStop()
+                } catch (_: Throwable) {
+                }
+                try {
+                    destroyMapViewOnce()
+                } catch (_: Throwable) {
+                }
             }
         }
     }
@@ -381,23 +455,34 @@ fun KurveMapLibreView(
         isDirectBeelineRoute,
         directConnectorPoints
     ) {
-        if (isDisposed || mapView.isDestroyed) return@LaunchedEffect
+        if (isDisposed || isMapViewDestroyed || mapView.isDestroyed) return@LaunchedEffect
         val map = mapLibreMap ?: return@LaunchedEffect
-        val style = map.style?.takeIf { it.isFullyLoaded && it === loadedStyle } ?: return@LaunchedEffect
+        val initialStyle = map.style?.takeIf { it.isFullyLoaded && it === loadedStyle } ?: return@LaunchedEffect
         try {
+            val prepared = withContext(Dispatchers.Default) {
+                buildRouteGeoJson(
+                    routePoints = routePoints,
+                    routeTerrainSegments = routeTerrainSegments,
+                    showTerrainColors = showTerrainColors,
+                    previewRoutes = previewRoutes,
+                    selectedPreviewRouteId = selectedPreviewRouteId,
+                    outboundSplitPointIndex = outboundSplitPointIndex,
+                    directConnectorPoints = directConnectorPoints
+                )
+            }
+            if (isDisposed || isMapViewDestroyed || mapView.isDestroyed) return@LaunchedEffect
+            val style = mapLibreMap?.style?.takeIf {
+                it.isFullyLoaded && it === loadedStyle && it === initialStyle
+            } ?: return@LaunchedEffect
             ensureKurveSourcesAndLayers(style, colorConfig.safeRouteHex)
-            updateRouteGeoJsonLayers(
+            applyRouteGeoJsonLayers(
                 style = style,
-                routePoints = routePoints,
-                routeTerrainSegments = routeTerrainSegments,
-                showTerrainColors = showTerrainColors,
-                previewRoutes = previewRoutes,
-                selectedPreviewRouteId = selectedPreviewRouteId,
+                prepared = prepared,
                 routeColorHex = colorConfig.safeRouteHex,
-                outboundSplitPointIndex = outboundSplitPointIndex,
-                isDirectBeelineRoute = isDirectBeelineRoute,
-                directConnectorPoints = directConnectorPoints
+                isDirectBeelineRoute = isDirectBeelineRoute
             )
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: Throwable) {
         }
     }
@@ -423,19 +508,30 @@ fun KurveMapLibreView(
         selectedPin,
         selectedPinCategory
     ) {
-        if (isDisposed || mapView.isDestroyed) return@LaunchedEffect
+        if (isDisposed || isMapViewDestroyed || mapView.isDestroyed) return@LaunchedEffect
         val map = mapLibreMap ?: return@LaunchedEffect
-        val style = map.style?.takeIf { it.isFullyLoaded && it === loadedStyle } ?: return@LaunchedEffect
+        val initialStyle = map.style?.takeIf { it.isFullyLoaded && it === loadedStyle } ?: return@LaunchedEffect
         try {
+            val prepared = withContext(Dispatchers.Default) {
+                buildMarkerGeoJson(
+                    waypoints = waypoints,
+                    osmPoiPins = osmPoiPins.filter { it.canPlotOnOsmMap }, // STRICT LEGAL GUARD: never plot Google Places on OSM!
+                    selectedPin = selectedPin,
+                    selectedPinCategory = selectedPinCategory
+                )
+            }
+            if (isDisposed || isMapViewDestroyed || mapView.isDestroyed) return@LaunchedEffect
+            val style = mapLibreMap?.style?.takeIf {
+                it.isFullyLoaded && it === loadedStyle && it === initialStyle
+            } ?: return@LaunchedEffect
             MapMarkerIcons.registerAll(style)
             ensureKurveSourcesAndLayers(style, colorConfig.safeRouteHex)
-            updateMarkerGeoJsonLayers(
+            applyMarkerGeoJsonLayers(
                 style = style,
-                waypoints = waypoints,
-                osmPoiPins = osmPoiPins.filter { it.canPlotOnOsmMap }, // STRICT LEGAL GUARD: never plot Google Places on OSM!
-                selectedPin = selectedPin,
-                selectedPinCategory = selectedPinCategory
+                prepared = prepared
             )
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: Throwable) {
         }
     }
@@ -680,6 +776,8 @@ fun KurveMapLibreView(
         factory = {
             mapView.apply {
                 getMapAsync { map ->
+                    if (isDisposed || isMapViewDestroyed) return@getMapAsync
+                    listenerRegistry.unregisterAll()
                     mapLibreMap = map
                     map.uiSettings.apply {
                         isCompassEnabled = false
@@ -723,25 +821,26 @@ fun KurveMapLibreView(
 
                     reportCameraIdle(map, currentOnCameraIdle)
                     reportBearingIfChanged()
-                    map.addOnCameraMoveListener {
-                        if (!isDisposed) {
+
+                    val cameraMoveListener = MapLibreMap.OnCameraMoveListener {
+                        if (!isDisposed && !isMapViewDestroyed) {
                             reportBearingIfChanged()
                         }
                     }
-                    map.addOnCameraIdleListener {
-                        if (!isDisposed) {
+                    val cameraIdleListener = MapLibreMap.OnCameraIdleListener {
+                        if (!isDisposed && !isMapViewDestroyed) {
                             reportCameraIdle(map, currentOnCameraIdle)
                             reportBearingIfChanged()
                         }
                     }
                     // Immediately drop follow mode when user pans, drags, rotates, or pinches!
-                    map.addOnCameraMoveStartedListener { reason ->
-                        if (!isDisposed && reason == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) {
+                    val cameraMoveStartedListener = MapLibreMap.OnCameraMoveStartedListener { reason ->
+                        if (!isDisposed && !isMapViewDestroyed && reason == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) {
                             currentOnUserMapDrag?.invoke()
                         }
                     }
-                    map.addOnMapClickListener { point ->
-                        if (isDisposed) return@addOnMapClickListener false
+                    val mapClickListener = MapLibreMap.OnMapClickListener { point ->
+                        if (isDisposed || isMapViewDestroyed) return@OnMapClickListener false
                         val hitHalfPx = 24f * context.resources.displayMetrics.density
                         val screenPt = map.projection.toScreenLocation(point)
                         val hitBox = RectF(
@@ -769,7 +868,7 @@ fun KurveMapLibreView(
                                 CameraUpdateFactory.newLatLngZoom(targetLatLng, nextZoom),
                                 350
                             )
-                            return@addOnMapClickListener true
+                            return@OnMapClickListener true
                         }
                         val poiCb = currentOnPoiClick
                         if (poiCb != null) {
@@ -787,7 +886,7 @@ fun KurveMapLibreView(
                                     }
                                 if (matchedPoi != null) {
                                     poiCb.invoke(matchedPoi)
-                                    return@addOnMapClickListener true
+                                    return@OnMapClickListener true
                                 }
                             }
                             val vectorFeatures = try {
@@ -847,7 +946,7 @@ fun KurveMapLibreView(
                                     englishName = englishName
                                 )
                                 poiCb.invoke(vectorPoi)
-                                return@addOnMapClickListener true
+                                return@OnMapClickListener true
                             }
                         }
                         val routeCb = currentOnPreviewRouteClick
@@ -860,19 +959,32 @@ fun KurveMapLibreView(
                             val routeId = routeFeatures.firstOrNull()?.getStringProperty("routeId")
                             if (!routeId.isNullOrBlank()) {
                                 routeCb.invoke(routeId)
-                                return@addOnMapClickListener true
+                                return@OnMapClickListener true
                             }
                         }
                         val cb = currentOnMapClick
                         cb?.invoke(point.latitude, point.longitude)
                         cb != null
                     }
-                    map.addOnMapLongClickListener { point ->
-                        if (isDisposed) return@addOnMapLongClickListener false
+                    val mapLongClickListener = MapLibreMap.OnMapLongClickListener { point ->
+                        if (isDisposed || isMapViewDestroyed) return@OnMapLongClickListener false
                         val cb = currentOnMapLongClick ?: currentOnMapClick
                         cb?.invoke(point.latitude, point.longitude)
                         cb != null
                     }
+
+                    listenerRegistry.map = map
+                    listenerRegistry.onCameraMove = cameraMoveListener
+                    listenerRegistry.onCameraIdle = cameraIdleListener
+                    listenerRegistry.onCameraMoveStarted = cameraMoveStartedListener
+                    listenerRegistry.onMapClick = mapClickListener
+                    listenerRegistry.onMapLongClick = mapLongClickListener
+
+                    map.addOnCameraMoveListener(cameraMoveListener)
+                    map.addOnCameraIdleListener(cameraIdleListener)
+                    map.addOnCameraMoveStartedListener(cameraMoveStartedListener)
+                    map.addOnMapClickListener(mapClickListener)
+                    map.addOnMapLongClickListener(mapLongClickListener)
                 }
             }
         },
@@ -1720,20 +1832,24 @@ private fun ensureKurveSourcesAndLayers(style: Style, routeColorHex: String) {
     }
 }
 
-private fun updateRouteGeoJsonLayers(
-    style: Style,
+private data class PreparedRouteGeoJson(
+    val altGeo: String,
+    val routeGeo: String,
+    val showLoopDirectionArrows: Boolean,
+    val terrainGeo: String,
+    val hasTerrainFeatures: Boolean,
+    val connectorGeo: String
+)
+
+private fun buildRouteGeoJson(
     routePoints: List<RoutePoint>,
     routeTerrainSegments: List<RouteTerrainSegment>,
     showTerrainColors: Boolean,
     previewRoutes: List<ComputedRoute>,
     selectedPreviewRouteId: String?,
-    routeColorHex: String,
     outboundSplitPointIndex: Int? = null,
-    isDirectBeelineRoute: Boolean = false,
     directConnectorPoints: List<Pair<Double, Double>> = emptyList()
-) {
-    if (!style.isFullyLoaded) return
-
+): PreparedRouteGeoJson {
     // Alternative preview routes (unselected)
     val altFeatures = previewRoutes
         .filter { it.routeId != selectedPreviewRouteId }
@@ -1748,7 +1864,6 @@ private fun updateRouteGeoJsonLayers(
     } else {
         EMPTY_FC
     }
-    style.getSourceAs<GeoJsonSource>("preview-alt-src")?.setGeoJson(altGeo)
 
     // Active route polyline: always preserve Road/Paved/Unpaved/Enduro terrain colors (never override with outbound/return split colors),
     // while still displaying directional arrows along loop routes when outboundSplitPointIndex is provided.
@@ -1763,12 +1878,6 @@ private fun updateRouteGeoJsonLayers(
     } else {
         EMPTY_FC
     }
-    style.getSourceAs<GeoJsonSource>("active-route-src")?.setGeoJson(routeGeo)
-    style.getLayerAs<LineLayer>("active-route-line")?.setProperties(PropertyFactory.lineColor(routeColorHex))
-    style.getSourceAs<GeoJsonSource>("active-route-return-src")?.setGeoJson(EMPTY_FC)
-    style.getLayerAs<SymbolLayer>("active-route-arrows-lyr")?.setProperties(
-        PropertyFactory.visibility(if (showLoopDirectionArrows) Property.VISIBLE else Property.NONE)
-    )
 
     // Terrain-colored segments on top of active-route-casing when enabled
     val terrainFeatures = if (showTerrainColors && routeTerrainSegments.isNotEmpty() && routePoints.size >= 2) {
@@ -1790,7 +1899,43 @@ private fun updateRouteGeoJsonLayers(
     } else {
         EMPTY_FC
     }
-    style.getSourceAs<GeoJsonSource>("active-route-terrain-src")?.setGeoJson(terrainGeo)
+
+    val safeConnectorPts = directConnectorPoints.filter { (lat, lon) ->
+        lat.isFinite() && lon.isFinite() && lat in -90.0..90.0 && lon in -180.0..180.0
+    }
+    val connectorGeo = if (safeConnectorPts.size >= 2) {
+        val coords = safeConnectorPts.joinToString(",") { (lat, lon) -> "[$lon,$lat]" }
+        """{"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"LineString","coordinates":[$coords]}}]}"""
+    } else {
+        EMPTY_FC
+    }
+
+    return PreparedRouteGeoJson(
+        altGeo = altGeo,
+        routeGeo = routeGeo,
+        showLoopDirectionArrows = showLoopDirectionArrows,
+        terrainGeo = terrainGeo,
+        hasTerrainFeatures = terrainFeatures.isNotEmpty(),
+        connectorGeo = connectorGeo
+    )
+}
+
+private fun applyRouteGeoJsonLayers(
+    style: Style,
+    prepared: PreparedRouteGeoJson,
+    routeColorHex: String,
+    isDirectBeelineRoute: Boolean = false
+) {
+    if (!style.isFullyLoaded) return
+
+    style.getSourceAs<GeoJsonSource>("preview-alt-src")?.setGeoJson(prepared.altGeo)
+    style.getSourceAs<GeoJsonSource>("active-route-src")?.setGeoJson(prepared.routeGeo)
+    style.getLayerAs<LineLayer>("active-route-line")?.setProperties(PropertyFactory.lineColor(routeColorHex))
+    style.getSourceAs<GeoJsonSource>("active-route-return-src")?.setGeoJson(EMPTY_FC)
+    style.getLayerAs<SymbolLayer>("active-route-arrows-lyr")?.setProperties(
+        PropertyFactory.visibility(if (prepared.showLoopDirectionArrows) Property.VISIBLE else Property.NONE)
+    )
+    style.getSourceAs<GeoJsonSource>("active-route-terrain-src")?.setGeoJson(prepared.terrainGeo)
     if (isDirectBeelineRoute) {
         style.getLayerAs<LineLayer>("active-route-casing")?.setProperties(
             PropertyFactory.visibility(Property.NONE)
@@ -1812,23 +1957,14 @@ private fun updateRouteGeoJsonLayers(
             PropertyFactory.visibility(Property.VISIBLE)
         )
         style.getLayerAs<LineLayer>("active-route-line")?.setProperties(
-            PropertyFactory.visibility(if (terrainFeatures.isNotEmpty()) Property.NONE else Property.VISIBLE)
+            PropertyFactory.visibility(if (prepared.hasTerrainFeatures) Property.NONE else Property.VISIBLE)
         )
         style.getLayerAs<LineLayer>("active-route-terrain-line")?.setProperties(
             PropertyFactory.visibility(Property.VISIBLE)
         )
     }
 
-    val safeConnectorPts = directConnectorPoints.filter { (lat, lon) ->
-        lat.isFinite() && lon.isFinite() && lat in -90.0..90.0 && lon in -180.0..180.0
-    }
-    val connectorGeo = if (safeConnectorPts.size >= 2) {
-        val coords = safeConnectorPts.joinToString(",") { (lat, lon) -> "[$lon,$lat]" }
-        """{"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"LineString","coordinates":[$coords]}}]}"""
-    } else {
-        EMPTY_FC
-    }
-    style.getSourceAs<GeoJsonSource>("direct-connector-src")?.setGeoJson(connectorGeo)
+    style.getSourceAs<GeoJsonSource>("direct-connector-src")?.setGeoJson(prepared.connectorGeo)
 }
 
 private fun updatePassiveOverlayLayers(
@@ -1873,15 +2009,18 @@ private fun updatePassiveOverlayLayers(
     }
 }
 
-private fun updateMarkerGeoJsonLayers(
-    style: Style,
+private data class PreparedMarkerGeoJson(
+    val waypointsGeo: String,
+    val osmPoiGeo: String,
+    val selectedPinGeo: String
+)
+
+private fun buildMarkerGeoJson(
     waypoints: List<RouteWaypoint>,
     osmPoiPins: List<PoiResultItem>,
     selectedPin: Pair<Double, Double>?,
     selectedPinCategory: MapPinCategory
-) {
-    if (!style.isFullyLoaded) return
-
+): PreparedMarkerGeoJson {
     // Waypoints
     val totalWps = waypoints.size
     val wpFeatures = waypoints.mapIndexedNotNull { index, wp ->
@@ -1889,9 +2028,7 @@ private fun updateMarkerGeoJsonLayers(
         val cat = MapPinCategory.resolveForWaypoint(wp, index, totalWps)
         """{"type":"Feature","properties":{"icon":"${cat.iconId}","waypointId":"${escapeJson(wp.id)}"},"geometry":{"type":"Point","coordinates":[${wp.longitude},${wp.latitude}]}}"""
     }
-    style.getSourceAs<GeoJsonSource>("waypoints-src")?.setGeoJson(
-        """{"type":"FeatureCollection","features":[${wpFeatures.joinToString(",")}]}"""
-    )
+    val waypointsGeo = """{"type":"FeatureCollection","features":[${wpFeatures.joinToString(",")}]}"""
 
     // OSM/ODbL POIs
     val poiFeatures = osmPoiPins.mapNotNull { poi ->
@@ -1903,17 +2040,30 @@ private fun updateMarkerGeoJsonLayers(
         val shortLabel = poi.name.trim().let { if (it.length > 26) it.take(25) + "…" else it }
         """{"type":"Feature","properties":{"icon":"$badgeIconId","poiId":"${escapeJson(poi.id)}","name":"${escapeJson(poi.name)}","label":"${escapeJson(shortLabel)}"},"geometry":{"type":"Point","coordinates":[${poi.longitude},${poi.latitude}]}}"""
     }
-    style.getSourceAs<GeoJsonSource>("osm-poi-src")?.setGeoJson(
-        """{"type":"FeatureCollection","features":[${poiFeatures.joinToString(",")}]}"""
-    )
+    val osmPoiGeo = """{"type":"FeatureCollection","features":[${poiFeatures.joinToString(",")}]}"""
 
     // Selected / dropped pin
-    val pinGeo = if (selectedPin != null && selectedPin.first.isFinite() && selectedPin.second.isFinite()) {
+    val selectedPinGeo = if (selectedPin != null && selectedPin.first.isFinite() && selectedPin.second.isFinite()) {
         """{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"icon":"${selectedPinCategory.iconId}"},"geometry":{"type":"Point","coordinates":[${selectedPin.second},${selectedPin.first}]}}]}"""
     } else {
         EMPTY_FC
     }
-    style.getSourceAs<GeoJsonSource>("selected-pin-src")?.setGeoJson(pinGeo)
+
+    return PreparedMarkerGeoJson(
+        waypointsGeo = waypointsGeo,
+        osmPoiGeo = osmPoiGeo,
+        selectedPinGeo = selectedPinGeo
+    )
+}
+
+private fun applyMarkerGeoJsonLayers(
+    style: Style,
+    prepared: PreparedMarkerGeoJson
+) {
+    if (!style.isFullyLoaded) return
+    style.getSourceAs<GeoJsonSource>("waypoints-src")?.setGeoJson(prepared.waypointsGeo)
+    style.getSourceAs<GeoJsonSource>("osm-poi-src")?.setGeoJson(prepared.osmPoiGeo)
+    style.getSourceAs<GeoJsonSource>("selected-pin-src")?.setGeoJson(prepared.selectedPinGeo)
 }
 
 private fun updateUserPuckLayer(
@@ -1940,7 +2090,11 @@ private fun escapeJson(value: String): String {
             '\n' -> sb.append("\\n")
             '\r' -> sb.append("\\r")
             '\t' -> sb.append("\\t")
-            else -> sb.append(ch)
+            else -> if (ch.code < 0x20) {
+                sb.append("\\u").append(ch.code.toString(16).padStart(4, '0'))
+            } else {
+                sb.append(ch)
+            }
         }
     }
     return sb.toString()

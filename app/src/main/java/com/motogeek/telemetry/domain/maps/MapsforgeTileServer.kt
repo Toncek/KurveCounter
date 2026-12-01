@@ -29,6 +29,9 @@ import java.io.InputStreamReader
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -184,10 +187,20 @@ class MapsforgeTileServer(context: Context) {
         }
     }
 
+    private fun clearThemeFutures() {
+        for (future in themeFutures.values) {
+            try {
+                future.decrementRefCount()
+            } catch (_: Exception) {
+            }
+        }
+        themeFutures.clear()
+    }
+
     private fun getOrCreateTheme(themeKey: String, options: MapRenderOptions): RenderThemeFuture {
         val cacheKey = "${themeKey}|${options.mapsforgeRenderTheme}|${options.mapsforgeThemeStyleId}|${options.disabledMapsforgeOverlays.sorted().joinToString(",")}"
         return themeFutures.getOrPut(cacheKey) {
-            if (themeFutures.size > 8) themeFutures.clear()
+            if (themeFutures.size > 8) clearThemeFutures()
             val xmlTheme: XmlRenderTheme = buildXmlRenderTheme(themeKey, options)
             RenderThemeFuture(AndroidGraphicFactory.INSTANCE, xmlTheme, displayModel).also { future ->
                 future.run()
@@ -200,15 +213,34 @@ class MapsforgeTileServer(context: Context) {
         if (requested.startsWith("CUSTOM:")) {
             val fileName = requested.removePrefix("CUSTOM:")
             val dir = customThemesDir
-            val xmlFile = if (dir != null) File(dir, fileName) else null
+            val isSafeName = fileName.isNotBlank() &&
+                !fileName.contains("..") &&
+                !fileName.contains('/') &&
+                !fileName.contains('\\')
+            val xmlFile = if (dir != null && isSafeName) {
+                try {
+                    val dirCanonical = dir.canonicalPath
+                    val dirPrefix = if (dirCanonical.endsWith(File.separator)) {
+                        dirCanonical
+                    } else {
+                        "$dirCanonical${File.separator}"
+                    }
+                    val candidate = File(dir, fileName)
+                    if (candidate.canonicalPath.startsWith(dirPrefix)) candidate else null
+                } catch (_: Exception) {
+                    null
+                }
+            } else {
+                null
+            }
             if (xmlFile != null && xmlFile.exists() && xmlFile.isFile) {
                 val callback = XmlRenderThemeMenuCallback { styleMenu ->
                     captureStyleMenu(fileName, styleMenu, options)
                 }
-                return try {
-                    ExternalRenderTheme(xmlFile, callback)
+                try {
+                    return ExternalRenderTheme(xmlFile, callback)
                 } catch (_: Exception) {
-                    MapsforgeThemes.MOTORIDER
+                    // Fall back to default built-in theme below.
                 }
             }
         }
@@ -379,8 +411,15 @@ class MapsforgeTileServer(context: Context) {
                 s.soTimeout = 5000
                 val reader = BufferedReader(InputStreamReader(s.getInputStream()))
                 val requestLine = reader.readLine() ?: return
+                while (true) {
+                    val headerLine = reader.readLine() ?: break
+                    if (headerLine.isEmpty()) break
+                }
                 val parts = requestLine.split(' ')
-                if (parts.size < 2) return
+                if (parts.size < 2) {
+                    writeResponse(s, 400, ByteArray(0), "text/plain")
+                    return
+                }
                 val path = parts[1].substringBefore('?')
                 val segs = path.trimStart('/').split('/')
 
@@ -402,8 +441,12 @@ class MapsforgeTileServer(context: Context) {
                         val z = segs[2].toIntOrNull()
                         val x = segs[3].toIntOrNull()
                         val y = segs[4].removeSuffix(".png").toIntOrNull()
+                        if (z == null || x == null || y == null || z !in 0..22 || x < 0 || y < 0) {
+                            writeResponse(s, 400, ByteArray(0), "text/plain")
+                            return
+                        }
                         val reg = tilePacks[packId]
-                        if (reg == null || z == null || x == null || y == null || z !in 0..22 || x < 0 || y < 0) {
+                        if (reg == null) {
                             writeResponse(s, 404, ByteArray(0), "text/plain")
                             return
                         }
@@ -419,17 +462,53 @@ class MapsforgeTileServer(context: Context) {
                     segs.size >= 6 && segs[0] == "tiles" -> {
                         val rev = segs[1]
                         val themeKey = segs[2].uppercase()
-                        val z = segs[3].toIntOrNull() ?: return
-                        val x = segs[4].toIntOrNull() ?: return
-                        val y = segs[5].removeSuffix(".png").toIntOrNull() ?: return
+                        val z = segs[3].toIntOrNull()
+                        val x = segs[4].toIntOrNull()
+                        val y = segs[5].removeSuffix(".png").toIntOrNull()
+                        if (z == null || x == null || y == null || z !in 0..22 || x < 0 || y < 0) {
+                            writeResponse(s, 400, ByteArray(0), "text/plain")
+                            return
+                        }
                         val png = renderTilePng(rev, z, x, y, themeKey)
-                        writeResponse(s, 200, png, "image/png")
+                        writeResponse(s, 200, png, "image/png", cacheable = png !== emptyTilePng)
                     }
 
                     else -> writeResponse(s, 404, ByteArray(0), "text/plain")
                 }
             } catch (_: Exception) {
             }
+        }
+    }
+
+    private fun writeTilePackFileAtomically(tileFile: File, bytes: ByteArray) {
+        try {
+            val parent = tileFile.parentFile ?: return
+            if (!parent.exists()) {
+                parent.mkdirs()
+            }
+            val tmpFile = File.createTempFile("${tileFile.name}.", ".tmp", parent)
+            try {
+                FileOutputStream(tmpFile).use { it.write(bytes) }
+                try {
+                    Files.move(
+                        tmpFile.toPath(),
+                        tileFile.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING,
+                        StandardCopyOption.ATOMIC_MOVE
+                    )
+                } catch (_: AtomicMoveNotSupportedException) {
+                    Files.move(
+                        tmpFile.toPath(),
+                        tileFile.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING
+                    )
+                }
+            } finally {
+                if (tmpFile.exists()) {
+                    tmpFile.delete()
+                }
+            }
+        } catch (_: Exception) {
         }
     }
 
@@ -455,17 +534,7 @@ class MapsforgeTileServer(context: Context) {
                         null
                     }
                     if (bytes != null) {
-                        try {
-                            tileFile.parentFile?.mkdirs()
-                            val tmpFile = File(tileFile.parentFile, "$y.png.tmp.${Thread.currentThread().id}")
-                            FileOutputStream(tmpFile).use { it.write(bytes) }
-                            if (tileFile.exists()) tileFile.delete()
-                            if (!tmpFile.renameTo(tileFile)) {
-                                tmpFile.copyTo(tileFile, overwrite = true)
-                                tmpFile.delete()
-                            }
-                        } catch (_: Exception) {
-                        }
+                        writeTilePackFileAtomically(tileFile, bytes)
                         return bytes
                     }
                 }
@@ -485,20 +554,7 @@ class MapsforgeTileServer(context: Context) {
                 if (!resp.isSuccessful) return null
                 val bytes = resp.body?.bytes() ?: return null
                 if (bytes.isEmpty()) return null
-                try {
-                    val parent = tileFile.parentFile
-                    if (parent != null && !parent.exists()) {
-                        parent.mkdirs()
-                    }
-                    val tmpFile = File(parent, "$y.png.tmp.${Thread.currentThread().id}")
-                    FileOutputStream(tmpFile).use { it.write(bytes) }
-                    if (tileFile.exists()) tileFile.delete()
-                    if (!tmpFile.renameTo(tileFile)) {
-                        tmpFile.copyTo(tileFile, overwrite = true)
-                        tmpFile.delete()
-                    }
-                } catch (_: Exception) {
-                }
+                writeTilePackFileAtomically(tileFile, bytes)
                 bytes
             }
         } catch (_: Exception) {
@@ -507,51 +563,94 @@ class MapsforgeTileServer(context: Context) {
     }
 
     private fun renderTilePng(rev: String, z: Int, x: Int, y: Int, themeKey: String): ByteArray {
-        val fileKey = mountedFile?.absolutePath ?: return emptyTilePng
+        val initialFileKey = mountedFile?.absolutePath ?: return emptyTilePng
         if (z < 0 || z > 21) return emptyTilePng
         val scaleKey = (activeOptions.safeTextScale * 100).toInt()
-        val cacheKey = "$fileKey|$rev|$themeKey|$scaleKey|$z|$x|$y"
+        val cacheKey = "$initialFileKey|$rev|$themeKey|$scaleKey|$z|$x|$y"
         pngCache.get(cacheKey)?.let { return it }
 
-        return synchronized(renderLock) {
+        var resolvedKey: String? = null
+        var resolvedScale = 0f
+        var cachedBytes: ByteArray? = null
+        val tileBitmap = synchronized(renderLock) {
+            val currentFileKey = mountedFile?.absolutePath ?: return@synchronized null
             val opts = activeOptions
-            val lockedKey = "$fileKey|$rev|$themeKey|${(opts.safeTextScale * 100).toInt()}|$z|$x|$y"
-            pngCache.get(lockedKey)?.let { return@synchronized it }
-            val renderer = mountedRenderer ?: return@synchronized emptyTilePng
-            val mf = mountedMapFile ?: return@synchronized emptyTilePng
+            val lockedKey = "$currentFileKey|$rev|$themeKey|${(opts.safeTextScale * 100).toInt()}|$z|$x|$y"
+            val cached = pngCache.get(lockedKey)
+            if (cached != null) {
+                cachedBytes = cached
+                return@synchronized null
+            }
+            val renderer = mountedRenderer ?: return@synchronized null
+            val mf = mountedMapFile ?: return@synchronized null
             try {
                 val tile = Tile(x, y, z.toByte(), TILE_SIZE)
                 if (!mf.supportsTile(tile)) {
-                    return@synchronized emptyTilePng
+                    return@synchronized null
                 }
                 val themeFuture = getOrCreateTheme(themeKey, opts)
                 val job = RendererJob(tile, mf, themeFuture, displayModel, opts.safeTextScale, false, false)
-                val tileBitmap = renderer.executeJob(job) ?: return@synchronized emptyTilePng
-                try {
-                    val androidBmp = AndroidGraphicFactory.getBitmap(tileBitmap)
-                    val baos = ByteArrayOutputStream(16 * 1024)
-                    androidBmp.compress(Bitmap.CompressFormat.PNG, 90, baos)
-                    baos.toByteArray().also { bytes ->
-                        if (bytes.isNotEmpty()) {
-                            pngCache.put(lockedKey, bytes)
+                resolvedKey = lockedKey
+                resolvedScale = opts.safeTextScale
+                renderer.executeJob(job)
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        cachedBytes?.let { return it }
+        if (tileBitmap == null) return emptyTilePng
+        val cachePutKey = resolvedKey ?: run {
+            tileBitmap.decrementRefCount()
+            return emptyTilePng
+        }
+
+        return try {
+            val androidBmp = AndroidGraphicFactory.getBitmap(tileBitmap)
+            val baos = ByteArrayOutputStream(16 * 1024)
+            androidBmp.compress(Bitmap.CompressFormat.PNG, 90, baos)
+            val bytes = baos.toByteArray()
+            if (bytes.isEmpty()) {
+                emptyTilePng
+            } else {
+                synchronized(renderLock) {
+                    val activeFileKey = mountedFile?.absolutePath
+                    if (activeFileKey != null && activeOptions.safeTextScale == resolvedScale) {
+                        val activeKey = "$activeFileKey|$rev|$themeKey|${(activeOptions.safeTextScale * 100).toInt()}|$z|$x|$y"
+                        if (activeKey == cachePutKey) {
+                            pngCache.put(cachePutKey, bytes)
                         }
                     }
-                } finally {
-                    tileBitmap.decrementRefCount()
                 }
-            } catch (_: Exception) {
-                emptyTilePng
+                bytes
             }
+        } catch (_: Exception) {
+            emptyTilePng
+        } finally {
+            tileBitmap.decrementRefCount()
         }
     }
 
-    private fun writeResponse(socket: Socket, status: Int, body: ByteArray, contentType: String) {
+    private fun writeResponse(
+        socket: Socket,
+        status: Int,
+        body: ByteArray,
+        contentType: String,
+        cacheable: Boolean = (status == 200)
+    ) {
+        val statusText = when (status) {
+            200 -> "OK"
+            400 -> "Bad Request"
+            404 -> "Not Found"
+            else -> "Error"
+        }
+        val cacheControl = if (cacheable && status == 200) "max-age=86400" else "no-store"
         val out = socket.getOutputStream()
         val header = buildString {
-            append("HTTP/1.1 $status ${if (status == 200) "OK" else "Not Found"}\r\n")
+            append("HTTP/1.1 $status $statusText\r\n")
             append("Content-Type: $contentType\r\n")
             append("Content-Length: ${body.size}\r\n")
-            append("Cache-Control: max-age=86400\r\n")
+            append("Cache-Control: $cacheControl\r\n")
             append("Connection: close\r\n\r\n")
         }
         out.write(header.toByteArray(Charsets.US_ASCII))
@@ -568,9 +667,11 @@ class MapsforgeTileServer(context: Context) {
         }
         serverSocket = null
         port = -1
+        workerPool.shutdownNow()
         tilePacks.clear()
         styleJsons.clear()
         synchronized(renderLock) {
+            clearThemeFutures()
             try {
                 mountedMapFile?.close()
             } catch (_: Exception) {
@@ -578,6 +679,7 @@ class MapsforgeTileServer(context: Context) {
             mountedMapFile = null
             mountedRenderer = null
             mountedFile = null
+            mountedLanguage = ""
             pngCache.evictAll()
         }
     }
