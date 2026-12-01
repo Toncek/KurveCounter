@@ -989,12 +989,12 @@ class VectorPackPoiExtractor(
 
         // Clamp window around center if bbox is huge
         val (cx, cy) = latLonToTile(centerLat, centerLon, 14)
-        val wMinX = max(minX, cx - 4)
-        val wMaxX = min(maxX, cx + 4)
-        val wMinY = max(minY, cy - 4)
-        val wMaxY = min(maxY, cy + 4)
+        val wMinX = max(minX, cx - 6)
+        val wMaxX = min(maxX, cx + 6)
+        val wMinY = max(minY, cy - 6)
+        val wMaxY = min(maxY, cy + 6)
 
-        val tiles = readLocalTilesInRange(14, wMinX, wMaxX, wMinY, wMaxY, maxTiles = 81)
+        val tiles = readLocalTilesInRange(14, wMinX, wMaxX, wMinY, wMaxY, maxTiles = 169)
         if (tiles.isEmpty()) {
             // Zoom-insufficient fallback: decode lower-zoom tiles first
             val lower = readAvailableLowerZoomTiles(minLat, maxLat, minLon, maxLon)
@@ -1005,8 +1005,37 @@ class VectorPackPoiExtractor(
         if ((allowNetworkWithoutDb || hasAnyLocalVectorContext()) &&
             NetworkPolicyGuard.checkOnlineAllowed(context)
         ) {
-            val gridRadius = if (maxZ14Downloads >= 25) 2 else 1
-            val desiredCoords = gridAroundCenter(centerLat, centerLon, 14, gridRadius)
+            val maxIdx = (1 shl 14) - 1
+            val desiredCoords = when {
+                maxZ14Downloads >= 25 -> gridAroundCenter(centerLat, centerLon, 14, 2)
+                maxZ14Downloads in 10..24 -> {
+                    val center3x3 = gridAroundCenter(centerLat, centerLon, 14, 1)
+                    val spanX = maxX - minX
+                    val spanY = maxY - minY
+                    val midX = (minX + maxX) / 2
+                    val midY = (minY + maxY) / 2
+                    val q1X = minX + spanX / 4
+                    val q3X = minX + (spanX * 3) / 4
+                    val q1Y = minY + spanY / 4
+                    val q3Y = minY + (spanY * 3) / 4
+                    val distributed = listOf(
+                        q1X to q1Y,
+                        q3X to q1Y,
+                        q1X to q3Y,
+                        q3X to q3Y,
+                        midX to minY,
+                        midX to maxY,
+                        minX to midY,
+                        maxX to midY
+                    ).map { (x, y) ->
+                        TileCoord(14, x.coerceIn(0, maxIdx), y.coerceIn(0, maxIdx))
+                    }.filter { it !in center3x3 }
+                        .distinct()
+                        .take(7)
+                    center3x3 + distributed
+                }
+                else -> gridAroundCenter(centerLat, centerLon, 14, 1)
+            }
             if (desiredCoords.any { !tiles.containsKey(it) }) {
                 fetchMissingZ14Tiles(desiredCoords, maxZ14Downloads, tiles)
             }
@@ -1137,7 +1166,7 @@ class VectorPackPoiExtractor(
         limit: Int
     ): List<PoiResultItem> = withContext(Dispatchers.IO) {
         if (!centerLat.isFinite() || !centerLon.isFinite()) return@withContext emptyList()
-        val safeRadiusM = radiusMeters.coerceIn(500, 50_000)
+        val safeRadiusM = radiusMeters.coerceIn(500, 120_000)
         val latDelta = safeRadiusM / 111_000.0
         val lonDelta = safeRadiusM / (111_000.0 * cos(Math.toRadians(centerLat)).coerceAtLeast(0.2))
         val minLat = (centerLat - latDelta).coerceIn(-85.0, 85.0)
@@ -1152,7 +1181,7 @@ class VectorPackPoiExtractor(
             maxLon = maxLon,
             centerLat = centerLat,
             centerLon = centerLon,
-            maxZ14Downloads = 9,
+            maxZ14Downloads = 16,
             allowNetworkWithoutDb = false
         )
         if (tiles.isEmpty()) return@withContext emptyList()

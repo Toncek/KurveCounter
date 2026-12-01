@@ -449,8 +449,10 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
     var mapFocusLat by remember { mutableDoubleStateOf(curLat) }
     var mapFocusLon by remember { mutableDoubleStateOf(curLon) }
     var mapVisibleRadiusMeters by remember { mutableDoubleStateOf(8_000.0) }
+    var mapZoomLevel by remember { mutableDoubleStateOf(14.0) }
     var activePoiCategory by remember { mutableStateOf<OsmPoiCategory?>(null) }
     var lastPoiSearchFocus by remember { mutableStateOf<Pair<Double, Double>?>(null) }
+    var lastPoiSearchZoom by remember { mutableDoubleStateOf(Double.NaN) }
     var showPoiResultsList by remember { mutableStateOf(false) }
     var previewRoutes by remember { mutableStateOf<List<ComputedRoute>>(emptyList()) }
     var userHasManuallyMovedMap by remember { mutableStateOf(false) }
@@ -629,7 +631,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                         centerLat = targetLat,
                         centerLon = targetLon,
                         radiusMeters = targetRadius,
-                        limit = 15,
+                        limit = 40,
                         onPartialResults = { partial ->
                             mergeMutex.withLock {
                                 collectedByCategory[cat] = partial
@@ -772,6 +774,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
         useCorridor: Boolean,
         singleFlyZoom: Double,
         alwaysFlyToTopResult: Boolean = false,
+        preserveExisting: Boolean = false,
         emptyErrorFallback: String,
         searchCall: suspend (onPartial: suspend (List<PoiResultItem>) -> Unit) -> Result<List<PoiResultItem>>
     ) {
@@ -779,11 +782,30 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
         isSearching = true
         showPoiResultsList = false
         lastPoiSearchFocus = focusLat to focusLon
-        osmMapPois = emptyList()
-        searchResults = emptyList()
+        lastPoiSearchZoom = mapZoomLevel
+        val keepRangeMeters = maxOf(searchRadius * 1.8, 20_000.0)
+        val preservedBaseline = if (preserveExisting) {
+            osmMapPois.filter { poi ->
+                val d = GeoUtils.distanceMeters(focusLat, focusLon, poi.latitude, poi.longitude)
+                d.isFinite() && d <= keepRangeMeters
+            }
+        } else {
+            emptyList()
+        }
+        if (preserveExisting) {
+            osmMapPois = preservedBaseline
+            searchResults = preservedBaseline
+        } else {
+            osmMapPois = emptyList()
+            searchResults = emptyList()
+        }
 
         activePoiSearchJob = scope.launch {
-            val revealedIds = HashSet<String>()
+            val revealedIds = if (preserveExisting) {
+                preservedBaseline.mapTo(HashSet()) { it.id }
+            } else {
+                HashSet()
+            }
             val revealMutex = Mutex()
 
             suspend fun revealOneByOne(incoming: List<PoiResultItem>) {
@@ -793,8 +815,17 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                     val stepDelayMs = if (newItems.size <= 10) 30L else (300L / newItems.size).coerceAtLeast(10L)
                     for (poi in newItems) {
                         withContext(Dispatchers.Main.immediate) {
-                            osmMapPois = (osmMapPois + poi).distinctBy { it.id }
-                            searchResults = (searchResults + poi).distinctBy { it.id }
+                            if (preserveExisting) {
+                                val merged = OsmFreeSearchClient.mergeAndDeduplicatePois(
+                                    osmMapPois + poi,
+                                    sortByDetour = useCorridor
+                                ).take(250)
+                                osmMapPois = merged
+                                searchResults = merged
+                            } else {
+                                osmMapPois = (osmMapPois + poi).distinctBy { it.id }
+                                searchResults = (searchResults + poi).distinctBy { it.id }
+                            }
                         }
                         delay(stepDelayMs)
                     }
@@ -805,18 +836,31 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                 revealOneByOne(partial)
             }
             val items = res.getOrDefault(emptyList())
+            val finalMerged = if (preserveExisting) {
+                OsmFreeSearchClient.mergeAndDeduplicatePois(
+                    preservedBaseline + items,
+                    sortByDetour = useCorridor
+                ).take(250)
+            } else {
+                items
+            }
             if (items.isNotEmpty()) {
                 revealOneByOne(items)
                 withContext(Dispatchers.Main.immediate) {
-                    searchResults = items
-                    osmMapPois = items
-                    showPoiResultsList = alwaysFlyToTopResult && items.size > 1
+                    searchResults = finalMerged
+                    osmMapPois = finalMerged
+                    showPoiResultsList = alwaysFlyToTopResult && finalMerged.size > 1
+                }
+            } else if (preserveExisting) {
+                withContext(Dispatchers.Main.immediate) {
+                    searchResults = preservedBaseline
+                    osmMapPois = preservedBaseline
                 }
             }
             isSearching = false
 
             if (items.isNotEmpty()) {
-                if (!useCorridor) {
+                if (!useCorridor && !preserveExisting) {
                     if (alwaysFlyToTopResult) {
                         val top = items.first()
                         followUser = false
@@ -854,18 +898,18 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                         }
                     }
                 }
-            } else {
+            } else if (!preserveExisting || preservedBaseline.isEmpty()) {
                 snackbarHostState.showSnackbar(res.exceptionOrNull()?.message ?: emptyErrorFallback)
             }
         }
     }
 
-    fun executeFreePlaceSearch(query: String) {
+    fun executeFreePlaceSearch(query: String, continueArea: Boolean = false) {
         val trimmed = query.trim()
         if (trimmed.isBlank()) return
         val focusLat = mapFocusLat
         val focusLon = mapFocusLon
-        val searchRadius = mapVisibleRadiusMeters.toInt().coerceIn(2_500, 25_000)
+        val searchRadius = mapVisibleRadiusMeters.toInt().coerceIn(2_500, 100_000)
         val useCorridor = navState.isNavigating && followUser && navState.routePoints.size >= 2
         activePoiCategory = null
         launchProgressivePoiSearch(
@@ -874,7 +918,8 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
             searchRadius = searchRadius,
             useCorridor = useCorridor,
             singleFlyZoom = 12.5,
-            alwaysFlyToTopResult = !useCorridor,
+            alwaysFlyToTopResult = !useCorridor && !continueArea,
+            preserveExisting = continueArea,
             emptyErrorFallback = appLang.pick("No places found for '$trimmed'", "Nenašli sa výsledky pre '$trimmed'")
         ) { onPartial ->
             if (useCorridor) {
@@ -886,7 +931,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                     userLon = curLon,
                     corridorMeters = 1_500,
                     maxAheadKm = 35.0,
-                    limit = 15,
+                    limit = 60,
                     onPartialResults = onPartial
                 )
             } else {
@@ -894,7 +939,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                     query = trimmed,
                     nearLat = focusLat,
                     nearLon = focusLon,
-                    limit = 15,
+                    limit = 60,
                     radiusMeters = searchRadius,
                     onPartialResults = onPartial
                 )
@@ -902,10 +947,10 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
         }
     }
 
-    fun executeCategorySearch(cat: OsmPoiCategory) {
+    fun executeCategorySearch(cat: OsmPoiCategory, continueArea: Boolean = false) {
         val focusLat = mapFocusLat
         val focusLon = mapFocusLon
-        val searchRadius = mapVisibleRadiusMeters.toInt().coerceIn(2_500, 25_000)
+        val searchRadius = mapVisibleRadiusMeters.toInt().coerceIn(2_500, 100_000)
         val useCorridor = navState.isNavigating && followUser && navState.routePoints.size >= 2
         activePoiCategory = cat
         launchProgressivePoiSearch(
@@ -914,6 +959,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
             searchRadius = searchRadius,
             useCorridor = useCorridor,
             singleFlyZoom = 13.5,
+            preserveExisting = continueArea,
             emptyErrorFallback = appLang.pick("No ${cat.label(false)} found nearby", "V okolí sa nenašli žiadne ${cat.label(true)}")
         ) { onPartial ->
             if (useCorridor) {
@@ -925,7 +971,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                     userLon = curLon,
                     corridorMeters = 1_500,
                     maxAheadKm = 35.0,
-                    limit = 20,
+                    limit = 100,
                     onPartialResults = onPartial
                 )
             } else {
@@ -935,10 +981,37 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                     centerLon = focusLon,
                     radiusMeters = searchRadius,
                     routePolyline = emptyList(),
-                    limit = 20,
+                    limit = 100,
                     onPartialResults = onPartial
                 )
             }
+        }
+    }
+
+    LaunchedEffect(
+        mapFocusLat,
+        mapFocusLon,
+        mapZoomLevel,
+        activePoiCategory,
+        searchQuery,
+        navState.isNavigating,
+        previewRoutes.isEmpty()
+    ) {
+        val cat = activePoiCategory
+        val canContinueFreeSearch = cat == null && searchQuery.isNotBlank() && osmMapPois.isNotEmpty()
+        if (cat == null && !canContinueFreeSearch) return@LaunchedEffect
+        delay(600L)
+        if (mapZoomLevel < 9.0 || isSearching || followUser || previewRoutes.isNotEmpty()) return@LaunchedEffect
+        val prevFocus = lastPoiSearchFocus
+        val movedEnough = prevFocus != null &&
+            GeoUtils.distanceMeters(prevFocus.first, prevFocus.second, mapFocusLat, mapFocusLon) >
+            maxOf(800.0, mapVisibleRadiusMeters * 0.30)
+        val zoomedInEnough = lastPoiSearchZoom.isFinite() && mapZoomLevel >= lastPoiSearchZoom + 0.8
+        if (!movedEnough && !zoomedInEnough) return@LaunchedEffect
+        if (cat != null) {
+            executeCategorySearch(cat, continueArea = true)
+        } else if (searchQuery.isNotBlank() && osmMapPois.isNotEmpty()) {
+            executeFreePlaceSearch(searchQuery, continueArea = true)
         }
     }
 
@@ -1530,15 +1603,16 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                 osmMapPois = emptyList()
                 activePoiCategory = null
                 lastPoiSearchFocus = null
+                lastPoiSearchZoom = Double.NaN
                 showPoiResultsList = false
             },
             onQuickCategory = { executeCategorySearch(it) },
             onSearchThisArea = {
                 val cat = activePoiCategory
                 if (cat != null) {
-                    executeCategorySearch(cat)
+                    executeCategorySearch(cat, continueArea = true)
                 } else if (searchQuery.isNotBlank()) {
-                    executeFreePlaceSearch(searchQuery)
+                    executeFreePlaceSearch(searchQuery, continueArea = true)
                 }
             },
             onTogglePoiResultsList = { showPoiResultsList = it },
@@ -1549,6 +1623,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                 searchResults = emptyList()
                 activePoiCategory = null
                 lastPoiSearchFocus = null
+                lastPoiSearchZoom = Double.NaN
                 showPoiResultsList = false
             },
             onSelectSearchResult = { poi ->
@@ -2572,9 +2647,10 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                 followUser = false
                 userHasManuallyMovedMap = true
             },
-            onCameraIdle = { lat, lon, _, radius ->
+            onCameraIdle = { lat, lon, zoom, radius ->
                 mapFocusLat = lat
                 mapFocusLon = lon
+                mapZoomLevel = zoom
                 mapVisibleRadiusMeters = radius
             },
             onBearingChanged = { mapBearingDeg = it },

@@ -3607,4 +3607,49 @@ class NavigationAndVehicleFeaturesTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun testResolveVectorPackMaxZoomAndOverpassNearbyCap() {
+        // Slovakia (47.73..49.62, 16.83..22.57) -> whole country at z13
+        val skZoom = OfflineMapManager.resolveVectorPackMaxZoom(
+            north = 49.62,
+            south = 47.73,
+            east = 22.57,
+            west = 16.83,
+            minZoom = 5.0,
+            requestedMaxZoom = 13.0
+        )
+        assertEquals(13.0, skZoom, 0.001)
+
+        // Thailand (5.61..20.46, 97.34..105.64) -> whole country at z12
+        val thZoom = OfflineMapManager.resolveVectorPackMaxZoom(
+            north = 20.46,
+            south = 5.61,
+            east = 105.64,
+            west = 97.34,
+            minZoom = 5.0,
+            requestedMaxZoom = 13.0
+        )
+        assertEquals(12.0, thZoom, 0.001)
+
+        // Compact local region (<= 1.2 deg span) -> z14
+        val localZoom = OfflineMapManager.resolveVectorPackMaxZoom(
+            north = 48.35,
+            south = 47.95,
+            east = 17.35,
+            west = 16.95,
+            minZoom = 5.0,
+            requestedMaxZoom = 14.0
+        )
+        assertEquals(14.0, localZoom, 0.001)
+
+        // Overpass nearby query requests up to 200 POIs
+        val overpassQuery = OsmFreeSearchClient.buildOverpassNearbyQuery(
+            category = OsmPoiCategory.FUEL,
+            centerLat = 48.1486,
+            centerLon = 17.1077,
+            radiusMeters = 30_000
+        )
+        assertTrue(overpassQuery.contains("out center tags 200;"))
+    }
 }

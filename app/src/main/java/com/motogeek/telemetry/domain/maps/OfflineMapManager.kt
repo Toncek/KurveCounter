@@ -1332,8 +1332,8 @@ class OfflineMapManager(private val context: Context) {
                     south = country.south,
                     east = country.east,
                     west = country.west,
-                    minZoom = 6.0,
-                    maxZoom = 12.0,
+                    minZoom = 5.0,
+                    maxZoom = 13.0,
                     theme = MapVisualTheme.DAY,
                     styleUrlOverride = "https://tiles.openfreemap.org/styles/liberty",
                     forceRedownload = forceRedownload
@@ -1347,8 +1347,8 @@ class OfflineMapManager(private val context: Context) {
                     south = country.south,
                     east = country.east,
                     west = country.west,
-                    minZoom = 6.0,
-                    maxZoom = 12.0,
+                    minZoom = 5.0,
+                    maxZoom = 13.0,
                     theme = MapVisualTheme.DAY,
                     styleUrlOverride = "https://tiles.openfreemap.org/styles/liberty",
                     forceRedownload = forceRedownload
@@ -1362,8 +1362,8 @@ class OfflineMapManager(private val context: Context) {
                     south = country.south,
                     east = country.east,
                     west = country.west,
-                    minZoom = 6.0,
-                    maxZoom = 12.0,
+                    minZoom = 5.0,
+                    maxZoom = 13.0,
                     theme = MapVisualTheme.DAY,
                     styleUrlOverride = "https://tiles.openfreemap.org/styles/bright",
                     forceRedownload = forceRedownload
@@ -1377,8 +1377,8 @@ class OfflineMapManager(private val context: Context) {
                     south = country.south,
                     east = country.east,
                     west = country.west,
-                    minZoom = 6.0,
-                    maxZoom = 12.0,
+                    minZoom = 5.0,
+                    maxZoom = 13.0,
                     theme = MapVisualTheme.DAY,
                     styleUrlOverride = "https://tiles.openfreemap.org/styles/positron",
                     forceRedownload = forceRedownload
@@ -1497,14 +1497,15 @@ class OfflineMapManager(private val context: Context) {
                 ).map { it }
             }
             MapStyleBuilder.SOURCE_OPENFREEMAP_BRIGHT -> {
-                val areaMaxZoom = if (maxOf(abs(north - south), abs(east - west)) <= 1.2) 14.0 else 12.0
+                val maxSpan = maxOf(abs(north - south), abs(east - west))
+                val areaMaxZoom = if (maxSpan <= 1.2) 14.0 else 13.0
                 startNativeTilePyramidDownload(
                     regionName = "$regionName (OpenFreeMap Bright)",
                     north = north,
                     south = south,
                     east = east,
                     west = west,
-                    minZoom = 6.0,
+                    minZoom = 5.0,
                     maxZoom = areaMaxZoom,
                     theme = MapVisualTheme.DAY,
                     styleUrlOverride = "https://tiles.openfreemap.org/styles/bright",
@@ -1513,14 +1514,15 @@ class OfflineMapManager(private val context: Context) {
                 Result.success(null)
             }
             MapStyleBuilder.SOURCE_OPENFREEMAP_POSITRON -> {
-                val areaMaxZoom = if (maxOf(abs(north - south), abs(east - west)) <= 1.2) 14.0 else 12.0
+                val maxSpan = maxOf(abs(north - south), abs(east - west))
+                val areaMaxZoom = if (maxSpan <= 1.2) 14.0 else 13.0
                 startNativeTilePyramidDownload(
                     regionName = "$regionName (OpenFreeMap Positron)",
                     north = north,
                     south = south,
                     east = east,
                     west = west,
-                    minZoom = 6.0,
+                    minZoom = 5.0,
                     maxZoom = areaMaxZoom,
                     theme = MapVisualTheme.DAY,
                     styleUrlOverride = "https://tiles.openfreemap.org/styles/positron",
@@ -1529,14 +1531,15 @@ class OfflineMapManager(private val context: Context) {
                 Result.success(null)
             }
             MapStyleBuilder.SOURCE_OUTDOOR_TOURING, "" -> {
-                val areaMaxZoom = if (maxOf(abs(north - south), abs(east - west)) <= 1.2) 14.0 else 12.0
+                val maxSpan = maxOf(abs(north - south), abs(east - west))
+                val areaMaxZoom = if (maxSpan <= 1.2) 14.0 else 13.0
                 startNativeTilePyramidDownload(
                     regionName = "$regionName (Outdoor Touring)",
                     north = north,
                     south = south,
                     east = east,
                     west = west,
-                    minZoom = 6.0,
+                    minZoom = 5.0,
                     maxZoom = areaMaxZoom,
                     theme = MapVisualTheme.DAY,
                     styleUrlOverride = "https://tiles.openfreemap.org/styles/liberty",
@@ -1545,14 +1548,15 @@ class OfflineMapManager(private val context: Context) {
                 Result.success(null)
             }
             MapStyleBuilder.SOURCE_OPENFREEMAP_LIBERTY -> {
-                val areaMaxZoom = if (maxOf(abs(north - south), abs(east - west)) <= 1.2) 14.0 else 12.0
+                val maxSpan = maxOf(abs(north - south), abs(east - west))
+                val areaMaxZoom = if (maxSpan <= 1.2) 14.0 else 13.0
                 startNativeTilePyramidDownload(
                     regionName = "$regionName (OpenFreeMap Liberty)",
                     north = north,
                     south = south,
                     east = east,
                     west = west,
-                    minZoom = 6.0,
+                    minZoom = 5.0,
                     maxZoom = areaMaxZoom,
                     theme = MapVisualTheme.DAY,
                     styleUrlOverride = "https://tiles.openfreemap.org/styles/liberty",
@@ -2275,7 +2279,7 @@ class OfflineMapManager(private val context: Context) {
         }
         MapLibreInitializer.ensureInitialized(context)
         val offlineManager = OfflineManager.getInstance(context)
-        offlineManager.setOfflineMapboxTileCountLimit(100_000L)
+        offlineManager.setOfflineMapboxTileCountLimit(500_000L)
 
         val resolvedStyleUrl = if (!styleUrlOverride.isNullOrBlank()) {
             styleUrlOverride
@@ -2294,15 +2298,15 @@ class OfflineMapManager(private val context: Context) {
         val eLon = maxOf(east, west).coerceIn(-180.0, 180.0)
         val wLon = minOf(east, west).coerceIn(-180.0, 180.0).let { if (it >= eLon) (eLon - 0.05).coerceAtLeast(-180.0) else it }
 
-        val maxSpan = maxOf(abs(nLat - sLat), abs(eLon - wLon))
         val safeMinZoom = minZoom.coerceIn(0.0, 18.0)
-        val cappedMax = when {
-            maxSpan > 40.0 -> minOf(maxZoom, 9.0)
-            maxSpan > 15.0 -> minOf(maxZoom, 10.5)
-            maxSpan > 7.0 -> minOf(maxZoom, 11.5)
-            maxSpan <= 1.2 -> minOf(maxZoom, 14.0)
-            else -> maxZoom
-        }.coerceIn(safeMinZoom, 18.0)
+        val cappedMax = resolveVectorPackMaxZoom(
+            north = nLat,
+            south = sLat,
+            east = eLon,
+            west = wLon,
+            minZoom = safeMinZoom,
+            requestedMaxZoom = maxZoom
+        ).coerceIn(safeMinZoom, 18.0)
 
         val pendingKey = "${regionName.trim().lowercase(Locale.US)}|${resolvedStyleUrl.lowercase(Locale.US)}"
         if (!pendingNativeDownloadKeys.add(pendingKey)) return
@@ -2597,6 +2601,84 @@ class OfflineMapManager(private val context: Context) {
         val OVERLAY_PALETTE = listOf("#00E5FF", "#FFEA00", "#00E676", "#FF4081", "#B388FF")
 
         val CONTINENT_FILTERS = listOf("All", "Europe", "Asia", "Africa", "Americas", "Oceania")
+
+        fun estimatePyramidTileCount(
+            north: Double,
+            south: Double,
+            east: Double,
+            west: Double,
+            minZoom: Int,
+            maxZoom: Int
+        ): Long {
+            if (!north.isFinite() || !south.isFinite() || !east.isFinite() || !west.isFinite()) return 0L
+            val nLat = maxOf(north, south).coerceIn(-85.0511, 85.0511)
+            val sLat = minOf(north, south).coerceIn(-85.0511, 85.0511)
+            val eLon = maxOf(east, west).coerceIn(-180.0, 180.0)
+            val wLon = minOf(east, west).coerceIn(-180.0, 180.0)
+            val safeMin = minZoom.coerceIn(0, 18)
+            val safeMax = maxZoom.coerceIn(safeMin, 18)
+
+            fun lonToTileX(lon: Double, z: Int): Long {
+                val n = (1L shl z).toDouble()
+                return floor((lon + 180.0) / 360.0 * n).toLong().coerceIn(0L, (1L shl z) - 1L)
+            }
+
+            fun latToTileY(lat: Double, z: Int): Long {
+                val n = (1L shl z).toDouble()
+                val latRad = Math.toRadians(lat.coerceIn(-85.0511, 85.0511))
+                val y = (1.0 - ln(tan(latRad) + 1.0 / cos(latRad)) / PI) / 2.0 * n
+                return floor(y).toLong().coerceIn(0L, (1L shl z) - 1L)
+            }
+
+            var total = 0L
+            for (z in safeMin..safeMax) {
+                val x0 = lonToTileX(wLon, z)
+                val x1 = lonToTileX(eLon, z)
+                val y0 = latToTileY(nLat, z)
+                val y1 = latToTileY(sLat, z)
+                val w = abs(x1 - x0) + 1L
+                val h = abs(y1 - y0) + 1L
+                val count = w * h
+                total = if (Long.MAX_VALUE - total < count) Long.MAX_VALUE else total + count
+            }
+            return total
+        }
+
+        fun resolveVectorPackMaxZoom(
+            north: Double,
+            south: Double,
+            east: Double,
+            west: Double,
+            minZoom: Double,
+            requestedMaxZoom: Double,
+            maxTileBudget: Long = 45_000L
+        ): Double {
+            if (!north.isFinite() || !south.isFinite() || !east.isFinite() || !west.isFinite()) {
+                return minZoom.coerceIn(0.0, 18.0)
+            }
+            val nLat = maxOf(north, south).coerceIn(-85.0511, 85.0511)
+            val sLat = minOf(north, south).coerceIn(-85.0511, 85.0511)
+            val eLon = maxOf(east, west).coerceIn(-180.0, 180.0)
+            val wLon = minOf(east, west).coerceIn(-180.0, 180.0)
+            val maxSpan = maxOf(abs(nLat - sLat), abs(eLon - wLon))
+            val safeMin = minZoom.coerceIn(0.0, 18.0)
+            val spanCap = if (maxSpan <= 1.2) 14.0 else 13.0
+            val ceiling = minOf(requestedMaxZoom.coerceIn(safeMin, 18.0), spanCap).coerceAtLeast(safeMin)
+            val floorZ = if (maxSpan > 40.0) safeMin else maxOf(safeMin, 10.0).coerceAtMost(ceiling)
+            val safeBudget = maxTileBudget.coerceAtLeast(1L)
+
+            val minInt = floor(safeMin).toInt().coerceIn(0, 18)
+            val topInt = floor(ceiling).toInt().coerceIn(minInt, 18)
+            val floorInt = floor(floorZ).toInt().coerceIn(minInt, topInt)
+
+            for (z in topInt downTo floorInt) {
+                val est = estimatePyramidTileCount(nLat, sLat, eLon, wLon, minInt, z)
+                if (est <= safeBudget) {
+                    return if (z == topInt) ceiling else z.toDouble()
+                }
+            }
+            return floorZ
+        }
 
         fun boundsContain(
             outerNorth: Double,

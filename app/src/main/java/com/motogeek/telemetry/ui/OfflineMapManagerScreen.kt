@@ -28,6 +28,7 @@ import androidx.navigation.NavController
 import com.motogeek.telemetry.R
 import com.motogeek.telemetry.domain.maps.CountryMapSpec
 import com.motogeek.telemetry.domain.maps.MapDownloadVersion
+import com.motogeek.telemetry.domain.maps.MapStyleBuilder
 import com.motogeek.telemetry.domain.maps.MapsforgeMapAnalysisResult
 import com.motogeek.telemetry.domain.maps.NativeOfflinePackUi
 import com.motogeek.telemetry.domain.maps.OfflineMapFileEntry
@@ -51,6 +52,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
+import kotlin.math.cos
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1200,6 +1202,29 @@ fun OfflineMapManagerScreen(viewModel: MainViewModel, navController: NavControll
                             val versionSub = if (appLang == AppLang.SK) selectedVersion.subtitleSk else selectedVersion.subtitleEn
                             Text("$countryLabel (${selectedCountry.region}) • $versionLabel", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                             Text(versionSub, color = Color.Gray, fontSize = 11.sp)
+                            val isVectorPackVersion = selectedVersion == MapDownloadVersion.OUTDOOR_TOURING ||
+                                selectedVersion == MapDownloadVersion.OPENFREEMAP_VECTOR ||
+                                selectedVersion == MapDownloadVersion.OPENFREEMAP_BRIGHT ||
+                                selectedVersion == MapDownloadVersion.OPENFREEMAP_POSITRON
+                            if (isVectorPackVersion) {
+                                val resolvedMaxZ = OfflineMapManager.resolveVectorPackMaxZoom(
+                                    north = selectedCountry.north,
+                                    south = selectedCountry.south,
+                                    east = selectedCountry.east,
+                                    west = selectedCountry.west,
+                                    minZoom = 5.0,
+                                    requestedMaxZoom = 13.0
+                                ).toInt()
+                                Text(
+                                    text = tr(
+                                        "Whole country vector map • z5–z$resolvedMaxZ",
+                                        "Celá krajina vektorová mapa • z5–z$resolvedMaxZ"
+                                    ),
+                                    color = TelemetryIceCyan,
+                                    fontSize = 11.sp,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            }
 
                             if (checkingRemoteInfo) {
                                 Text(tr("Checking server version & size…", "Kontrolujem verziu a veľkosť…"), color = TelemetryIceCyan, fontSize = 11.sp)
@@ -1512,6 +1537,89 @@ fun OfflineMapManagerScreen(viewModel: MainViewModel, navController: NavControll
                             LinearProgressIndicator(progress = { dl.progressFraction }, modifier = Modifier.fillMaxWidth())
                         } else if (dl.error != null) {
                             Text("${dl.filename}: ${dl.error}", color = RedlineCrimson, fontSize = 11.sp)
+                        }
+                    }
+
+                    HorizontalDivider(color = TitaniumBorder)
+                    Text(
+                        text = tr("Download Large Vector Area Around Me", "Stiahnuť veľkú vektorovú oblasť okolo mňa"),
+                        color = Color.LightGray,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(150, 300).forEach { radiusKm ->
+                            OutlinedButton(
+                                onClick = {
+                                    val activeOnlineVectorSource = when (settings.selectedMapSourceId) {
+                                        MapStyleBuilder.SOURCE_OUTDOOR_TOURING,
+                                        MapStyleBuilder.SOURCE_OPENFREEMAP_LIBERTY,
+                                        MapStyleBuilder.SOURCE_OPENFREEMAP_BRIGHT,
+                                        MapStyleBuilder.SOURCE_OPENFREEMAP_POSITRON -> settings.selectedMapSourceId
+                                        else -> MapStyleBuilder.SOURCE_OUTDOOR_TOURING
+                                    }
+                                    val hasValidGps = settings.lastKnownGpsLat.isFinite() &&
+                                        settings.lastKnownGpsLon.isFinite() &&
+                                        (settings.lastKnownGpsLat != 0.0 || settings.lastKnownGpsLon != 0.0)
+                                    val centerLat = if (hasValidGps) {
+                                        settings.lastKnownGpsLat
+                                    } else {
+                                        (selectedCountry.north + selectedCountry.south) / 2.0
+                                    }
+                                    val centerLon = if (hasValidGps) {
+                                        settings.lastKnownGpsLon
+                                    } else {
+                                        (selectedCountry.east + selectedCountry.west) / 2.0
+                                    }
+                                    val latDelta = radiusKm / 111.0
+                                    val lonDelta = radiusKm / (111.0 * cos(Math.toRadians(centerLat)).coerceAtLeast(0.2))
+                                    val nLat = (centerLat + latDelta).coerceIn(-85.0, 85.0)
+                                    val sLat = (centerLat - latDelta).coerceIn(-85.0, 85.0)
+                                    val eLon = (centerLon + lonDelta).coerceIn(-180.0, 180.0)
+                                    val wLon = (centerLon - lonDelta).coerceIn(-180.0, 180.0)
+                                    scope.launch {
+                                        val res = viewModel.offlineMapManager.downloadActiveOnlineMapArea(
+                                            sourceId = activeOnlineVectorSource,
+                                            regionName = "Area ${radiusKm}km",
+                                            north = nLat,
+                                            south = sLat,
+                                            east = eLon,
+                                            west = wLon
+                                        )
+                                        if (res.isFailure) {
+                                            snackbarHostState.showSnackbar(
+                                                res.exceptionOrNull()?.message ?: appLang.pick("Download failed", "Sťahovanie zlyhalo")
+                                            )
+                                        } else {
+                                            snackbarHostState.showSnackbar(
+                                                appLang.pick(
+                                                    "Started $radiusKm km vector area download",
+                                                    "Spustené sťahovanie vektorovej oblasti $radiusKm km"
+                                                )
+                                            )
+                                        }
+                                    }
+                                },
+                                border = BorderStroke(1.dp, TelemetryIceCyan.copy(alpha = 0.7f)),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Download,
+                                    contentDescription = null,
+                                    tint = TelemetryIceCyan,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "$radiusKm km",
+                                    color = TelemetryIceCyan,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp
+                                )
+                            }
                         }
                     }
 

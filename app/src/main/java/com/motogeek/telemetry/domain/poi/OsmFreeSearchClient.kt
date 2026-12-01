@@ -1098,8 +1098,8 @@ class OsmFreeSearchClient(
     ): Result<List<PoiResultItem>> = withContext(Dispatchers.IO) {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return@withContext Result.success(emptyList())
-        val safeLimit = limit.coerceIn(1, 25)
-        val safeRadius = radiusMeters.coerceIn(500, 50_000)
+        val safeLimit = limit.coerceIn(1, 100)
+        val safeRadius = radiusMeters.coerceIn(500, 120_000)
         val hasValidBias = isValidCoord(nearLat, nearLon)
         val normQuery = trimmed.lowercase(Locale.ROOT)
         val biasLat = if (hasValidBias) nearLat else null
@@ -1161,7 +1161,7 @@ class OsmFreeSearchClient(
                     query = trimmed,
                     centerLat = nearLat!!,
                     centerLon = nearLon!!,
-                    radiusMeters = safeRadius.coerceAtMost(50_000),
+                    radiusMeters = safeRadius.coerceAtMost(120_000),
                     limit = safeLimit
                 ).orEmpty()
             }.getOrDefault(emptyList())
@@ -1586,8 +1586,8 @@ class OsmFreeSearchClient(
             )
         }
 
-        val safeLimit = limit.coerceIn(1, 40)
-        val maxRadius = radiusMeters.coerceIn(500, 50_000)
+        val safeLimit = limit.coerceIn(1, 200)
+        val maxRadius = radiusMeters.coerceIn(500, 120_000)
 
         // Step 0: Memory + disk spatial cache
         getCachedCategoryPois(category, centerLat, centerLon, maxRadius)?.let { cached ->
@@ -1610,6 +1610,15 @@ class OsmFreeSearchClient(
             }
         }
 
+        val radiusCached = getCachedPoisInRadius(
+            categories = setOf(category),
+            centerLat = centerLat,
+            centerLon = centerLon,
+            radiusMeters = maxRadius,
+            limit = safeLimit
+        )
+        addAndEmit(radiusCached)
+
         // Step 1: Offline Mapsforge `.map` + Vector Pack POI extraction (instant, works offline!)
         val offlineItems = runCatching {
             offlinePoiProvider?.searchNearby(
@@ -1617,7 +1626,7 @@ class OsmFreeSearchClient(
                 query = null,
                 centerLat = centerLat,
                 centerLon = centerLon,
-                radiusMeters = maxRadius.coerceAtMost(50_000),
+                radiusMeters = maxRadius.coerceAtMost(120_000),
                 limit = safeLimit
             ).orEmpty()
         }.getOrDefault(emptyList())
@@ -1625,7 +1634,7 @@ class OsmFreeSearchClient(
 
         // Step 2: Parallel Photon + bounded Nominatim + parallel-raced Overpass
         val onlineAllowed = isOnlineAllowedProvider()
-        val primaryOverpassRadius = maxRadius.coerceIn(2_500, 15_000)
+        val primaryOverpassRadius = maxRadius.coerceIn(2_500, 45_000)
         if (onlineAllowed) {
             coroutineScope {
                 launch(Dispatchers.IO) {
@@ -1634,7 +1643,7 @@ class OsmFreeSearchClient(
                         centerLat = centerLat,
                         centerLon = centerLon,
                         maxRadiusMeters = maxRadius,
-                        limit = safeLimit.coerceAtMost(15)
+                        limit = safeLimit.coerceAtMost(40)
                     )
                     addAndEmit(withinRadius)
                 }
@@ -1643,8 +1652,8 @@ class OsmFreeSearchClient(
                         query = category.fallbackQuery,
                         centerLat = centerLat,
                         centerLon = centerLon,
-                        radiusMeters = maxRadius.coerceAtMost(15_000),
-                        limit = safeLimit.coerceAtMost(15),
+                        radiusMeters = maxRadius.coerceAtMost(50_000),
+                        limit = safeLimit.coerceAtMost(40),
                         routePolyline = emptyList(),
                         categoryLabelOverride = category.label(false)
                     )
@@ -1679,15 +1688,15 @@ class OsmFreeSearchClient(
                         query = localKeyword,
                         centerLat = centerLat,
                         centerLon = centerLon,
-                        radiusMeters = maxRadius.coerceAtMost(15_000),
-                        limit = safeLimit.coerceAtMost(15),
+                        radiusMeters = maxRadius.coerceAtMost(50_000),
+                        limit = safeLimit.coerceAtMost(40),
                         routePolyline = emptyList(),
                         categoryLabelOverride = category.label(false)
                     )
                     addAndEmit(localNom)
                 }
             }
-            if (collected.size < 4 && maxRadius > 15_000) {
+            if (collected.size < (safeLimit / 2).coerceAtLeast(25) && maxRadius > 45_000) {
                 val widerQuery = buildOverpassNearbyQuery(category, centerLat, centerLon, maxRadius)
                 val widerRaw = executeOverpassParallelRace(widerQuery)
                 if (!widerRaw.isNullOrBlank()) {
@@ -2184,7 +2193,7 @@ class OsmFreeSearchClient(
         if (!isValidCoord(userLat, userLon)) return@withContext Result.success(emptyList())
         val safeCorridor = corridorMeters.coerceIn(250, 10_000)
         val safeAheadKm = maxAheadKm.coerceIn(5.0, 80.0)
-        val safeLimit = limit.coerceIn(1, 40)
+        val safeLimit = limit.coerceIn(1, 100)
         val resolvedCategory = category ?: inferCategoryFromQuery(query)
 
         val forwardSlice = if (routePolyline.size >= 2) {
@@ -3164,7 +3173,7 @@ class OsmFreeSearchClient(
                     tagFilter, radiusMeters, centerLat, centerLon
                 )
             }
-            return "[out:json][timeout:10];\n(\n$clauses\n);\nout center tags 80;"
+            return "[out:json][timeout:10];\n(\n$clauses\n);\nout center tags 200;"
         }
 
         fun buildOverpassCorridorQuery(
@@ -3189,7 +3198,7 @@ class OsmFreeSearchClient(
             val clauses = filters.joinToString("\n") { tagFilter ->
                 "  node$tagFilter(around:$corridorMeters,$coordsList);\n  way$tagFilter(around:$corridorMeters,$coordsList);"
             }
-            return "[out:json][timeout:12];\n(\n$clauses\n);\nout center tags 80;"
+            return "[out:json][timeout:12];\n(\n$clauses\n);\nout center tags 150;"
         }
 
         fun mergeAndDeduplicatePois(
@@ -3504,7 +3513,7 @@ class OsmFreeSearchClient(
                     tagFilter, radiusMeters, centerLat, centerLon
                 )
             }
-            return "[out:json][timeout:15];\n(\n$clauses\n);\nout center tags 200;"
+            return "[out:json][timeout:15];\n(\n$clauses\n);\nout center tags 350;"
         }
 
         fun parseCombinedOverpassResponse(
