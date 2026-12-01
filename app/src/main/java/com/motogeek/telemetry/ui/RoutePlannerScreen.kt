@@ -34,6 +34,7 @@ import com.motogeek.telemetry.data.local.VehicleProfileType
 import com.motogeek.telemetry.domain.maps.MapColorConfig
 import com.motogeek.telemetry.domain.maps.MapRenderOptions
 import com.motogeek.telemetry.domain.maps.MapVisualTheme
+import com.motogeek.telemetry.domain.poi.OsmFreeSearchClient
 import com.motogeek.telemetry.domain.poi.OsmPoiCategory
 import com.motogeek.telemetry.domain.poi.PoiResultItem
 import com.motogeek.telemetry.domain.routing.BrouterRoutingEngine
@@ -54,8 +55,12 @@ import com.motogeek.telemetry.ui.components.KurveMapLibreView
 import com.motogeek.telemetry.ui.components.MapCameraCommand
 import com.motogeek.telemetry.ui.components.MapPinCategory
 import com.motogeek.telemetry.ui.theme.*
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import java.util.UUID
@@ -128,18 +133,46 @@ fun RoutePlannerScreen(viewModel: MainViewModel, navController: NavController) {
                 val midLat = (firstWp.latitude + lastWp.latitude) / 2.0
                 val midLon = (firstWp.longitude + lastWp.longitude) / 2.0
                 val viewRadius = minOf(25_000, maxOf(5_000, (airDist / 2.0).toInt()))
-                var partialScenic = emptyList<PoiResultItem>()
-                val scenicResult = withTimeoutOrNull(1800L) {
-                    viewModel.osmFreeSearchClient.searchCategoryNoKey(
-                        category = OsmPoiCategory.VIEWPOINT,
+                val cachedScenic = withContext(Dispatchers.IO) {
+                    viewModel.osmFreeSearchClient.getCachedPoisInRadius(
+                        categories = setOf(OsmPoiCategory.VIEWPOINT, OsmPoiCategory.SIGHTS),
                         centerLat = midLat,
                         centerLon = midLon,
                         radiusMeters = viewRadius,
-                        limit = 20,
-                        onPartialResults = { partialScenic = it }
-                    ).getOrNull()
+                        limit = 40
+                    )
                 }
-                val scenicCandidates = scenicResult ?: partialScenic
+                var partialViewpoints = emptyList<PoiResultItem>()
+                var partialSights = emptyList<PoiResultItem>()
+                val fetchedScenic = withTimeoutOrNull(2200L) {
+                    coroutineScope {
+                        val vpJob = async(Dispatchers.IO) {
+                            viewModel.osmFreeSearchClient.searchCategoryNoKey(
+                                category = OsmPoiCategory.VIEWPOINT,
+                                centerLat = midLat,
+                                centerLon = midLon,
+                                radiusMeters = viewRadius,
+                                limit = 20,
+                                onPartialResults = { partialViewpoints = it }
+                            ).getOrNull()
+                        }
+                        val sightsJob = async(Dispatchers.IO) {
+                            viewModel.osmFreeSearchClient.searchCategoryNoKey(
+                                category = OsmPoiCategory.SIGHTS,
+                                centerLat = midLat,
+                                centerLon = midLon,
+                                radiusMeters = viewRadius,
+                                limit = 20,
+                                onPartialResults = { partialSights = it }
+                            ).getOrNull()
+                        }
+                        (vpJob.await() ?: partialViewpoints) + (sightsJob.await() ?: partialSights)
+                    }
+                } ?: (partialViewpoints + partialSights)
+                val scenicCandidates = OsmFreeSearchClient.mergeAndDeduplicatePois(
+                    cachedScenic + fetchedScenic,
+                    sortByDetour = false
+                )
                 plannerScenicCandidates = scenicCandidates
 
                 val res = viewModel.routePlannerEngine.planRouteOptions(
@@ -262,7 +295,7 @@ fun RoutePlannerScreen(viewModel: MainViewModel, navController: NavController) {
     }
 
     LaunchedEffect(Unit) {
-        viewModel.osmFreeSearchClient.offlinePoiProvider = viewModel.offlineMapManager.poiExtractor
+        viewModel.osmFreeSearchClient.offlinePoiProvider = viewModel.offlineMapManager.offlinePoiProvider
         viewModel.triggerImmediateDriveSync()
     }
 

@@ -71,7 +71,7 @@ class KurveAppCoordinator private constructor(context: Context) {
     val foursquareProvider = FoursquarePoiProvider(appContext)
     val googlePlacesClient = GooglePlacesAlongRouteClient(appContext)
     val osmFreeSearchClient = OsmFreeSearchClient(
-        offlinePoiProvider = offlineMapManager.poiExtractor,
+        offlinePoiProvider = offlineMapManager.offlinePoiProvider,
         cacheDir = java.io.File(appContext.filesDir, "poi_cache_tiles")
     )
     val roundtripPlannerEngine = RoundtripPlannerEngine(
@@ -310,6 +310,13 @@ class KurveAppCoordinator private constructor(context: Context) {
                     if (live.latitude != 0.0 && live.longitude != 0.0) {
                         scope.launch(Dispatchers.IO) {
                             BrouterSegmentManager.ensureLocalDataForPoint(appContext, live.latitude, live.longitude)
+                            runCatching {
+                                osmFreeSearchClient.prefetchCoreCategories(
+                                    centerLat = live.latitude,
+                                    centerLon = live.longitude,
+                                    radiusMeters = 20_000
+                                )
+                            }
                         }
                         navigationController.onLocationUpdate(
                             lat = live.latitude,

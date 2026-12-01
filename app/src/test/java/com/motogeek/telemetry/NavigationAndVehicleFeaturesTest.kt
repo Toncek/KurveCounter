@@ -24,8 +24,12 @@ import com.motogeek.telemetry.domain.maintenance.MaintenanceTaskStatus
 import com.motogeek.telemetry.domain.maintenance.MotorcycleTemplateCatalog
 import com.motogeek.telemetry.domain.maintenance.ServiceChecklistCatalog
 import com.motogeek.telemetry.domain.maintenance.TaskStatus
+import com.motogeek.telemetry.domain.maps.DecodedMvtFeature
 import com.motogeek.telemetry.domain.maps.MapStyleBuilder
+import com.motogeek.telemetry.domain.maps.MvtTileDecoder
 import com.motogeek.telemetry.domain.maps.OfflineMapManager
+import com.motogeek.telemetry.domain.maps.VectorPackPoiExtractor
+import com.motogeek.telemetry.domain.maps.classifyMvtFeature
 import com.motogeek.telemetry.domain.navigation.ActiveNavigationController
 import com.motogeek.telemetry.domain.navigation.FuelRangeGuard
 import com.motogeek.telemetry.domain.navigation.SharpCurvePredictor
@@ -93,8 +97,10 @@ import com.motogeek.telemetry.service.SpeedUnit
 import com.motogeek.telemetry.service.TelemetryPreferences
 import com.motogeek.telemetry.service.TemperatureUnit
 import com.motogeek.telemetry.service.UnitFormatter
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.file.Files
+import java.util.zip.GZIPOutputStream
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -3341,5 +3347,264 @@ class NavigationAndVehicleFeaturesTest {
             "api.example.com/tiles/{z}/{x}/{y}.png",
             OfflineMapManager.normalizeRasterProviderKey("https://api.example.com/tiles/{z}/{x}/{y}.png")
         )
+    }
+
+    @Test
+    fun testMvtTileDecoderRawAndGzipWithClassification() {
+        fun encodeVarint(out: ByteArrayOutputStream, value: Long) {
+            var v = value
+            while (true) {
+                if ((v and 0x7FL.inv()) == 0L) {
+                    out.write(v.toInt())
+                    return
+                }
+                out.write(((v.toInt() and 0x7F) or 0x80))
+                v = v ushr 7
+            }
+        }
+
+        fun encodeTag(out: ByteArrayOutputStream, field: Int, wireType: Int) {
+            encodeVarint(out, ((field shl 3) or wireType).toLong())
+        }
+
+        fun encodeStringField(out: ByteArrayOutputStream, field: Int, s: String) {
+            val bytes = s.toByteArray(Charsets.UTF_8)
+            encodeTag(out, field, 2)
+            encodeVarint(out, bytes.size.toLong())
+            out.write(bytes)
+        }
+
+        fun encodeBytesField(out: ByteArrayOutputStream, field: Int, payload: ByteArray) {
+            encodeTag(out, field, 2)
+            encodeVarint(out, payload.size.toLong())
+            out.write(payload)
+        }
+
+        fun encodePackedUint32(out: ByteArrayOutputStream, field: Int, ints: List<Int>) {
+            val packed = ByteArrayOutputStream()
+            for (v in ints) encodeVarint(packed, v.toLong() and 0xFFFF_FFFFL)
+            encodeBytesField(out, field, packed.toByteArray())
+        }
+
+        fun zigzag32(n: Int): Int = (n shl 1) xor (n shr 31)
+
+        fun buildLayer(
+            name: String,
+            features: List<Triple<Long, Int, Pair<Map<String, String>, List<Int>>>>,
+            extent: Int = 4096
+        ): ByteArray {
+            val keys = LinkedHashMap<String, Int>()
+            val values = LinkedHashMap<String, Int>()
+            fun keyIdx(k: String): Int = keys.getOrPut(k) { keys.size }
+            fun valIdx(v: String): Int = values.getOrPut(v) { values.size }
+
+            val featurePayloads = features.map { (id, geomType, tagGeom) ->
+                val (tags, geom) = tagGeom
+                val tagInts = ArrayList<Int>(tags.size * 2)
+                for ((k, v) in tags) {
+                    tagInts.add(keyIdx(k))
+                    tagInts.add(valIdx(v))
+                }
+                val fOut = ByteArrayOutputStream()
+                encodeTag(fOut, 1, 0)
+                encodeVarint(fOut, id)
+                encodePackedUint32(fOut, 2, tagInts)
+                encodeTag(fOut, 3, 0)
+                encodeVarint(fOut, geomType.toLong())
+                encodePackedUint32(fOut, 4, geom)
+                fOut.toByteArray()
+            }
+
+            val lOut = ByteArrayOutputStream()
+            encodeStringField(lOut, 1, name)
+            for (fp in featurePayloads) {
+                encodeBytesField(lOut, 2, fp)
+            }
+            for (k in keys.keys) {
+                encodeStringField(lOut, 3, k)
+            }
+            for (v in values.keys) {
+                val vOut = ByteArrayOutputStream()
+                encodeStringField(vOut, 1, v)
+                encodeBytesField(lOut, 4, vOut.toByteArray())
+            }
+            encodeTag(lOut, 5, 0)
+            encodeVarint(lOut, extent.toLong())
+            return lOut.toByteArray()
+        }
+
+        fun pointGeom(px: Int, py: Int): List<Int> =
+            listOf((1 shl 3) or 1, zigzag32(px), zigzag32(py))
+
+        fun polygonSquareGeom(x0: Int, y0: Int, size: Int): List<Int> = listOf(
+            (1 shl 3) or 1, zigzag32(x0), zigzag32(y0),
+            (3 shl 3) or 2, zigzag32(size), 0, 0, zigzag32(size), zigzag32(-size), 0,
+            (1 shl 3) or 7
+        )
+
+        val roadLayer = buildLayer(
+            name = "transportation",
+            features = listOf(
+                Triple(99L, 2, mapOf("class" to "primary", "name" to "Ignored Road") to pointGeom(100, 100))
+            )
+        )
+        val poiLayer = buildLayer(
+            name = "poi",
+            features = listOf(
+                Triple(1L, 1, mapOf("class" to "fuel", "name" to "Slovnaft", "name:en" to "Slovnaft Fuel") to pointGeom(2048, 2048)),
+                Triple(2L, 1, mapOf("class" to "cafe", "name" to "Kaviareň", "name:en" to "Mountain Cafe") to pointGeom(1024, 1024)),
+                Triple(3L, 1, mapOf("class" to "viewpoint", "subclass" to "viewpoint", "name" to "Vyhliadka") to pointGeom(3072, 1024)),
+                Triple(4L, 1, mapOf("class" to "restaurant", "name" to "Koliba", "name:en" to "Koliba Restaurant") to pointGeom(1024, 3072)),
+                Triple(5L, 1, mapOf("class" to "lodging", "subclass" to "hotel", "name" to "Hotel Tatry") to pointGeom(3072, 3072)),
+                Triple(6L, 1, mapOf("class" to "shop", "subclass" to "motorcycle", "name" to "Moto Shop SK") to pointGeom(1500, 1500)),
+                Triple(7L, 3, mapOf("class" to "castle", "subclass" to "castle", "name" to "Spišský hrad", "name:en" to "Spis Castle") to polygonSquareGeom(2000, 2000, 200))
+            )
+        )
+        val peakLayer = buildLayer(
+            name = "mountain_peak",
+            features = listOf(
+                Triple(
+                    10L,
+                    1,
+                    mapOf("name" to "Gerlachovský štít", "name:en" to "Gerlach Peak", "ele" to "2655") to pointGeom(2048, 2048)
+                )
+            )
+        )
+
+        val tileOut = ByteArrayOutputStream()
+        encodeBytesField(tileOut, 3, roadLayer)
+        encodeBytesField(tileOut, 3, poiLayer)
+        encodeBytesField(tileOut, 3, peakLayer)
+        val rawPbf = tileOut.toByteArray()
+
+        val gzOut = ByteArrayOutputStream()
+        GZIPOutputStream(gzOut).use { it.write(rawPbf) }
+        val gzPbf = gzOut.toByteArray()
+
+        val z = 14
+        val tx = 8970
+        val ty = 5680
+        val decodedRaw = MvtTileDecoder.decode(rawPbf, z, tx, ty)
+        val decodedGz = MvtTileDecoder.decode(gzPbf, z, tx, ty)
+
+        assertEquals(8, decodedRaw.size)
+        assertEquals(decodedRaw, decodedGz)
+        assertTrue(decodedRaw.none { it.layer == "transportation" })
+
+        val fuel = decodedRaw.first { it.id == 1L }
+        assertEquals("Slovnaft", fuel.tags["name"])
+        assertEquals("Slovnaft Fuel", fuel.tags["name:en"])
+        // Center of tile (8970, 5680) at z=14 -> lon ~ 17.1057, lat ~ 48.144
+        val n = (1L shl z).toDouble()
+        val expectedLon = ((tx + 0.5) / n) * 360.0 - 180.0
+        val expectedLat = Math.toDegrees(kotlin.math.atan(kotlin.math.sinh(Math.PI * (1.0 - 2.0 * (ty + 0.5) / n))))
+        assertEquals(expectedLat, fuel.latitude, 0.0005)
+        assertEquals(expectedLon, fuel.longitude, 0.0005)
+
+        assertEquals(setOf(OsmPoiCategory.FUEL), classifyMvtFeature(fuel))
+        assertEquals(setOf(OsmPoiCategory.CAFE), classifyMvtFeature(decodedRaw.first { it.id == 2L }))
+        assertEquals(setOf(OsmPoiCategory.VIEWPOINT), classifyMvtFeature(decodedRaw.first { it.id == 3L }))
+        assertEquals(setOf(OsmPoiCategory.RESTAURANT), classifyMvtFeature(decodedRaw.first { it.id == 4L }))
+        assertEquals(setOf(OsmPoiCategory.HOTEL), classifyMvtFeature(decodedRaw.first { it.id == 5L }))
+        assertEquals(setOf(OsmPoiCategory.MOTO_SHOP), classifyMvtFeature(decodedRaw.first { it.id == 6L }))
+        assertEquals(setOf(OsmPoiCategory.SIGHTS), classifyMvtFeature(decodedRaw.first { it.id == 7L }))
+
+        val peak = decodedRaw.first { it.layer == "mountain_peak" }
+        assertEquals(setOf(OsmPoiCategory.VIEWPOINT), classifyMvtFeature(peak))
+        val peakItem = VectorPackPoiExtractor.buildPoiResultItem(
+            feature = peak,
+            requestedCategory = OsmPoiCategory.VIEWPOINT,
+            distanceMeters = 1200.0,
+            detourMeters = null,
+            sourceLabel = "Vector pack (Test)"
+        )
+        assertNotNull(peakItem)
+        assertEquals(PoiLayerSource.OFFLINE_MAPSFORGE_POI, peakItem!!.source)
+        assertTrue(peakItem.canPlotOnOsmMap)
+        assertTrue(peakItem.name.contains("Gerlachovský štít"))
+        assertTrue(peakItem.name.contains("Gerlach Peak"))
+        assertTrue(peakItem.name.contains("2655 m"))
+        assertEquals("Vector pack (Test)", peakItem.address)
+    }
+
+    @Test
+    fun testOsmFreeSearchClientGetCachedPoisInRadiusOffline() {
+        val tempDir = Files.createTempDirectory("poi_radius_cache_test").toFile()
+        try {
+            val client = OsmFreeSearchClient(cacheDir = tempDir)
+            client.isOnlineAllowedProvider = { false }
+
+            val centerLat = 48.1486
+            val centerLon = 17.1077
+            client.importPoisToCache(
+                poisByCategory = mapOf(
+                    OsmPoiCategory.VIEWPOINT to listOf(
+                        PoiResultItem(
+                            id = "vp_1",
+                            name = "Kamzík Viewpoint",
+                            category = "Viewpoint",
+                            address = "Bratislava",
+                            latitude = 48.1825,
+                            longitude = 17.0947,
+                            source = PoiLayerSource.OFFLINE_MAPSFORGE_POI
+                        )
+                    ),
+                    OsmPoiCategory.SIGHTS to listOf(
+                        PoiResultItem(
+                            id = "sg_1",
+                            name = "Bratislava Castle",
+                            category = "Sights & Monuments",
+                            address = "Bratislava",
+                            latitude = 48.1421,
+                            longitude = 17.1003,
+                            source = PoiLayerSource.OSM_FREE_SEARCH
+                        )
+                    ),
+                    OsmPoiCategory.FUEL to listOf(
+                        PoiResultItem(
+                            id = "fl_near",
+                            name = "Slovnaft Center",
+                            category = "Fuel",
+                            address = "Bratislava",
+                            latitude = 48.1510,
+                            longitude = 17.1150,
+                            source = PoiLayerSource.OFFLINE_MAPSFORGE_POI
+                        ),
+                        PoiResultItem(
+                            id = "fl_far",
+                            name = "Distant Highway Fuel",
+                            category = "Fuel",
+                            address = "Kosice",
+                            latitude = 48.7164,
+                            longitude = 21.2611,
+                            source = PoiLayerSource.OSM_FREE_SEARCH
+                        )
+                    )
+                ),
+                centerLat = centerLat,
+                centerLon = centerLon,
+                radiusMeters = 15_000
+            )
+
+            // Reload from disk in a brand-new offline OsmFreeSearchClient instance
+            val coldOfflineClient = OsmFreeSearchClient(cacheDir = tempDir)
+            coldOfflineClient.isOnlineAllowedProvider = { false }
+
+            val found = coldOfflineClient.getCachedPoisInRadius(
+                categories = setOf(OsmPoiCategory.VIEWPOINT, OsmPoiCategory.SIGHTS, OsmPoiCategory.FUEL),
+                centerLat = centerLat,
+                centerLon = centerLon,
+                radiusMeters = 20_000,
+                limit = 20
+            )
+            val foundIds = found.map { it.id }.toSet()
+            assertTrue(foundIds.contains("vp_1"))
+            assertTrue(foundIds.contains("sg_1"))
+            assertTrue(foundIds.contains("fl_near"))
+            assertFalse(foundIds.contains("fl_far"))
+            assertTrue(found.all { it.distanceMeters != null && it.distanceMeters!! <= 20_000.0 })
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 }

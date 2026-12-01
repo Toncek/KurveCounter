@@ -929,6 +929,78 @@ class OsmFreeSearchClient(
         }
     }
 
+    /**
+     * Scans BOTH in-memory category cache entries AND persisted spatial-tile disk files matching
+     * [categories] within [radiusMeters], computes exact distances, deduplicates, and returns up
+     * to [limit] items 100% offline.
+     */
+    fun getCachedPoisInRadius(
+        categories: Set<OsmPoiCategory>,
+        centerLat: Double,
+        centerLon: Double,
+        radiusMeters: Int,
+        limit: Int = 80
+    ): List<PoiResultItem> {
+        if (!isValidCoord(centerLat, centerLon) || categories.isEmpty() || limit <= 0) return emptyList()
+        val safeRadius = radiusMeters.coerceIn(500, 250_000)
+        val now = clockMs()
+        val collected = ArrayList<PoiResultItem>()
+
+        fun consider(item: PoiResultItem) {
+            if (!item.latitude.isFinite() || !item.longitude.isFinite()) return
+            val dist = GeoUtils.distanceMeters(centerLat, centerLon, item.latitude, item.longitude)
+            if (!dist.isFinite() || dist > safeRadius.toDouble()) return
+            collected.add(
+                item.copy(
+                    distanceMeters = dist,
+                    detourDistanceMeters = item.detourMeters ?: dist
+                )
+            )
+        }
+
+        synchronized(cacheLock) {
+            for (entry in cache.values) {
+                if (entry.isExpired(now)) continue
+                if (entry is CategoryCacheEntry && entry.category in categories) {
+                    val centerDist = GeoUtils.distanceMeters(entry.centerLat, entry.centerLon, centerLat, centerLon)
+                    if (centerDist.isFinite() && centerDist > safeRadius + entry.radiusMeters + TILE_BUCKET_SLACK_METERS) {
+                        continue
+                    }
+                    for (item in entry.items) {
+                        consider(item)
+                    }
+                }
+            }
+        }
+
+        val dir = effectiveCacheDir
+        if (dir != null && dir.exists() && dir.isDirectory) {
+            val files = synchronized(diskWriteLock) { listTileFiles(dir) }
+            for (file in files) {
+                val meta = parseTileMeta(file.name)
+                if (meta != null) {
+                    if (meta.category !in categories) continue
+                    val approxLat = meta.latBucket * SPATIAL_GRID_DEG
+                    val approxLon = meta.lonBucket * SPATIAL_GRID_DEG
+                    val d = GeoUtils.distanceMeters(approxLat, approxLon, centerLat, centerLon)
+                    if (d.isFinite() && d > safeRadius + meta.radiusMeters + TILE_BUCKET_SLACK_METERS) {
+                        continue
+                    }
+                }
+                val loaded = synchronized(diskWriteLock) { readTileFromDisk(file, now) } ?: continue
+                val (_, entry) = loaded
+                if (entry.category !in categories) continue
+                for (item in entry.items) {
+                    consider(item)
+                }
+            }
+        }
+
+        return mergeAndDeduplicatePois(collected, sortByDetour = false)
+            .sortedBy { it.distanceMeters ?: Double.MAX_VALUE }
+            .take(limit.coerceAtLeast(1))
+    }
+
     private fun scanCachedPoisWildcard(
         rawQuery: String,
         centerLat: Double,
@@ -1081,7 +1153,7 @@ class OsmFreeSearchClient(
             }
         }
 
-        // 0. Instant local offline Mapsforge `.map` + cached POI wildcard scan when near map center
+        // 0. Instant local offline Mapsforge `.map` + Vector Pack + cached POI wildcard scan when near map center
         if (hasValidBias && inferredCat == null) {
             val offlineItems = runCatching {
                 offlinePoiProvider?.searchNearby(
@@ -1089,10 +1161,24 @@ class OsmFreeSearchClient(
                     query = trimmed,
                     centerLat = nearLat!!,
                     centerLon = nearLon!!,
-                    radiusMeters = safeRadius.coerceAtMost(10_000),
+                    radiusMeters = safeRadius.coerceAtMost(50_000),
                     limit = safeLimit
                 ).orEmpty()
             }.getOrDefault(emptyList())
+            if (offlineItems.isNotEmpty()) {
+                val grouped = offlineItems.mapNotNull { item ->
+                    val cat = inferCategoryFromQuery(item.category) ?: return@mapNotNull null
+                    cat to item
+                }.groupBy({ it.first }, { it.second })
+                if (grouped.isNotEmpty()) {
+                    importPoisToCache(
+                        poisByCategory = grouped,
+                        centerLat = nearLat!!,
+                        centerLon = nearLon!!,
+                        radiusMeters = safeRadius
+                    )
+                }
+            }
             val cachedWildcardItems = scanCachedPoisWildcard(
                 rawQuery = trimmed,
                 centerLat = nearLat!!,
@@ -1524,14 +1610,14 @@ class OsmFreeSearchClient(
             }
         }
 
-        // Step 1: Offline Mapsforge `.map` POI extraction (instant, works offline!)
+        // Step 1: Offline Mapsforge `.map` + Vector Pack POI extraction (instant, works offline!)
         val offlineItems = runCatching {
             offlinePoiProvider?.searchNearby(
                 category = category,
                 query = null,
                 centerLat = centerLat,
                 centerLon = centerLon,
-                radiusMeters = maxRadius.coerceAtMost(10_000),
+                radiusMeters = maxRadius.coerceAtMost(50_000),
                 limit = safeLimit
             ).orEmpty()
         }.getOrDefault(emptyList())
@@ -1618,7 +1704,7 @@ class OsmFreeSearchClient(
         }
 
         val fullMerged = mergeAndDeduplicatePois(collected, sortByDetour = false)
-        if (onlineAllowed && fullMerged.isNotEmpty()) {
+        if (fullMerged.isNotEmpty()) {
             storeCategoryCache(
                 category = category,
                 centerLat = centerLat,
@@ -1632,16 +1718,15 @@ class OsmFreeSearchClient(
     }
 
     /**
-     * Prefetches the 4 core POI categories (`FUEL`, `RESTAURANT`, `CAFE`, `VIEWPOINT`) around
-     * `(centerLat, centerLon)` in ONE combined Overpass parallel-mirror race call and populates both
-     * memory and disk caches. Skips when all 4 categories are already fresh within 3 km or in-flight.
+     * Prefetches the core POI categories (`FUEL`, `RESTAURANT`, `CAFE`, `VIEWPOINT`, `SIGHTS`, `HOTEL`)
+     * around `(centerLat, centerLon)` from local offline `.map` / Vector Packs (even in Full Offline Mode)
+     * and, when online, ONE combined Overpass parallel-mirror race call, populating memory and disk caches.
      */
     suspend fun prefetchCoreCategories(
         centerLat: Double,
         centerLon: Double,
-        radiusMeters: Int = 10_000
+        radiusMeters: Int = 20_000
     ) = withContext(Dispatchers.IO) {
-        if (!isOnlineAllowedProvider()) return@withContext
         if (!isValidCoord(centerLat, centerLon)) return@withContext
         val safeRadius = radiusMeters.coerceIn(2_500, 30_000)
 
@@ -1672,33 +1757,66 @@ class OsmFreeSearchClient(
         if (!shouldProceed) return@withContext
 
         try {
-            // Prefetch silently via Overpass only so background prefetch never rate-limits Nominatim
-            val query = buildCombinedCategoriesOverpassQuery(
-                categories = missingCategories,
-                centerLat = centerLat,
-                centerLon = centerLon,
-                radiusMeters = safeRadius
-            )
-            if (query.isNotBlank()) {
-                val raw = executeOverpassParallelRace(query)
-                if (!raw.isNullOrBlank()) {
-                    val resolvedByCategory = parseCombinedOverpassResponse(
-                        rawJson = raw,
-                        categories = missingCategories,
+            // Stage 1: Offline local `.map` + Vector Pack extraction (always works even offline)
+            val localByCategory = try {
+                offlinePoiProvider?.extractAllLocalMapsInRadius(
+                    centerLat = centerLat,
+                    centerLon = centerLon,
+                    radiusMeters = safeRadius,
+                    categories = missingCategories.toSet()
+                ).orEmpty()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                emptyMap()
+            }
+
+            for ((cat, localItems) in localByCategory) {
+                if (localItems.isNotEmpty()) {
+                    storeCategoryCache(
+                        category = cat,
                         centerLat = centerLat,
-                        centerLon = centerLon
+                        centerLon = centerLon,
+                        radiusMeters = safeRadius,
+                        items = localItems,
+                        isDownloadedArea = false,
+                        persistDisk = true
                     )
-                    for ((cat, items) in resolvedByCategory) {
-                        if (items.isNotEmpty()) {
-                            storeCategoryCache(
-                                category = cat,
-                                centerLat = centerLat,
-                                centerLon = centerLon,
-                                radiusMeters = safeRadius,
-                                items = items,
-                                isDownloadedArea = false,
-                                persistDisk = true
-                            )
+                }
+            }
+
+            // Stage 2: Combined Overpass parallel race when online, merged with Stage 1 local items
+            if (isOnlineAllowedProvider()) {
+                val query = buildCombinedCategoriesOverpassQuery(
+                    categories = missingCategories,
+                    centerLat = centerLat,
+                    centerLon = centerLon,
+                    radiusMeters = safeRadius
+                )
+                if (query.isNotBlank()) {
+                    val raw = executeOverpassParallelRace(query)
+                    if (!raw.isNullOrBlank()) {
+                        val resolvedByCategory = parseCombinedOverpassResponse(
+                            rawJson = raw,
+                            categories = missingCategories,
+                            centerLat = centerLat,
+                            centerLon = centerLon
+                        )
+                        for (cat in missingCategories) {
+                            val localItems = localByCategory[cat].orEmpty()
+                            val onlineItems = resolvedByCategory[cat].orEmpty()
+                            val merged = mergeAndDeduplicatePois(localItems + onlineItems, sortByDetour = false)
+                            if (merged.isNotEmpty()) {
+                                storeCategoryCache(
+                                    category = cat,
+                                    centerLat = centerLat,
+                                    centerLon = centerLon,
+                                    radiusMeters = safeRadius,
+                                    items = merged,
+                                    isDownloadedArea = false,
+                                    persistDisk = true
+                                )
+                            }
                         }
                     }
                 }
@@ -1771,7 +1889,7 @@ class OsmFreeSearchClient(
             }
         }
         if (localCount > 0) {
-            sourcesUsed.add("Local .map")
+            sourcesUsed.add("Local offline maps")
         }
         onProgress?.invoke(localCount, "Local maps: $localCount POIs")
 
@@ -2104,7 +2222,32 @@ class OsmFreeSearchClient(
             }
         }
 
-        // 1. Offline Mapsforge `.map` corridor extraction
+        // 1. Instant cached surrounding POIs + Offline Mapsforge `.map` / Vector Pack corridor extraction
+        val cacheSearchCats = if (resolvedCategory != null) setOf(resolvedCategory) else OsmPoiCategory.entries.toSet()
+        val cachedRadiusM = (safeAheadKm * 1000.0 + safeCorridor).toInt().coerceIn(5_000, 100_000)
+        val trimmedFreeQuery = query?.trim().orEmpty()
+        val cachedCorridorItems = getCachedPoisInRadius(
+            categories = cacheSearchCats,
+            centerLat = userLat,
+            centerLon = userLon,
+            radiusMeters = cachedRadiusM,
+            limit = safeLimit * 3
+        ).mapNotNull { item ->
+            if (resolvedCategory == null && trimmedFreeQuery.isNotEmpty() && !matchesWildcardQuery(item, trimmedFreeQuery)) {
+                return@mapNotNull null
+            }
+            val crossTrackM = GeoUtils.minDistanceToPolylineMeters(item.latitude, item.longitude, forwardSlice).first
+            if (!crossTrackM.isFinite() || crossTrackM > safeCorridor) return@mapNotNull null
+            val distM = GeoUtils.distanceMeters(userLat, userLon, item.latitude, item.longitude)
+            val detourM = crossTrackM * 2.0
+            item.copy(
+                distanceMeters = if (distM.isFinite()) distM else item.distanceMeters,
+                detourDistanceMeters = detourM,
+                detourMeters = detourM
+            )
+        }
+        addAndEmit(cachedCorridorItems)
+
         val offlineItems = runCatching {
             offlinePoiProvider?.searchAlongRoute(
                 category = resolvedCategory,
@@ -2640,7 +2783,9 @@ class OsmFreeSearchClient(
             OsmPoiCategory.FUEL,
             OsmPoiCategory.RESTAURANT,
             OsmPoiCategory.CAFE,
-            OsmPoiCategory.VIEWPOINT
+            OsmPoiCategory.VIEWPOINT,
+            OsmPoiCategory.SIGHTS,
+            OsmPoiCategory.HOTEL
         )
 
         val OVERPASS_MIRRORS = listOf(

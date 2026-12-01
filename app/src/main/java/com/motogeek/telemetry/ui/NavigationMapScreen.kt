@@ -92,6 +92,7 @@ import com.motogeek.telemetry.domain.navigation.StopInsertionPlanner
 import com.motogeek.telemetry.domain.offroad.ControllerAction
 import com.motogeek.telemetry.domain.offroad.ControllerContext
 import com.motogeek.telemetry.domain.poi.OsmCorridorPoiFinder
+import com.motogeek.telemetry.domain.poi.OsmFreeSearchClient
 import com.motogeek.telemetry.domain.poi.OsmPoiCategory
 import com.motogeek.telemetry.domain.poi.PoiAreaDownloadSummary
 import com.motogeek.telemetry.domain.poi.PoiCategoryCacheStat
@@ -130,6 +131,7 @@ import com.motogeek.telemetry.ui.theme.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -460,6 +462,18 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
         if (!GpxTelemetryCodec.isValidCoordinate(gpsLat, gpsLon)) return@LaunchedEffect
 
         viewModel.saveLastKnownGps(gpsLat, gpsLon)
+        launch(Dispatchers.IO) {
+            try {
+                viewModel.osmFreeSearchClient.prefetchCoreCategories(
+                    centerLat = gpsLat,
+                    centerLon = gpsLon,
+                    radiusMeters = 20_000
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
+        }
 
         if (!userHasManuallyMovedMap &&
             !navState.isNavigating &&
@@ -516,9 +530,9 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
             .mapNotNull { code -> OsmPoiCategory.entries.firstOrNull { it.code == code } }
     }
 
-    // Inject offline Mapsforge .map POI extractor into OsmFreeSearchClient + bootstrap local BRouter .rd5
+    // Inject offline Mapsforge .map + Vector Pack POI provider into OsmFreeSearchClient
     LaunchedEffect(Unit) {
-        viewModel.osmFreeSearchClient.offlinePoiProvider = viewModel.offlineMapManager.poiExtractor
+        viewModel.osmFreeSearchClient.offlinePoiProvider = viewModel.offlineMapManager.offlinePoiProvider
     }
     LaunchedEffect(settings.poiCacheMaxMb) {
         withContext(Dispatchers.IO) {
@@ -577,7 +591,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                 viewModel.osmFreeSearchClient.prefetchCoreCategories(
                     centerLat = mapFocusLat,
                     centerLon = mapFocusLon,
-                    radiusMeters = 10_000
+                    radiusMeters = 20_000
                 )
             } catch (e: CancellationException) {
                 throw e
@@ -1172,18 +1186,46 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                 val midLat = (curLat + target.latitude) / 2.0
                 val midLon = (curLon + target.longitude) / 2.0
                 val viewRadius = minOf(25_000, maxOf(5_000, (airDist / 2.0).toInt()))
-                var partialScenic = emptyList<PoiResultItem>()
-                val scenicResult = withTimeoutOrNull(1800L) {
-                    viewModel.osmFreeSearchClient.searchCategoryNoKey(
-                        category = OsmPoiCategory.VIEWPOINT,
+                val cachedScenic = withContext(Dispatchers.IO) {
+                    viewModel.osmFreeSearchClient.getCachedPoisInRadius(
+                        categories = setOf(OsmPoiCategory.VIEWPOINT, OsmPoiCategory.SIGHTS),
                         centerLat = midLat,
                         centerLon = midLon,
                         radiusMeters = viewRadius,
-                        limit = 20,
-                        onPartialResults = { partialScenic = it }
-                    ).getOrNull()
+                        limit = 40
+                    )
                 }
-                val scenicCandidates = scenicResult ?: partialScenic
+                var partialViewpoints = emptyList<PoiResultItem>()
+                var partialSights = emptyList<PoiResultItem>()
+                val fetchedScenic = withTimeoutOrNull(2200L) {
+                    coroutineScope {
+                        val vpJob = async(Dispatchers.IO) {
+                            viewModel.osmFreeSearchClient.searchCategoryNoKey(
+                                category = OsmPoiCategory.VIEWPOINT,
+                                centerLat = midLat,
+                                centerLon = midLon,
+                                radiusMeters = viewRadius,
+                                limit = 20,
+                                onPartialResults = { partialViewpoints = it }
+                            ).getOrNull()
+                        }
+                        val sightsJob = async(Dispatchers.IO) {
+                            viewModel.osmFreeSearchClient.searchCategoryNoKey(
+                                category = OsmPoiCategory.SIGHTS,
+                                centerLat = midLat,
+                                centerLon = midLon,
+                                radiusMeters = viewRadius,
+                                limit = 20,
+                                onPartialResults = { partialSights = it }
+                            ).getOrNull()
+                        }
+                        (vpJob.await() ?: partialViewpoints) + (sightsJob.await() ?: partialSights)
+                    }
+                } ?: (partialViewpoints + partialSights)
+                val scenicCandidates = OsmFreeSearchClient.mergeAndDeduplicatePois(
+                    cachedScenic + fetchedScenic,
+                    sortByDetour = false
+                )
                 previewScenicCandidates = scenicCandidates
 
                 val bikeTypes = if (isCarProfile) emptySet() else activeBikeTypes
@@ -3740,7 +3782,7 @@ private fun AutoShowPoiAndCacheSheet(
                     if (isBgDownloading) return@Button
                     downloadBlockedOrError = false
                     lastDownloadSummary = null
-                    viewModel.osmFreeSearchClient.offlinePoiProvider = viewModel.offlineMapManager.poiExtractor
+                    viewModel.osmFreeSearchClient.offlinePoiProvider = viewModel.offlineMapManager.offlinePoiProvider
                     val dlTitle = appLang.pick(
                         "Map Area POIs ($areaRadiusKm km)",
                         "POI oblasti ($areaRadiusKm km)"

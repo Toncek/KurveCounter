@@ -29,6 +29,7 @@ import com.motogeek.telemetry.R
 import com.motogeek.telemetry.domain.maps.CountryMapSpec
 import com.motogeek.telemetry.domain.maps.MapDownloadVersion
 import com.motogeek.telemetry.domain.maps.MapsforgeMapAnalysisResult
+import com.motogeek.telemetry.domain.maps.NativeOfflinePackUi
 import com.motogeek.telemetry.domain.maps.OfflineMapFileEntry
 import com.motogeek.telemetry.domain.maps.OfflineMapManager
 import com.motogeek.telemetry.domain.maps.RemoteMapVersionInfo
@@ -147,6 +148,35 @@ fun OfflineMapManagerScreen(viewModel: MainViewModel, navController: NavControll
         }
     }
 
+    suspend fun handleAnalysisResult(res: Result<MapsforgeMapAnalysisResult>) {
+        res.fold(
+            onSuccess = { analysis ->
+                val summary = withContext(Dispatchers.IO) {
+                    viewModel.osmFreeSearchClient.importPoisToCache(
+                        poisByCategory = analysis.poisByCategory,
+                        centerLat = analysis.centerLat,
+                        centerLon = analysis.centerLon,
+                        radiusMeters = analysis.radiusMeters
+                    )
+                }
+                refreshStorageAndPoiStats()
+                mapAnalysisResult = analysis
+                mapAnalysisProgress = 1f
+                val msg = appLang.pick(
+                    "Saved ${summary.totalPoisCached} POIs from ${analysis.fileName} to cache",
+                    "Uložených ${summary.totalPoisCached} POI z ${analysis.fileName} do cache"
+                )
+                mapAnalysisStatus = msg
+                snackbarHostState.showSnackbar(msg)
+            },
+            onFailure = { err ->
+                val errMsg = err.message ?: appLang.pick("Analysis failed", "Analýza zlyhala")
+                mapAnalysisStatus = errMsg
+                snackbarHostState.showSnackbar(errMsg)
+            }
+        )
+    }
+
     fun analyzeAndCacheMapFile(file: File) {
         if (isAnalyzingMap || selectedPoiCategories.isEmpty()) return
         isAnalyzingMap = true
@@ -168,32 +198,34 @@ fun OfflineMapManagerScreen(viewModel: MainViewModel, navController: NavControll
                     }
                 }
             )
-            res.fold(
-                onSuccess = { analysis ->
-                    val summary = withContext(Dispatchers.IO) {
-                        viewModel.osmFreeSearchClient.importPoisToCache(
-                            poisByCategory = analysis.poisByCategory,
-                            centerLat = analysis.centerLat,
-                            centerLon = analysis.centerLon,
-                            radiusMeters = analysis.radiusMeters
+            handleAnalysisResult(res)
+            isAnalyzingMap = false
+        }
+    }
+
+    fun analyzeAndCacheVectorPack(pack: NativeOfflinePackUi) {
+        if (isAnalyzingMap || selectedPoiCategories.isEmpty()) return
+        isAnalyzingMap = true
+        mapAnalysisProgress = 0f
+        mapAnalysisStatus = appLang.pick("Analyzing ${pack.name}…", "Analyzujem ${pack.name}…")
+        scope.launch {
+            val res = viewModel.offlineMapManager.vectorPoiExtractor.analyzeVectorPack(
+                regionId = pack.regionId,
+                packName = pack.name,
+                categories = selectedPoiCategories,
+                onProgress = { tilesScanned, totalTiles, foundSoFar ->
+                    withContext(Dispatchers.Main.immediate) {
+                        mapAnalysisProgress = if (totalTiles > 0) {
+                            (tilesScanned.toFloat() / totalTiles.toFloat()).coerceIn(0f, 1f)
+                        } else 0f
+                        mapAnalysisStatus = appLang.pick(
+                            "Scanning ${pack.name}: $tilesScanned/$totalTiles tiles ($foundSoFar POIs)",
+                            "Skenujem ${pack.name}: $tilesScanned/$totalTiles dlaždíc ($foundSoFar POI)"
                         )
                     }
-                    refreshStorageAndPoiStats()
-                    mapAnalysisResult = analysis
-                    mapAnalysisProgress = 1f
-                    val msg = appLang.pick(
-                        "Saved ${summary.totalPoisCached} POIs from ${analysis.fileName} to cache",
-                        "Uložených ${summary.totalPoisCached} POI z ${analysis.fileName} do cache"
-                    )
-                    mapAnalysisStatus = msg
-                    snackbarHostState.showSnackbar(msg)
-                },
-                onFailure = { err ->
-                    val errMsg = err.message ?: appLang.pick("Analysis failed", "Analýza zlyhala")
-                    mapAnalysisStatus = errMsg
-                    snackbarHostState.showSnackbar(errMsg)
                 }
             )
+            handleAnalysisResult(res)
             isAnalyzingMap = false
         }
     }
@@ -895,20 +927,39 @@ fun OfflineMapManagerScreen(viewModel: MainViewModel, navController: NavControll
                         localMapsforgeEntries.firstOrNull { it.name == activeName }
                             ?: localMapsforgeEntries.firstOrNull()
                     }
+                    val activeVectorPack = remember(nativePacks, settings.selectedMapSourceId) {
+                        val activeRegionId = settings.selectedMapSourceId
+                            .takeIf { it.startsWith("OFFLINE_NATIVE_PACK:") }
+                            ?.removePrefix("OFFLINE_NATIVE_PACK:")
+                            ?.toLongOrNull()
+                        activeRegionId?.let { id -> nativePacks.firstOrNull { it.regionId == id } }
+                            ?: nativePacks.firstOrNull { it.isComplete }
+                            ?: nativePacks.firstOrNull()
+                    }
+                    val hasAnalyzableLocalMap = activeMapEntry != null || activeVectorPack != null
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         OutlinedButton(
-                            onClick = { activeMapEntry?.let { analyzeAndCacheMapFile(it.file) } },
-                            enabled = activeMapEntry != null && !isAnalyzingMap && selectedPoiCategories.isNotEmpty(),
+                            onClick = {
+                                when {
+                                    settings.selectedMapSourceId.startsWith("OFFLINE_NATIVE_PACK:") && activeVectorPack != null ->
+                                        analyzeAndCacheVectorPack(activeVectorPack)
+                                    activeMapEntry != null ->
+                                        analyzeAndCacheMapFile(activeMapEntry.file)
+                                    activeVectorPack != null ->
+                                        analyzeAndCacheVectorPack(activeVectorPack)
+                                }
+                            },
+                            enabled = hasAnalyzableLocalMap && !isAnalyzingMap && selectedPoiCategories.isNotEmpty(),
                             modifier = Modifier.weight(1f),
                             border = BorderStroke(1.dp, TelemetryIceCyan)
                         ) {
                             Icon(Icons.Default.Analytics, contentDescription = null, tint = TelemetryIceCyan, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = tr("Analyze Local .map & Save POIs", "Analyzovať .map a uložiť POI"),
+                                text = tr("Analyze Local Map & Save POIs", "Analyzovať mapu a uložiť POI"),
                                 color = TelemetryIceCyan,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold
@@ -1513,6 +1564,15 @@ fun OfflineMapManagerScreen(viewModel: MainViewModel, navController: NavControll
                                                 text = if (isPackActive) tr("✓ Active", "✓ Aktívna") else tr("Activate", "Aktivovať"),
                                                 color = if (isPackActive) ApexEmeraldGreen else WarningGold,
                                                 fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                        TextButton(
+                                            onClick = { analyzeAndCacheVectorPack(pack) },
+                                            enabled = !isAnalyzingMap && selectedPoiCategories.isNotEmpty()
+                                        ) {
+                                            Text(
+                                                text = tr("Analyze POIs", "Analyzovať POI"),
+                                                color = TelemetryIceCyan
                                             )
                                         }
                                         TextButton(onClick = { viewModel.offlineMapManager.setNativePackPaused(pack.regionId, pack.isActive) }) {

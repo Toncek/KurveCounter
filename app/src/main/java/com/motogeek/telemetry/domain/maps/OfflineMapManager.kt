@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import com.motogeek.telemetry.data.local.TelemetryTrackPointEntity
+import com.motogeek.telemetry.domain.poi.OfflineMapPoiProvider
 import com.motogeek.telemetry.domain.routing.RoutePoint
 import com.motogeek.telemetry.domain.telemetry.GpxTelemetryCodec
 import com.motogeek.telemetry.service.NetworkCheckResult
@@ -367,6 +368,14 @@ class OfflineMapManager(private val context: Context) {
         MapsforgePoiExtractor(this)
     }
 
+    val vectorPoiExtractor: VectorPackPoiExtractor by lazy {
+        VectorPackPoiExtractor(context.applicationContext, this)
+    }
+
+    val offlinePoiProvider: OfflineMapPoiProvider by lazy {
+        CompositeOfflinePoiProvider(poiExtractor, vectorPoiExtractor)
+    }
+
     fun resolveActiveMapsforgeTileUrl(
         theme: MapVisualTheme,
         colorPresetCode: String? = null,
@@ -720,7 +729,7 @@ class OfflineMapManager(private val context: Context) {
         val sizeBytes: Long
     )
 
-    private data class NativePackManifest(
+    internal data class NativePackManifest(
         val regionId: Long,
         val name: String,
         val styleUrl: String,
@@ -733,6 +742,10 @@ class OfflineMapManager(private val context: Context) {
         val completedBytes: Long,
         val isComplete: Boolean
     )
+
+    internal fun getNativePackManifest(regionId: Long): NativePackManifest? = readNativePackManifest(regionId)
+
+    internal fun getAllNativePackManifests(): List<NativePackManifest> = listNativePackManifests()
 
     private fun readTilePackManifest(packDir: File): TilePackManifest? {
         val f = File(packDir, "pack.json")
@@ -1484,6 +1497,7 @@ class OfflineMapManager(private val context: Context) {
                 ).map { it }
             }
             MapStyleBuilder.SOURCE_OPENFREEMAP_BRIGHT -> {
+                val areaMaxZoom = if (maxOf(abs(north - south), abs(east - west)) <= 1.2) 14.0 else 12.0
                 startNativeTilePyramidDownload(
                     regionName = "$regionName (OpenFreeMap Bright)",
                     north = north,
@@ -1491,7 +1505,7 @@ class OfflineMapManager(private val context: Context) {
                     east = east,
                     west = west,
                     minZoom = 6.0,
-                    maxZoom = 12.0,
+                    maxZoom = areaMaxZoom,
                     theme = MapVisualTheme.DAY,
                     styleUrlOverride = "https://tiles.openfreemap.org/styles/bright",
                     forceRedownload = forceRedownload
@@ -1499,6 +1513,7 @@ class OfflineMapManager(private val context: Context) {
                 Result.success(null)
             }
             MapStyleBuilder.SOURCE_OPENFREEMAP_POSITRON -> {
+                val areaMaxZoom = if (maxOf(abs(north - south), abs(east - west)) <= 1.2) 14.0 else 12.0
                 startNativeTilePyramidDownload(
                     regionName = "$regionName (OpenFreeMap Positron)",
                     north = north,
@@ -1506,7 +1521,7 @@ class OfflineMapManager(private val context: Context) {
                     east = east,
                     west = west,
                     minZoom = 6.0,
-                    maxZoom = 12.0,
+                    maxZoom = areaMaxZoom,
                     theme = MapVisualTheme.DAY,
                     styleUrlOverride = "https://tiles.openfreemap.org/styles/positron",
                     forceRedownload = forceRedownload
@@ -1514,6 +1529,7 @@ class OfflineMapManager(private val context: Context) {
                 Result.success(null)
             }
             MapStyleBuilder.SOURCE_OUTDOOR_TOURING, "" -> {
+                val areaMaxZoom = if (maxOf(abs(north - south), abs(east - west)) <= 1.2) 14.0 else 12.0
                 startNativeTilePyramidDownload(
                     regionName = "$regionName (Outdoor Touring)",
                     north = north,
@@ -1521,7 +1537,7 @@ class OfflineMapManager(private val context: Context) {
                     east = east,
                     west = west,
                     minZoom = 6.0,
-                    maxZoom = 12.0,
+                    maxZoom = areaMaxZoom,
                     theme = MapVisualTheme.DAY,
                     styleUrlOverride = "https://tiles.openfreemap.org/styles/liberty",
                     forceRedownload = forceRedownload
@@ -1529,6 +1545,7 @@ class OfflineMapManager(private val context: Context) {
                 Result.success(null)
             }
             MapStyleBuilder.SOURCE_OPENFREEMAP_LIBERTY -> {
+                val areaMaxZoom = if (maxOf(abs(north - south), abs(east - west)) <= 1.2) 14.0 else 12.0
                 startNativeTilePyramidDownload(
                     regionName = "$regionName (OpenFreeMap Liberty)",
                     north = north,
@@ -1536,7 +1553,7 @@ class OfflineMapManager(private val context: Context) {
                     east = east,
                     west = west,
                     minZoom = 6.0,
-                    maxZoom = 12.0,
+                    maxZoom = areaMaxZoom,
                     theme = MapVisualTheme.DAY,
                     styleUrlOverride = "https://tiles.openfreemap.org/styles/liberty",
                     forceRedownload = forceRedownload
@@ -2283,6 +2300,7 @@ class OfflineMapManager(private val context: Context) {
             maxSpan > 40.0 -> minOf(maxZoom, 9.0)
             maxSpan > 15.0 -> minOf(maxZoom, 10.5)
             maxSpan > 7.0 -> minOf(maxZoom, 11.5)
+            maxSpan <= 1.2 -> minOf(maxZoom, 14.0)
             else -> maxZoom
         }.coerceIn(safeMinZoom, 18.0)
 

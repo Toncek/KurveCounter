@@ -1669,6 +1669,18 @@ class RoundtripPlannerEngine(
 
         val searchRadiusM = radiusMeters.coerceIn(12_000, 50_000)
         val allCollected = mutableListOf<PoiResultItem>()
+        allCollected += osmSearchClient.getCachedPoisInRadius(
+            categories = setOf(OsmPoiCategory.VIEWPOINT, OsmPoiCategory.SIGHTS, OsmPoiCategory.CAFE),
+            centerLat = centerLat,
+            centerLon = centerLon,
+            radiusMeters = searchRadiusM,
+            limit = 80
+        )
+
+        var vpList: List<PoiResultItem> = emptyList()
+        var sgList: List<PoiResultItem> = emptyList()
+        var cfList: List<PoiResultItem> = emptyList()
+        var ovList: List<PoiResultItem> = emptyList()
 
         coroutineScope {
             val viewpointsJob = async {
@@ -1701,14 +1713,39 @@ class RoundtripPlannerEngine(
                 }
             }
 
-            allCollected += viewpointsJob.await()
-            allCollected += sightsJob.await()
-            allCollected += cafesJob.await()
-            allCollected += scenicOverpassJob.await()
+            vpList = viewpointsJob.await()
+            sgList = sightsJob.await()
+            cfList = cafesJob.await()
+            ovList = scenicOverpassJob.await()
+            allCollected += vpList
+            allCollected += sgList
+            allCollected += cfList
+            allCollected += ovList
         }
 
         val merged = OsmFreeSearchClient.mergeAndDeduplicatePois(allCollected, sortByDetour = false)
         if (merged.isNotEmpty()) {
+            val toCache = LinkedHashMap<OsmPoiCategory, MutableList<PoiResultItem>>()
+            if (vpList.isNotEmpty()) toCache.getOrPut(OsmPoiCategory.VIEWPOINT) { mutableListOf() } += vpList
+            if (sgList.isNotEmpty()) toCache.getOrPut(OsmPoiCategory.SIGHTS) { mutableListOf() } += sgList
+            if (cfList.isNotEmpty()) toCache.getOrPut(OsmPoiCategory.CAFE) { mutableListOf() } += cfList
+            for (item in ovList) {
+                val cat = when (item.category) {
+                    "Viewpoint", "Peak / Pass" -> OsmPoiCategory.VIEWPOINT
+                    else -> OsmPoiCategory.SIGHTS
+                }
+                toCache.getOrPut(cat) { mutableListOf() }.add(item)
+            }
+            if (toCache.isNotEmpty()) {
+                osmSearchClient.importPoisToCache(
+                    poisByCategory = toCache.mapValues { (_, list) ->
+                        OsmFreeSearchClient.mergeAndDeduplicatePois(list, sortByDetour = false)
+                    },
+                    centerLat = centerLat,
+                    centerLon = centerLon,
+                    radiusMeters = searchRadiusM
+                )
+            }
             synchronized(harvestCacheLock) {
                 harvestCache[cacheKey] = ScenicHarvestCacheEntry(merged, System.currentTimeMillis())
             }
