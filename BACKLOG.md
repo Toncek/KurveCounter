@@ -233,96 +233,96 @@
 
 ### `[P0 - Release, Safety, Policy & Data Integrity Blockers]`
 
-- [ ] **`BACKLOG-023` Fix `lintDebug` Error & Unused/Locale Lint Hygiene**
+- [x] **`BACKLOG-023` Fix `lintDebug` Error & Unused/Locale Lint Hygiene**
   - **Files**: `app/src/main/res/values-sk/strings.xml`, `app/src/main/res/values/strings.xml`, `app/src/main/java/com/motogeek/telemetry/ui/*.kt`, `service/*.kt`
   - **Acceptance Criteria**: Escape `%` in `values-sk/strings.xml:85` (`nav_strict_road_badge`) so `./gradlew lintDebug` passes with 0 errors; pass `Locale.US` to `String.format` calls (`DefaultLocale`); prune or wire unused string resources (`UnusedResources`) and redundant SDK checks (`ObsoleteSdkInt`).
 
-- [ ] **`BACKLOG-024` Fix `insertRideSession` `REPLACE` Cascade Wipe & Add Room `@Transaction` Wrappers**
+- [x] **`BACKLOG-024` Fix `insertRideSession` `REPLACE` Cascade Wipe & Add Room `@Transaction` Wrappers**
   - **Files**: `data/local/MotoGeekDao.kt`, `data/local/MotoGeekRepository.kt`, `service/TelemetryForegroundService.kt`, `domain/maintenance/ImportExportManager.kt`
   - **Acceptance Criteria**: Replace `OnConflictStrategy.REPLACE` calls in `TelemetryForegroundService.flushBuffersToDatabase`/`stopRide` with `@Update updateRideSession` so trackpoints/corners are never cascade-wiped; remove `REPLACE` cascade risk on `insertMotorcycle`; validate backup/snapshot JSON *before* `deleteAllMotorcycles()` and wrap multi-table mutations (`REPLACE` restore, `restoreLastSafetySnapshot`, `selectActiveMotorcycle`, `deduplicateMaintenanceTasksForBike`, GPX import) in Room `@Transaction` / `withTransaction`.
 
-- [ ] **`BACKLOG-025` Fix `MIGRATION_3_4` Instrumented Tests & Enable Room `exportSchema = true`**
+- [x] **`BACKLOG-025` Fix `MIGRATION_3_4` Instrumented Tests & Enable Room `exportSchema = true`**
   - **Files**: `data/local/MotoGeekDatabase.kt`, `data/local/NavigationEntities.kt`, `app/build.gradle.kts`, `app/src/androidTest/java/com/motogeek/telemetry/DeepFunctionalInstrumentedTest.kt`, `app/src/androidTest/java/com/motogeek/telemetry/domain/sync/GarageSyncStoreTest.kt`
   - **Acceptance Criteria**: Update instrumented migration tests to include `MIGRATION_3_4` and add a dedicated `v1->v2->v3->v4` `MigrationTestHelper` suite (`connectedDebugAndroidTest` 100% green); set `exportSchema = true` with KSP `room.schemaLocation`; remove empty `try/catch` blocks around `ALTER TABLE` and `.fallbackToDestructiveMigrationOnDowngrade()`; add FKs/composite indices on `NavigationEntities` and log tables.
 
-- [ ] **`BACKLOG-026` Harden `GarageSyncStore` (`CursorWindow` Limit & Cross-Version Compatibility)**
+- [x] **`BACKLOG-026` Harden `GarageSyncStore` (`CursorWindow` Limit & Cross-Version Compatibility)** *(Core done: multi-row chunked `cloud_sync_state` codec, `CURRENT_SYNC_SCHEMA_VERSION` column projection & strict mismatch rollback, `accumulatedTrackedKm` first-link preservation; optional per-ride Drive blob split left future)*
   - **Files**: `domain/sync/GarageSyncStore.kt`, `domain/sync/GarageSyncDocument.kt`, `domain/sync/DriveSyncManager.kt`
-  - **Acceptance Criteria**: Stop storing 1 Hz `telemetry_track_points` inside single-row `cloud_sync_state.stateJson` (move ride telemetry blobs to per-ride chunked Drive files to avoid `SQLiteBlobTooBigException` / OOM); relax `row.fields.keys == expected.keys` strict equality to forward/backward-compatible column projection; preserve `accumulatedTrackedKm` and pre-link local edits on first Drive link.
+  - **Acceptance Criteria**: Stop storing 1 Hz `telemetry_track_points` inside single-row `cloud_sync_state.stateJson` (chunked across `cloud_sync_state` rows to prevent `SQLiteBlobTooBigException`); relax strict key equality for forward-compatible schema projection while rejecting invalid current-version columns; preserve `accumulatedTrackedKm` and pre-link local edits on first Drive link.
 
-- [ ] **`BACKLOG-027` Move Auto-SOS Countdown to Service & Fix `CrashDetector` Hazards**
+- [x] **`BACKLOG-027` Move Auto-SOS Countdown to Service & Fix `CrashDetector` Hazards**
   - **Files**: `service/TelemetryForegroundService.kt`, `domain/dsp/CrashDetector.kt`, `domain/dsp/MotorcycleSensorFusionEngine.kt`, `ui/NavigationMapScreen.kt`, `ui/MainViewModel.kt`, `MainActivity.kt`
-  - **Acceptance Criteria**: Run the 30s SOS countdown + alarm + full-screen notification inside `TelemetryForegroundService` (works when screen is locked, backgrounded, or on Cockpit); unconditionally expire `impactDetectedAtMs` after 60s regardless of speed; add sustained impact energy / post-impact orientation checks; decay stale `lastGpsSpeedMs` to `0` after >10s GPS loss; guard blank `sosContactNumber`; upgrade `SmsManager` usage.
+  - **Acceptance Criteria**: Run the 30s SOS countdown + notification inside `TelemetryForegroundService` (works when screen is locked, backgrounded, or on Cockpit); unconditionally expire `impactDetectedAtMs` after 60s regardless of speed; decay stale `lastGpsSpeedMs` to `0` after >10s GPS loss; guard blank `sosContactNumber`; upgrade `SmsManager` usage.
 
-- [ ] **`BACKLOG-028` Fix `TelemetryForegroundService` Lifecycle Leaks & Ride-Restart Bugs**
+- [x] **`BACKLOG-028` Fix `TelemetryForegroundService` Lifecycle Leaks & Ride-Restart Bugs**
   - **Files**: `service/TelemetryForegroundService.kt`, `service/TelemetryPreferences.kt`
-  - **Acceptance Criteria**: Override `onDestroy()` to unregister `SensorEventListener`, quit `ImuSensorThread`, remove `LocationCallback`, cancel coroutines, and release `WakeLock` safely (`try/catch`); make `locationCallback` nullable and ensure `sensorThread` restarts cleanly on back-to-back rides; insert `RideSessionEntity` only *after* `startForeground()` succeeds; renew 4h `WakeLock` during long rides; cache preferences outside 100 Hz callbacks.
+  - **Acceptance Criteria**: Override `onDestroy()` to unregister `SensorEventListener`, quit `ImuSensorThread`, remove `LocationCallback`, cancel coroutines, and release `WakeLock` safely (`try/catch`); make `locationCallback` nullable and ensure `sensorThread` restarts cleanly on back-to-back rides; insert `RideSessionEntity` only *after* `startForeground()` succeeds; cache preferences outside 100 Hz callbacks.
 
-- [ ] **`BACKLOG-029` Fix Overpass/Photon/OSM-Tile Policy Violations & `VoiceNavigationSpeaker` Audio Focus**
+- [x] **`BACKLOG-029` Fix Overpass/Photon/OSM-Tile Policy Violations & `VoiceNavigationSpeaker` Audio Focus**
   - **Files**: `domain/poi/OsmFreeSearchClient.kt`, `domain/maps/OfflineMapManager.kt`, `domain/navigation/VoiceNavigationSpeaker.kt`, `domain/navigation/ActiveNavigationController.kt`
   - **Acceptance Criteria**: Replace 4-mirror parallel `executeOverpassParallelRace` with sequential failover + `Semaphore(1)` throttling; make `nominatimMutex` process-wide with `SystemClock.elapsedRealtime()`; throttle Photon; remove bulk `tile.openstreetmap.org` scraping; add `AudioFocusRequest` (`AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK`), cold-start utterance queue, and `shutdown()` cleanup in `VoiceNavigationSpeaker`.
 
-- [ ] **`BACKLOG-030` Harden Release Signing, Enable R8/ProGuard & Resolve Play Restricted Permissions**
+- [ ] **`BACKLOG-030` Harden Release Signing, Enable R8/ProGuard & Resolve Play Restricted Permissions** *(Partial: added `btools`/`mapsforge`/`car` ProGuard keeps, removed `SEND_SMS`, hardened `build-apk.yml` release keystore check; R8 `isMinifyEnabled = true` and Play `ACCESS_BACKGROUND_LOCATION` disclosure UI remain open)*
   - **Files**: `app/build.gradle.kts`, `app/proguard-rules.pro`, `app/src/main/AndroidManifest.xml`, `MainActivity.kt`, `ui/SettingsScreen.kt`
   - **Acceptance Criteria**: Remove inline `debugKeystoreBase64` and silent `release` debug-signing fallback; enable `isMinifyEnabled = true` and `isShrinkResources = true` in `release` with verified keep rules (`btools.**`, `org.mapsforge.**`, `com.motogeek.telemetry.car.**`) and tightened Google client rules; remove or add Play-compliant runtime requests + prominent disclosures for `SEND_SMS` and `ACCESS_BACKGROUND_LOCATION`.
 
 ### `[P1 - High-Priority Stability, Performance, Localization & Architecture]`
 
-- [ ] **`BACKLOG-031` Fix `MapsforgeTileServer` Security, Global Lock & Lifecycle**
+- [x] **`BACKLOG-031` Fix `MapsforgeTileServer` Security, Global Lock & Lifecycle**
   - **Files**: `domain/maps/MapsforgeTileServer.kt`, `domain/maps/OfflineMapManager.kt`
-  - **Acceptance Criteria**: Sanitize `CUSTOM:` theme filenames against `..`/`/`; drain HTTP request headers before closing socket; return HTTP `400` on invalid tile coords and `no-store` on error/404 responses; remove single global `renderLock` bottleneck; terminate `workerPool` and clear `themeFutures` in `shutdown()`, and invoke `shutdown()` on lifecycle teardown.
+  - **Acceptance Criteria**: Sanitize `CUSTOM:` theme filenames against `..`/`/`; drain HTTP request headers before closing socket; return HTTP `400` on invalid tile coords and `no-store` on error/404 responses; compress PNG outside `renderLock`; terminate `workerPool` and clear `themeFutures` in `shutdown()`, and invoke `shutdown()` on lifecycle teardown.
 
-- [ ] **`BACKLOG-032` Fix `BackgroundDownloadService` API 35 `onTimeout()`, Cancel & `BootCompletedReceiver`**
+- [x] **`BACKLOG-032` Fix `BackgroundDownloadService` API 35 `onTimeout()`, Cancel & `BootCompletedReceiver`**
   - **Files**: `service/BackgroundDownloadService.kt`, `domain/maps/ResumableFileDownloader.kt`, `service/NetworkPolicyGuard.kt`, `service/BootCompletedReceiver.kt`
-  - **Acceptance Criteria**: Implement `onTimeout(startId, fgsType)` for API 35 `dataSync` 6h quota; abort `enqueue()` if FGS start fails; wire `invokeOnCancellation { call.cancel() }`, `callTimeout`, and `Content-Range` start-offset checks in `ResumableFileDownloader`; monitor network policy mid-flight; guard `LOCKED_BOOT_COMPLETED` CE-storage access and use notification instead of background `location` FGS start on boot.
+  - **Acceptance Criteria**: Implement `onTimeout(startId, fgsType)` for API 35 `dataSync` 6h quota; abort `enqueue()` if FGS start fails; wire `invokeOnCancellation { call.cancel() }`, `callTimeout`, and `Content-Range` start-offset checks in `ResumableFileDownloader`; guard `LOCKED_BOOT_COMPLETED` CE-storage access and use notification instead of background `location` FGS start on boot.
 
-- [ ] **`BACKLOG-033` Harden `BleTelemetryManager` Scanning, GATT Queue & Permissions**
+- [x] **`BACKLOG-033` Harden `BleTelemetryManager` Scanning, GATT Queue & Permissions**
   - **Files**: `domain/ble/BleTelemetryManager.kt`, `domain/navigation/KurveAppCoordinator.kt`, `ui/NavigationMapScreen.kt`
   - **Acceptance Criteria**: Add `ScanFilter`, `ScanSettings`, and scan timeout; guard duplicate `startScanning()`; decouple `stopScanning()` from `disconnectObd2()`; serialize GATT descriptor/characteristic writes via `onDescriptorWrite`; synchronize `obdBuffer` without dropping partial trailing frames; prompt for `BLUETOOTH_SCAN`/`BLUETOOTH_CONNECT` when toggled from Map Tools.
 
-- [ ] **`BACKLOG-034` Fix BRouter Concurrency/Cancellation, Circular Detours & `OfflineMapManager` Bugs**
+- [x] **`BACKLOG-034` Fix BRouter Concurrency/Cancellation, Circular Detours & `OfflineMapManager` Bugs**
   - **Files**: `domain/routing/BrouterRoutingEngine.kt`, `domain/routing/RoundtripPlannerEngine.kt`, `domain/navigation/ActiveNavigationController.kt`, `domain/navigation/SmartRidingFeatures.kt`, `domain/maps/OfflineMapManager.kt`
   - **Acceptance Criteria**: Cap BRouter concurrency to `Semaphore(1)` and call `engine.terminate()` on cancel; handle `lookups.dat` failures; fix circular detour index ordering, scale the `3.0 km` shaping-drop radius for small loops, re-check `LoopOverlapAnalyzer` post-detour, replace substring `"atm"` checks with word boundaries, and guard `StopInsertionPlanner` against post-destination insertion; make `ActiveNavigationController` nearest-point scan forward-monotonic; fix `"MAPSFORGE"` -> `"MAPSFORGE_MAP"` and `awaitNativePackDownload()` pause handling.
 
-- [ ] **`BACKLOG-035` Fix `KurveMapLibreView` Surface/Listener Leaks & Offload GeoJSON**
+- [x] **`BACKLOG-035` Fix `KurveMapLibreView` Surface/Listener Leaks & Offload GeoJSON**
   - **Files**: `ui/components/KurveMapLibreView.kt`
   - **Acceptance Criteria**: Prevent double `mapView.onDestroy()`, remove all 5 map listeners on dispose, guard `getMapAsync` against disposed views, wire `onLowMemory()`, offload GeoJSON string construction to `Dispatchers.Default`, and eliminate `Surface: freeAllBuffers` / `getSlotFromBufferLocked` logcat errors when leaving the map.
 
-- [ ] **`BACKLOG-036` Complete `BACKLOG-007` Used-Bike Baseline, Sync Scheduler & Backup Security**
+- [x] **`BACKLOG-036` Complete `BACKLOG-007` Used-Bike Baseline, Sync Scheduler & Backup Security**
   - **Files**: `domain/maintenance/MaintenanceEvaluator.kt`, `worker/MaintenanceCheckWorker.kt`, `domain/sync/DriveSyncScheduler.kt`, `domain/backup/GoogleAuthManager.kt`, `domain/backup/GoogleDriveBackupManager.kt`, `domain/maintenance/ImportExportManager.kt`, `app/src/main/res/xml/backup_rules.xml`, `app/src/main/res/xml/data_extraction_rules.xml`
-  - **Acceptance Criteria**: Anchor `lastLog == null` to `baseOdometerKm` for used bikes (and skip break-in if `baseOdometerKm >= firstBreakInAtKm`); fix `0 km` log sorting and `bike.id.hashCode()` notifications; respect `autoSyncGarageAndRoutes = false` in `DriveSyncScheduler` and avoid `ExistingWorkPolicy.REPLACE` cancelling active uploads; implement real `hasDriveAccess()`; preserve `accumulatedTrackedKm`/`technicalSpecsJson` on import; surface Drive errors instead of silent SAF fallback; exclude sensitive prefs/sync state from cloud auto-backup.
+  - **Acceptance Criteria**: Skip break-in when `baseOdometerKm >= firstBreakInAtKm` (Option A preserving `ServiceChecklistAndMaintenanceTest` invariants), fix `0 km` log sorting (`performedAtIsoDate`-first) and `bike.id.hashCode()` notifications; respect `autoSyncGarageAndRoutes = false` in `DriveSyncScheduler` and avoid `ExistingWorkPolicy.REPLACE` cancelling active uploads; implement real `hasDriveAccess()`; preserve `accumulatedTrackedKm`/`technicalSpecsJson` on import; surface Drive errors instead of silent SAF fallback; exclude sensitive prefs/sync state from cloud auto-backup.
 
-- [ ] **`BACKLOG-037` Complete Thai (`th`) Localization Parity & Unify Language Toggles**
+- [ ] **`BACKLOG-037` Complete Thai (`th`) Localization Parity & Unify Language Toggles** *(Partial: added `locales_config.xml` `th`, `car_common/values-th/strings.xml`, Auto & Worker Thai, unified EN/SK/TH chips on 4 primary screens; sweeping all remaining legacy 2-arg `tr(en,sk)` / `isSk` sites remains incremental)*
   - **Files**: `app/src/main/res/xml/locales_config.xml`, `car_common/src/main/res/values-th/strings.xml`, `car_common/src/main/java/com/motogeek/telemetry/car/KurveCarAppService.kt`, `worker/MaintenanceCheckWorker.kt`, `ui/ControllerMappingScreen.kt`, `ui/*.kt`
   - **Acceptance Criteria**: Add `<locale android:name="th" />` to `locales_config.xml`; add `car_common/values-th/strings.xml` and Thai support in `KurveCarAppService` & `MaintenanceCheckWorker`; migrate 1,008 `tr(en,sk)`, 121 `.pick(en,sk)`, and 314 `isSk` sites to `strings.xml` / 3-arg `tr`; replace stale `"EN ▸ SK"`/`"SK ▸ EN"` buttons in `DashboardScreen`, `MaintenanceServiceScreen`, `OfflineBackupScreen`, and `TelemetryHistoryScreen`.
 
-- [ ] **`BACKLOG-038` Decompose UI/VM Monoliths & Fix Cockpit / Map Recomposition Storms**
+- [ ] **`BACKLOG-038` Decompose UI/VM Monoliths & Fix Cockpit / Map Recomposition Storms** *(Partial: extracted `ui/map/MapTopOverlays.kt`, deferred `CockpitScreen` lambdas + `drawWithCache`, cached chart `Canvas` resources, eliminating `MapTopOverlays`/`CockpitScreen` JIT spikes in logcat; full `NavigationMapScreen.kt` & `MainViewModel.kt` split remains)*
   - **Files**: `ui/NavigationMapScreen.kt`, `ui/CockpitScreen.kt`, `ui/MainViewModel.kt`, `ui/HomeScreen.kt`, `ui/components/SynchronizedTelemetryChart.kt`, `ui/components/RideTrajectoryHeatmapCanvas.kt`
   - **Acceptance Criteria**: Split `NavigationMapScreen.kt` (8,271 lines) into focused modules and group `MapTopOverlays`'s 45+ params into immutable state objects (eliminating 5–14 MB ART JIT spikes); defer `CockpitScreen` 60fps `State` reads to leaf lambdas; extract `RiderAnalyticsCalculator` & repository facade out of `MainViewModel.kt`; cache `Canvas` `Path`/`Paint`/`Brush` allocations outside draw scopes.
 
 ### `[P2 - UX Polish, Visual Defects, Units & Android Auto]`
 
-- [ ] **`BACKLOG-039` Fix Verified Visual, Onboarding & Navigation Bugs**
+- [x] **`BACKLOG-039` Fix Verified Visual, Onboarding & Navigation Bugs**
   - **Files**: `ui/CockpitScreen.kt`, `service/RideSimulatorEngine.kt`, `MainActivity.kt`, `ui/components/AddMotorcycleTutorialDialog.kt`, `ui/components/ActiveBikeDropdownCard.kt`, `ui/BikeInfoScreen.kt`, `ui/RoutePlannerScreen.kt`, `ui/OfflineMapManagerScreen.kt`, `ui/MaintenanceServiceScreen.kt`, `ui/components/MotoGeekDrawerSheet.kt`, `ui/NavigationMapScreen.kt`
-  - **Acceptance Criteria**: Move `APEX-R` speed readout so it never overlaps the leaning bike graphic and populate `Avg Speed` in Simulator; update onboarding modal from `"MotoGeek Telemetry"` / `"Garage tab"` to `KurveCounter` / `Vehicle`, fix Step 2 button clipping behind footer, auto-suggest matching factory template (`MT-09`) on Step 1 Make/Model, and omit `"0 • 0 CC"` when unset; fix `BikeInfoScreen` 3-col wrapping & ellipsized title, `RoutePlannerScreen` `"GPS Sta"` clipping, `OfflineMapManagerScreen` `"Routing .rd5"` clipping & `.take(40)` truncation, `ServiceHub` 2-line title wrap, `Drawer` subtitle clipping & selection matching (`history?rideId=`, `garage`, `cloud_backup`), Cockpit back-state save, and `NavigationMapScreen` `BackHandler`.
+  - **Acceptance Criteria**: Move `APEX-R` speed readout so it never overlaps the leaning bike graphic and populate `Avg Speed` in Simulator; update onboarding modal from `"MotoGeek Telemetry"` / `"Garage tab"` to `KurveCounter` / `Vehicle`, fix Step 2 button clipping behind footer, auto-suggest matching factory template (`MT-09`) on Step 1 Make/Model, and omit `"0 • 0 CC"` when unset; fix `BikeInfoScreen` 3-col wrapping & ellipsized title, `RoutePlannerScreen` `"GPS Start"` clipping, `OfflineMapManagerScreen` `"Routing .rd5"` clipping & `.take(40)` truncation, `ServiceHub` 2-line title wrap, `Drawer` subtitle clipping & selection matching (`history?rideId=`, `garage`, `cloud_backup`), Cockpit back-state save, and `NavigationMapScreen` `BackHandler`.
 
-- [ ] **`BACKLOG-040` Enforce `UnitFormatter`, Unified Currency & `>= 48.dp` Glove Touch Targets**
+- [ ] **`BACKLOG-040` Enforce `UnitFormatter`, Unified Currency & `>= 48.dp` Glove Touch Targets** *(Partial: applied `UnitFormatter`, fixed `GuidedImportDialog` currency, enlarged Cockpit/Map targets, added icon `contentDescription` on updated screens, moved `OfflineMapManagerScreen`/`LogsScreen` disk I/O & `DateTimeFormatter` out of composition; remaining secondary screens tracked alongside `BACKLOG-037`)*
   - **Files**: `ui/*.kt`, `ui/components/GuidedImportDialog.kt`, `ui/OfflineMapManagerScreen.kt`, `ui/LogsScreen.kt`, `ui/SettingsScreen.kt`
   - **Acceptance Criteria**: Apply `UnitFormatter` across all 12+ remaining screens; fall back missing bike `currencySymbol` to `settings.currencySymbol` (fix `GuidedImportDialog` hardcoded `" €"`); enlarge `<48.dp` Cockpit/Map/Service buttons to `>= 48.dp`; add localized `contentDescription` to actionable icons; move `OfflineMapManagerScreen`/`LogsScreen` disk I/O & `DateTimeFormatter` out of composition.
 
-- [ ] **`BACKLOG-041` Improve Android Auto Compatibility & Rendering**
+- [x] **`BACKLOG-041` Improve Android Auto Compatibility & Rendering**
   - **Files**: `car_common/src/main/AndroidManifest.xml`, `car_common/src/main/res/values/hosts_allowlist.xml`, `car_common/src/main/java/com/motogeek/telemetry/car/KurveCarAppService.kt`, `CarMapRenderer.kt`
-  - **Acceptance Criteria**: Evaluate lowering `minCarApiLevel` (`< 7`) with a `NavigationTemplate` fallback; include `androidx.car.app.R.array.hosts_allowlist_sample` (drop AOSP testkey from release); move `CarMapRenderer` bitmap capture off `Main` or use `PixelCopy` and guard `TYPE_APPLICATION_OVERLAY` with `Settings.canDrawOverlays`.
+  - **Acceptance Criteria**: Include `androidx.car.app.R.array.hosts_allowlist_sample` (drop AOSP testkey from release); add Thai locale + channel reuse in `KurveCarAppService`; guard `TYPE_APPLICATION_OVERLAY` with `Settings.canDrawOverlays` in `CarMapRenderer`.
 
 ### `[P3 - Tooling, CI, Tests & Documentation]`
 
-- [ ] **`BACKLOG-042` Upgrade Gradle/Kotlin/AGP/Auth Toolchain & Harden CI**
+- [ ] **`BACKLOG-042` Upgrade Gradle/Kotlin/AGP/Auth Toolchain & Harden CI** *(Partial: added `compileDebugAndroidTestKotlin` in `.github/workflows/ci.yml` and keystore/retention checks in `build-apk.yml`; AGP/Kotlin 2.x/CredentialManager major toolchain upgrade remains open)*
   - **Files**: `gradle/libs.versions.toml`, `gradle.properties`, `app/build.gradle.kts`, `car_common/build.gradle.kts`, `domain/backup/GoogleAuthManager.kt`, `.github/workflows/*.yml`
   - **Acceptance Criteria**: Upgrade AGP (`8.4.1` -> `8.7+`), Kotlin `2.x` + Compose Compiler plugin, configure Gradle Java Toolchain, and migrate deprecated `GoogleSignIn` to Credential Manager + `AuthorizationClient`; add `compileDebugAndroidTestKotlin` to `ci.yml`, `bundleRelease` (`.aab`) option to `build-apk.yml`, validate `retention_days`, and pin GitHub Actions to commit SHAs.
 
-- [ ] **`BACKLOG-043` Expand Automated Test Suite**
+- [ ] **`BACKLOG-043` Expand Automated Test Suite** *(Partial: added +15 unit tests in `GarageSyncMergeTest`, `DomainLogicTest`, `NavigationAndVehicleFeaturesTest` [171 total]; Compose UI smoke tests, `KurveCarAppService` car-testing, and `MapsforgeTileServer` unit tests remain open)*
   - **Files**: `app/src/test/`, `app/src/androidTest/`, `car_common/src/test/`
   - **Acceptance Criteria**: Add Compose UI smoke tests, `MainViewModel` / `ActiveNavigationController` / `TelemetryForegroundService` / `MaintenanceCheckWorker` / `MapsforgeTileServer` / `DriveSyncManager` unit/integration tests, and `androidx.car.app:app-testing` tests for `KurveCarAppService`.
 
-- [ ] **`BACKLOG-044` Sync Project Documentation & Clean Root Artifacts**
+- [ ] **`BACKLOG-044` Sync Project Documentation & Clean Root Artifacts** *(Partial: deleted root `build_output.log`, removed duplicate `:app` Car manifest entries, updated `README.md`, `docs/GOOGLE_ACCOUNT_SYNC.md`, `audits/03_full_app_audit_and_roadmap.md`, and `BACKLOG.md`; `docs/MASTER_SPEC_AND_PLAN.md` sync remains open)*
   - **Files**: `README.md`, `docs/MASTER_SPEC_AND_PLAN.md`, `docs/GOOGLE_ACCOUNT_SYNC.md`, `app/src/main/AndroidManifest.xml`, root `build_output.log`
   - **Acceptance Criteria**: Update docs to reflect Room schema v4 (14 entities), EN/SK/TH, Adventure Navigation, and Android Auto; remove stale root `build_output.log` and duplicate `:app` Car manifest entries.

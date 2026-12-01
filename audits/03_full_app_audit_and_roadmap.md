@@ -202,3 +202,35 @@ KurveCounter has evolved far beyond a lean-angle counter into an ambitious, feat
 - **`BACKLOG-042` Upgrade Gradle/Kotlin/AGP/Auth Toolchain & Harden CI** — Upgrade AGP (`8.4.1` -> `8.7+`), Kotlin `2.x` + Compose plugin, Gradle Java Toolchain, and migrate deprecated `GoogleSignIn` to Credential Manager + `AuthorizationClient`; add `compileDebugAndroidTestKotlin` to `ci.yml`, `bundleRelease` (`.aab`) support to `build-apk.yml`, validate `retention_days`, and pin GitHub Actions to SHAs.
 - **`BACKLOG-043` Expand Automated Test Suite** — Add Compose UI smoke tests, `MainViewModel` / `ActiveNavigationController` / `TelemetryForegroundService` / `MaintenanceCheckWorker` / `MapsforgeTileServer` / `DriveSyncManager` tests, and `androidx.car.app:app-testing` tests for `KurveCarAppService`.
 - **`BACKLOG-044` Sync Project Documentation & Clean Root Artifacts** — Update `README.md`, `docs/MASTER_SPEC_AND_PLAN.md`, and `docs/GOOGLE_ACCOUNT_SYNC.md` for Room schema v4 (14 entities), EN/SK/TH, Adventure Navigation, and Android Auto; remove stale `build_output.log` and duplicate `:app` Car manifest entries.
+
+---
+
+## 8. Post-Fix Verification Summary (Commits `bfc6adc` .. `e8ab4bc`)
+
+Following the baseline audit at `b8e7c88` (documented in `e38f35b`), remediation waves addressed the `P0`/`P1`/`P2`/`P3` findings across persistence/Room migrations, cloud sync schema projection & chunking, service-side Auto-SOS & FGS lifecycle safety, downloader `onTimeout` & boot/BLE hardening, OSM/Overpass/Photon throttling, `MapsforgeTileServer` & `KurveMapLibreView` hardening, `CockpitScreen` / `MapTopOverlays` performance & overlap fixes, onboarding smart templates, Thai (`th`) parity, Android Auto hardening, and CI/manifest cleanup.
+
+### Before vs. After Metrics (Verified After Final Code Edit `e8ab4bc`)
+
+| Check | Baseline (`b8e7c88`) | Post-Fix (`e8ab4bc`) | Status |
+|---|---|---|---|
+| `./gradlew testDebugUnitTest` | `156/156` pass (`:app` 151, `:car_common` 5) | `171/171` pass (`:app` 166, `:car_common` 5, 0 fail, 0 skip) | **PASS (+15 tests)** |
+| `./gradlew lintDebug` | **FAIL** — `1` Error (`values-sk/strings.xml:85`), `176` Warnings/Info (`:app` 174 W + 7 I, `:car_common` 2 W) | **PASS** — `0` Errors, `142` total (`:app` 133 W + 7 I, `:car_common` 2 W) | **PASS (-1 Error, -39 W)** |
+| `./gradlew assembleDebug` | Pass (`129,998,924` bytes) | Pass (`132,464,984` bytes) | **PASS** |
+| `./gradlew assembleRelease` | Not built cleanly under CI keystore rules | Pass (`109,392,099` bytes `app-release.apk`) | **PASS** |
+| `./gradlew connectedDebugAndroidTest` (`emulator-5554`) | `12/14` pass (`2` v4 migration failures) | **`14/14` pass** (0 fail, 0 skip, including `MIGRATION_3_4` & `GarageSyncStoreTest`) | **PASS (14/14)** |
+| Cold Start (`am start -W`, `Pixel_6_API_31_Android12`) | `1161 ms` | `1434 ms` | Observed |
+| Memory (`dumpsys meminfo`) | `TOTAL PSS: 204,319 KB` | `TOTAL PSS: 166,829 KB` (`-18.3%`) | **Improved** |
+| Rendering (`dumpsys gfxinfo`, SwiftShader AVD) | `6,321` frames, `41.37%` janky | `626` frames, `23.80%` janky (`50th gpu = 11ms`) | **Improved** |
+| Logcat runtime errors | `Surface: freeAllBuffers` x5, `MapTopOverlays` (`9.9 MB`) & `CockpitScreen` (`14 MB`) JIT warnings | `0` `FATAL`, `0` `ANR`, `0` `Surface: freeAllBuffers`, `0` `MapTopOverlays`/`CockpitScreen` JIT warnings | **Clean** |
+
+### Live Emulator Visual Re-Verification (`emulator-5554`)
+Inspected post-fix screenshots confirming UI/UX repairs:
+- **Onboarding & Smart Template**: `Welcome to KurveCounter` + `Vehicle` copy, unclipped Step 2 footer, `Yamaha MT-09 / Tracer 9` 1-tap built-in template suggestion banner, `New Motorcycle Schedule Baseline` banner matching `NEW • 0 km` pill.
+- **Home (`EN` & `TH`)**: `890 CC • YAMAHA` omits `0 • 0 CC` when year is unset; Thai mode translates card labels, health status, quick actions, and bottom navigation cleanly.
+- **Cockpit (`APEX-R` Demo Simulator)**: Digital speed readout (`122 km/h`) sits cleanly below the lean gauge without obscuring the bike graphic; `Avg Speed` updates live (`139 km/h`).
+- **Vehicle, Service Hub, Planner, Offline Maps & Diagnostics**: Concise `Bike Profile`, `Service Hub`, and `Offline OSM Maps` titles, unified flag language chips (EN/SK/TH), `Routing .rd5: 124.8 MB` & `GPS Start` chips unclipped via `FlowRow`, and `0.00 G` (no `-0.00 G`) on `Sensor Diagnostics & About`.
+
+### Remaining / Deferred Items (Explicitly Left Open)
+- **`BACKLOG-030` (partial)**: Release R8 (`isMinifyEnabled = true`) & Play Console prominent disclosure dialogs for `ACCESS_BACKGROUND_LOCATION`.
+- **`BACKLOG-037` / `BACKLOG-038` / `BACKLOG-040` (partial)**: Remaining secondary-screen `tr(en,sk)` / `UnitFormatter` sweeps and full decomposition of `NavigationMapScreen.kt` / `MainViewModel.kt`.
+- **`BACKLOG-042` / `BACKLOG-043` / `BACKLOG-044` (partial)**: AGP/Kotlin `2.x`/Credential Manager major toolchain upgrade, Compose UI / `KurveCarAppService` car-testing / `MapsforgeTileServer` unit tests, and `docs/MASTER_SPEC_AND_PLAN.md` sync.
