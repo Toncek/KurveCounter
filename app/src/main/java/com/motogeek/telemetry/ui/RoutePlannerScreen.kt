@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
 import com.motogeek.telemetry.R
 import com.motogeek.telemetry.data.local.VehicleProfileType
+import com.motogeek.telemetry.domain.dsp.DeviceHeadingMath
 import com.motogeek.telemetry.domain.maps.MapColorConfig
 import com.motogeek.telemetry.domain.maps.MapRenderOptions
 import com.motogeek.telemetry.domain.maps.MapVisualTheme
@@ -49,11 +50,13 @@ import com.motogeek.telemetry.domain.routing.RouteTerrainType
 import com.motogeek.telemetry.domain.routing.RouteWaypoint
 import com.motogeek.telemetry.domain.routing.RoutingProfile
 import com.motogeek.telemetry.domain.routing.TerrainBreakdown
+import com.motogeek.telemetry.domain.telemetry.GpxTelemetryCodec
 import com.motogeek.telemetry.service.TelemetryPreferences
 import com.motogeek.telemetry.service.UnitFormatter
 import com.motogeek.telemetry.ui.components.KurveMapLibreView
 import com.motogeek.telemetry.ui.components.MapCameraCommand
 import com.motogeek.telemetry.ui.components.MapPinCategory
+import com.motogeek.telemetry.ui.components.rememberDeviceHeadingDegrees
 import com.motogeek.telemetry.ui.theme.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -76,6 +79,7 @@ fun RoutePlannerScreen(viewModel: MainViewModel, navController: NavController) {
     val activeVehicle by viewModel.activeMotorcycle.collectAsState()
     val savedRoutes by viewModel.plannedRoutes.collectAsState()
     val liveState by viewModel.liveTelemetryState.collectAsState()
+    val isDemoMode by viewModel.isDemoMode.collectAsState()
 
     var selectedDefaultProfile by remember { mutableStateOf(RoutingProfile.fromCode(settings.defaultRoutingProfile)) }
     val isCarProfile = activeVehicle?.resolvedProfileType() == VehicleProfileType.CAR
@@ -301,6 +305,16 @@ fun RoutePlannerScreen(viewModel: MainViewModel, navController: NavController) {
 
     val startLat = liveState.latitude.takeIf { it != 0.0 } ?: 48.1486
     val startLon = liveState.longitude.takeIf { it != 0.0 } ?: 17.1077
+    val deviceCompassDeg = rememberDeviceHeadingDegrees(startLat, startLon, liveState.altitudeMeters)
+    val hasValidServiceGps = GpxTelemetryCodec.isValidCoordinate(liveState.latitude, liveState.longitude)
+    val hasServiceGpsBearing = hasValidServiceGps && liveState.currentSpeedKmh >= 3.6 && liveState.bearingDeg.isFinite()
+    val userHeadingDeg = DeviceHeadingMath.resolveDisplayHeading(
+        deviceCompassDeg = deviceCompassDeg,
+        gpsBearingDeg = liveState.bearingDeg,
+        hasGpsBearing = hasServiceGpsBearing,
+        isSimulated = isDemoMode,
+        simulatedBearingDeg = liveState.bearingDeg
+    )
     var mapFocusLat by remember { mutableStateOf(startLat) }
     var mapFocusLon by remember { mutableStateOf(startLon) }
     var mapVisibleRadiusMeters by remember { mutableStateOf(15_000.0) }
@@ -392,6 +406,7 @@ fun RoutePlannerScreen(viewModel: MainViewModel, navController: NavController) {
                     renderOptions = renderOptions,
                     centerLat = startLat,
                     centerLon = startLon,
+                    userHeadingDeg = userHeadingDeg,
                     zoomLevel = 11.5,
                     followUser = false,
                     routePoints = activeRoute?.points.orEmpty(),

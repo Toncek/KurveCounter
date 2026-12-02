@@ -7,6 +7,9 @@ import android.graphics.Color
 import android.graphics.RectF
 import android.view.MotionEvent
 import android.view.ViewConfiguration
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -18,11 +21,23 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.graphics.Path as ComposePath
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import com.motogeek.telemetry.domain.dsp.DeviceHeadingMath
 import com.motogeek.telemetry.domain.maps.MapColorConfig
 import com.motogeek.telemetry.domain.maps.MapColorPreset
 import com.motogeek.telemetry.domain.maps.MapLibreInitializer
@@ -177,6 +192,12 @@ private class MapListenerRegistry {
 
 private const val EMPTY_FC = """{"type":"FeatureCollection","features":[]}"""
 
+private data class UserHeadingOverlayState(
+    val screenX: Float,
+    val screenY: Float,
+    val screenAngleDeg: Float
+)
+
 private val KURVE_CUSTOM_LAYER_IDS = setOf(
     "kurve-hillshade-lyr",
     "kurve-vpoi-peaks",
@@ -213,6 +234,7 @@ fun KurveMapLibreView(
     customStyleJson: String? = null,
     centerLat: Double = 48.1486,
     centerLon: Double = 17.1077,
+    userHeadingDeg: Double? = null,
     bearingDeg: Double = 0.0,
     zoomLevel: Double = 14.0,
     is3dFollow: Boolean = false,
@@ -268,7 +290,38 @@ fun KurveMapLibreView(
     val currentRenderOptions by rememberUpdatedState(renderOptions)
     val currentIsPoiFilterActive by rememberUpdatedState(isPoiFilterActive)
     val currentShowAttribution by rememberUpdatedState(showAttribution)
+    val currentCenterLat by rememberUpdatedState(centerLat)
+    val currentCenterLon by rememberUpdatedState(centerLon)
+    val currentUserHeadingDeg by rememberUpdatedState(userHeadingDeg)
+    val headingOverlayState = remember { mutableStateOf<UserHeadingOverlayState?>(null) }
     var lastReportedBearing by remember { mutableDoubleStateOf(Double.NaN) }
+
+    fun refreshHeadingOverlay(map: MapLibreMap?) {
+        if (map == null || isDisposed || isMapViewDestroyed) {
+            headingOverlayState.value = null
+            return
+        }
+        val hdg = currentUserHeadingDeg
+        val lat = currentCenterLat
+        val lon = currentCenterLon
+        val validCoords = lat.isFinite() && lon.isFinite() &&
+            lat in -85.0..85.0 && lon in -180.0..180.0 && !(lat == 0.0 && lon == 0.0)
+        if (hdg == null || !hdg.isFinite() || !validCoords) {
+            if (headingOverlayState.value != null) headingOverlayState.value = null
+            return
+        }
+        val pt = try {
+            map.projection.toScreenLocation(LatLng(lat, lon))
+        } catch (_: Throwable) {
+            null
+        } ?: return
+        val mapBearing = map.cameraPosition.bearing.takeIf { it.isFinite() } ?: 0.0
+        val screenAngle = DeviceHeadingMath.computeScreenHeadingDeg(hdg, mapBearing)
+        if (pt.x.isFinite() && pt.y.isFinite() && screenAngle.isFinite()) {
+            val next = UserHeadingOverlayState(pt.x, pt.y, screenAngle.toFloat())
+            if (headingOverlayState.value != next) headingOverlayState.value = next
+        }
+    }
 
     val isOutdoorTouring = resolvedStyle?.sourceId == MapStyleBuilder.SOURCE_OUTDOOR_TOURING
     val isDarkPreset = colorConfig.preset == MapColorPreset.DARK_NIGHT ||
@@ -537,13 +590,15 @@ fun KurveMapLibreView(
     }
 
     // 4. User vehicle puck ONLY (never re-serializes routes/POIs/waypoints on GPS ticks!)
-    LaunchedEffect(mapLibreMap, loadedStyle, centerLat, centerLon) {
+    LaunchedEffect(mapLibreMap, loadedStyle, centerLat, centerLon, userHeadingDeg) {
         if (isDisposed || mapView.isDestroyed) return@LaunchedEffect
         val map = mapLibreMap ?: return@LaunchedEffect
+        refreshHeadingOverlay(map)
         val style = map.style?.takeIf { it.isFullyLoaded && it === loadedStyle } ?: return@LaunchedEffect
         try {
             ensureKurveSourcesAndLayers(style, colorConfig.safeRouteHex)
             updateUserPuckLayer(style, centerLat, centerLon)
+            refreshHeadingOverlay(map)
         } catch (_: Throwable) {
         }
     }
@@ -772,224 +827,295 @@ fun KurveMapLibreView(
         }
     }
 
-    AndroidView(
-        factory = {
-            mapView.apply {
-                getMapAsync { map ->
-                    if (isDisposed || isMapViewDestroyed) return@getMapAsync
-                    listenerRegistry.unregisterAll()
-                    mapLibreMap = map
-                    map.uiSettings.apply {
-                        isCompassEnabled = false
-                        isLogoEnabled = false
-                        isAttributionEnabled = currentShowAttribution
-                        isScrollGesturesEnabled = true
-                        isHorizontalScrollGesturesEnabled = true
-                        isZoomGesturesEnabled = true
-                        isRotateGesturesEnabled = true
-                        isTiltGesturesEnabled = true
-                        isDoubleTapGesturesEnabled = true
-                        isQuickZoomGesturesEnabled = true
-                        isFlingVelocityAnimationEnabled = true
-                        isScaleVelocityAnimationEnabled = true
-                        isRotateVelocityAnimationEnabled = true
-                        isDisableRotateWhenScaling = true
-                        isIncreaseScaleThresholdWhenRotating = true
-                    }
-                    val safeLat = centerLat.takeIf { it.isFinite() && it in -85.0..85.0 } ?: 48.1486
-                    val safeLon = centerLon.takeIf { it.isFinite() && it in -180.0..180.0 } ?: 17.1077
-                    map.moveCamera(
-                        CameraUpdateFactory.newCameraPosition(
-                            CameraPosition.Builder()
-                                .target(LatLng(safeLat, safeLon))
-                                .zoom(zoomLevel)
-                                .build()
-                        )
-                    )
-                    fun reportBearingIfChanged() {
-                        val cb = currentOnBearingChanged ?: return
-                        val bearing = map.cameraPosition.bearing
-                        if (!bearing.isFinite()) return
-                        val normalized = ((bearing % 360.0) + 360.0) % 360.0
-                        if (!lastReportedBearing.isFinite() ||
-                            abs(GeoUtils.angleDiffDeg(lastReportedBearing, normalized)) > 2.0
-                        ) {
-                            lastReportedBearing = normalized
-                            cb.invoke(normalized)
+    val chevronPath = remember { ComposePath() }
+    Box(modifier = modifier) {
+        AndroidView(
+            factory = {
+                mapView.apply {
+                    getMapAsync { map ->
+                        if (isDisposed || isMapViewDestroyed) return@getMapAsync
+                        listenerRegistry.unregisterAll()
+                        mapLibreMap = map
+                        map.uiSettings.apply {
+                            isCompassEnabled = false
+                            isLogoEnabled = false
+                            isAttributionEnabled = currentShowAttribution
+                            isScrollGesturesEnabled = true
+                            isHorizontalScrollGesturesEnabled = true
+                            isZoomGesturesEnabled = true
+                            isRotateGesturesEnabled = true
+                            isTiltGesturesEnabled = true
+                            isDoubleTapGesturesEnabled = true
+                            isQuickZoomGesturesEnabled = true
+                            isFlingVelocityAnimationEnabled = true
+                            isScaleVelocityAnimationEnabled = true
+                            isRotateVelocityAnimationEnabled = true
+                            isDisableRotateWhenScaling = true
+                            isIncreaseScaleThresholdWhenRotating = true
                         }
-                    }
-
-                    reportCameraIdle(map, currentOnCameraIdle)
-                    reportBearingIfChanged()
-
-                    val cameraMoveListener = MapLibreMap.OnCameraMoveListener {
-                        if (!isDisposed && !isMapViewDestroyed) {
-                            reportBearingIfChanged()
-                        }
-                    }
-                    val cameraIdleListener = MapLibreMap.OnCameraIdleListener {
-                        if (!isDisposed && !isMapViewDestroyed) {
-                            reportCameraIdle(map, currentOnCameraIdle)
-                            reportBearingIfChanged()
-                        }
-                    }
-                    // Immediately drop follow mode when user pans, drags, rotates, or pinches!
-                    val cameraMoveStartedListener = MapLibreMap.OnCameraMoveStartedListener { reason ->
-                        if (!isDisposed && !isMapViewDestroyed && reason == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) {
-                            currentOnUserMapDrag?.invoke()
-                        }
-                    }
-                    val mapClickListener = MapLibreMap.OnMapClickListener { point ->
-                        if (isDisposed || isMapViewDestroyed) return@OnMapClickListener false
-                        val hitHalfPx = 24f * context.resources.displayMetrics.density
-                        val screenPt = map.projection.toScreenLocation(point)
-                        val hitBox = RectF(
-                            screenPt.x - hitHalfPx,
-                            screenPt.y - hitHalfPx,
-                            screenPt.x + hitHalfPx,
-                            screenPt.y + hitHalfPx
-                        )
-                        val clusterFeatures = try {
-                            map.queryRenderedFeatures(hitBox, "osm-poi-cluster-circles")
-                        } catch (_: Throwable) {
-                            emptyList()
-                        }
-                        val hitCluster = clusterFeatures.firstOrNull()
-                        if (hitCluster != null) {
-                            val centerPt = hitCluster.geometry() as? Point
-                            val targetLatLng = if (centerPt != null && centerPt.latitude().isFinite() && centerPt.longitude().isFinite()) {
-                                LatLng(centerPt.latitude(), centerPt.longitude())
-                            } else {
-                                point
-                            }
-                            val curZoom = map.cameraPosition.zoom.takeIf { it.isFinite() } ?: zoomLevel
-                            val nextZoom = (curZoom + 2.2).coerceAtMost(15.5)
-                            map.animateCamera(
-                                CameraUpdateFactory.newLatLngZoom(targetLatLng, nextZoom),
-                                350
+                        val safeLat = centerLat.takeIf { it.isFinite() && it in -85.0..85.0 } ?: 48.1486
+                        val safeLon = centerLon.takeIf { it.isFinite() && it in -180.0..180.0 } ?: 17.1077
+                        map.moveCamera(
+                            CameraUpdateFactory.newCameraPosition(
+                                CameraPosition.Builder()
+                                    .target(LatLng(safeLat, safeLon))
+                                    .zoom(zoomLevel)
+                                    .build()
                             )
-                            return@OnMapClickListener true
+                        )
+                        fun reportBearingIfChanged() {
+                            val cb = currentOnBearingChanged ?: return
+                            val bearing = map.cameraPosition.bearing
+                            if (!bearing.isFinite()) return
+                            val normalized = ((bearing % 360.0) + 360.0) % 360.0
+                            if (!lastReportedBearing.isFinite() ||
+                                abs(GeoUtils.angleDiffDeg(lastReportedBearing, normalized)) > 2.0
+                            ) {
+                                lastReportedBearing = normalized
+                                cb.invoke(normalized)
+                            }
                         }
-                        val poiCb = currentOnPoiClick
-                        if (poiCb != null) {
-                            val poiFeatures = try {
-                                map.queryRenderedFeatures(hitBox, "osm-poi-lyr")
+
+                        reportCameraIdle(map, currentOnCameraIdle)
+                        reportBearingIfChanged()
+                        refreshHeadingOverlay(map)
+
+                        val cameraMoveListener = MapLibreMap.OnCameraMoveListener {
+                            if (!isDisposed && !isMapViewDestroyed) {
+                                reportBearingIfChanged()
+                                refreshHeadingOverlay(map)
+                            }
+                        }
+                        val cameraIdleListener = MapLibreMap.OnCameraIdleListener {
+                            if (!isDisposed && !isMapViewDestroyed) {
+                                reportCameraIdle(map, currentOnCameraIdle)
+                                reportBearingIfChanged()
+                                refreshHeadingOverlay(map)
+                            }
+                        }
+                        // Immediately drop follow mode when user pans, drags, rotates, or pinches!
+                        val cameraMoveStartedListener = MapLibreMap.OnCameraMoveStartedListener { reason ->
+                            if (!isDisposed && !isMapViewDestroyed && reason == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) {
+                                currentOnUserMapDrag?.invoke()
+                            }
+                        }
+                        val mapClickListener = MapLibreMap.OnMapClickListener { point ->
+                            if (isDisposed || isMapViewDestroyed) return@OnMapClickListener false
+                            val hitHalfPx = 24f * context.resources.displayMetrics.density
+                            val screenPt = map.projection.toScreenLocation(point)
+                            val hitBox = RectF(
+                                screenPt.x - hitHalfPx,
+                                screenPt.y - hitHalfPx,
+                                screenPt.x + hitHalfPx,
+                                screenPt.y + hitHalfPx
+                            )
+                            val clusterFeatures = try {
+                                map.queryRenderedFeatures(hitBox, "osm-poi-cluster-circles")
                             } catch (_: Throwable) {
                                 emptyList()
                             }
-                            val hitFeature = poiFeatures.firstOrNull()
-                            if (hitFeature != null) {
-                                val poiId = hitFeature.getStringProperty("poiId")
-                                val matchedPoi = currentOsmPoiPins.firstOrNull { it.id == poiId }
-                                    ?: currentOsmPoiPins.minByOrNull {
-                                        GeoUtils.distanceMeters(point.latitude, point.longitude, it.latitude, it.longitude)
+                            val hitCluster = clusterFeatures.firstOrNull()
+                            if (hitCluster != null) {
+                                val centerPt = hitCluster.geometry() as? Point
+                                val targetLatLng = if (centerPt != null && centerPt.latitude().isFinite() && centerPt.longitude().isFinite()) {
+                                    LatLng(centerPt.latitude(), centerPt.longitude())
+                                } else {
+                                    point
+                                }
+                                val curZoom = map.cameraPosition.zoom.takeIf { it.isFinite() } ?: zoomLevel
+                                val nextZoom = (curZoom + 2.2).coerceAtMost(15.5)
+                                map.animateCamera(
+                                    CameraUpdateFactory.newLatLngZoom(targetLatLng, nextZoom),
+                                    350
+                                )
+                                return@OnMapClickListener true
+                            }
+                            val poiCb = currentOnPoiClick
+                            if (poiCb != null) {
+                                val poiFeatures = try {
+                                    map.queryRenderedFeatures(hitBox, "osm-poi-lyr")
+                                } catch (_: Throwable) {
+                                    emptyList()
+                                }
+                                val hitFeature = poiFeatures.firstOrNull()
+                                if (hitFeature != null) {
+                                    val poiId = hitFeature.getStringProperty("poiId")
+                                    val matchedPoi = currentOsmPoiPins.firstOrNull { it.id == poiId }
+                                        ?: currentOsmPoiPins.minByOrNull {
+                                            GeoUtils.distanceMeters(point.latitude, point.longitude, it.latitude, it.longitude)
+                                        }
+                                    if (matchedPoi != null) {
+                                        poiCb.invoke(matchedPoi)
+                                        return@OnMapClickListener true
                                     }
-                                if (matchedPoi != null) {
-                                    poiCb.invoke(matchedPoi)
+                                }
+                                val vectorFeatures = try {
+                                    map.queryRenderedFeatures(
+                                        hitBox,
+                                        "kurve-vpoi-major",
+                                        "kurve-vpoi-minor",
+                                        "kurve-vpoi-peaks"
+                                    )
+                                } catch (_: Throwable) {
+                                    emptyList()
+                                }
+                                val hitVector = vectorFeatures.firstOrNull()
+                                if (hitVector != null) {
+                                    val (vLat, vLon) = (hitVector.geometry() as? Point)?.let {
+                                        it.latitude() to it.longitude()
+                                    } ?: (point.latitude to point.longitude)
+                                    val rawName = runCatching { hitVector.getStringProperty("name") }
+                                        .getOrNull()?.trim().orEmpty()
+                                    val nameEn = runCatching { hitVector.getStringProperty("name:en") }
+                                        .getOrNull()?.trim()?.takeIf { it.isNotBlank() }
+                                    val nameLatin = runCatching { hitVector.getStringProperty("name:latin") }
+                                        .getOrNull()?.trim()?.takeIf { it.isNotBlank() }
+                                    val rawClass = runCatching { hitVector.getStringProperty("class") }
+                                        .getOrNull()?.trim()?.takeIf { it.isNotBlank() }
+                                    val poiSubclass = runCatching { hitVector.getStringProperty("subclass") }
+                                        .getOrNull()?.trim()?.takeIf { it.isNotBlank() }
+                                    val ele = runCatching {
+                                        if (hitVector.hasProperty("ele")) {
+                                            hitVector.getNumberProperty("ele")?.toDouble()
+                                                ?: hitVector.getStringProperty("ele")?.toDoubleOrNull()
+                                        } else {
+                                            null
+                                        }
+                                    }.getOrNull()?.takeIf { it.isFinite() }
+                                    val poiClass = rawClass ?: if (poiSubclass == null && ele != null) "peak" else null
+                                    val localName = rawName.ifBlank { nameLatin ?: nameEn ?: "" }
+                                    val englishName = nameEn ?: nameLatin
+                                    val subtitle = MapMarkerIcons.formatOpenMapTilesSubtitle(poiClass, poiSubclass, ele)
+                                    val displayName = localName.ifBlank {
+                                        englishName ?: subtitle.ifBlank { "Point of Interest" }
+                                    }
+                                    val categoryName = MapMarkerIcons.resolveFromOpenMapTiles(
+                                        poiClass,
+                                        poiSubclass,
+                                        displayName
+                                    ).name
+                                    val vectorPoi = PoiResultItem(
+                                        id = "vpoi_${"%.5f".format(Locale.US, vLat)}_${"%.5f".format(Locale.US, vLon)}_${displayName.hashCode()}",
+                                        name = displayName,
+                                        category = categoryName,
+                                        address = subtitle,
+                                        latitude = vLat,
+                                        longitude = vLon,
+                                        source = PoiLayerSource.OSM_FREE_SEARCH,
+                                        localName = localName.ifBlank { displayName },
+                                        englishName = englishName
+                                    )
+                                    poiCb.invoke(vectorPoi)
                                     return@OnMapClickListener true
                                 }
                             }
-                            val vectorFeatures = try {
-                                map.queryRenderedFeatures(
-                                    hitBox,
-                                    "kurve-vpoi-major",
-                                    "kurve-vpoi-minor",
-                                    "kurve-vpoi-peaks"
-                                )
-                            } catch (_: Throwable) {
-                                emptyList()
-                            }
-                            val hitVector = vectorFeatures.firstOrNull()
-                            if (hitVector != null) {
-                                val (vLat, vLon) = (hitVector.geometry() as? Point)?.let {
-                                    it.latitude() to it.longitude()
-                                } ?: (point.latitude to point.longitude)
-                                val rawName = runCatching { hitVector.getStringProperty("name") }
-                                    .getOrNull()?.trim().orEmpty()
-                                val nameEn = runCatching { hitVector.getStringProperty("name:en") }
-                                    .getOrNull()?.trim()?.takeIf { it.isNotBlank() }
-                                val nameLatin = runCatching { hitVector.getStringProperty("name:latin") }
-                                    .getOrNull()?.trim()?.takeIf { it.isNotBlank() }
-                                val rawClass = runCatching { hitVector.getStringProperty("class") }
-                                    .getOrNull()?.trim()?.takeIf { it.isNotBlank() }
-                                val poiSubclass = runCatching { hitVector.getStringProperty("subclass") }
-                                    .getOrNull()?.trim()?.takeIf { it.isNotBlank() }
-                                val ele = runCatching {
-                                    if (hitVector.hasProperty("ele")) {
-                                        hitVector.getNumberProperty("ele")?.toDouble()
-                                            ?: hitVector.getStringProperty("ele")?.toDoubleOrNull()
-                                    } else {
-                                        null
-                                    }
-                                }.getOrNull()?.takeIf { it.isFinite() }
-                                val poiClass = rawClass ?: if (poiSubclass == null && ele != null) "peak" else null
-                                val localName = rawName.ifBlank { nameLatin ?: nameEn ?: "" }
-                                val englishName = nameEn ?: nameLatin
-                                val subtitle = MapMarkerIcons.formatOpenMapTilesSubtitle(poiClass, poiSubclass, ele)
-                                val displayName = localName.ifBlank {
-                                    englishName ?: subtitle.ifBlank { "Point of Interest" }
+                            val routeCb = currentOnPreviewRouteClick
+                            if (routeCb != null) {
+                                val routeFeatures = try {
+                                    map.queryRenderedFeatures(hitBox, "preview-alt-line")
+                                } catch (_: Throwable) {
+                                    emptyList()
                                 }
-                                val categoryName = MapMarkerIcons.resolveFromOpenMapTiles(
-                                    poiClass,
-                                    poiSubclass,
-                                    displayName
-                                ).name
-                                val vectorPoi = PoiResultItem(
-                                    id = "vpoi_${"%.5f".format(Locale.US, vLat)}_${"%.5f".format(Locale.US, vLon)}_${displayName.hashCode()}",
-                                    name = displayName,
-                                    category = categoryName,
-                                    address = subtitle,
-                                    latitude = vLat,
-                                    longitude = vLon,
-                                    source = PoiLayerSource.OSM_FREE_SEARCH,
-                                    localName = localName.ifBlank { displayName },
-                                    englishName = englishName
-                                )
-                                poiCb.invoke(vectorPoi)
-                                return@OnMapClickListener true
+                                val routeId = routeFeatures.firstOrNull()?.getStringProperty("routeId")
+                                if (!routeId.isNullOrBlank()) {
+                                    routeCb.invoke(routeId)
+                                    return@OnMapClickListener true
+                                }
                             }
+                            val cb = currentOnMapClick
+                            cb?.invoke(point.latitude, point.longitude)
+                            cb != null
                         }
-                        val routeCb = currentOnPreviewRouteClick
-                        if (routeCb != null) {
-                            val routeFeatures = try {
-                                map.queryRenderedFeatures(hitBox, "preview-alt-line")
-                            } catch (_: Throwable) {
-                                emptyList()
-                            }
-                            val routeId = routeFeatures.firstOrNull()?.getStringProperty("routeId")
-                            if (!routeId.isNullOrBlank()) {
-                                routeCb.invoke(routeId)
-                                return@OnMapClickListener true
-                            }
+                        val mapLongClickListener = MapLibreMap.OnMapLongClickListener { point ->
+                            if (isDisposed || isMapViewDestroyed) return@OnMapLongClickListener false
+                            val cb = currentOnMapLongClick ?: currentOnMapClick
+                            cb?.invoke(point.latitude, point.longitude)
+                            cb != null
                         }
-                        val cb = currentOnMapClick
-                        cb?.invoke(point.latitude, point.longitude)
-                        cb != null
-                    }
-                    val mapLongClickListener = MapLibreMap.OnMapLongClickListener { point ->
-                        if (isDisposed || isMapViewDestroyed) return@OnMapLongClickListener false
-                        val cb = currentOnMapLongClick ?: currentOnMapClick
-                        cb?.invoke(point.latitude, point.longitude)
-                        cb != null
-                    }
 
-                    listenerRegistry.map = map
-                    listenerRegistry.onCameraMove = cameraMoveListener
-                    listenerRegistry.onCameraIdle = cameraIdleListener
-                    listenerRegistry.onCameraMoveStarted = cameraMoveStartedListener
-                    listenerRegistry.onMapClick = mapClickListener
-                    listenerRegistry.onMapLongClick = mapLongClickListener
+                        listenerRegistry.map = map
+                        listenerRegistry.onCameraMove = cameraMoveListener
+                        listenerRegistry.onCameraIdle = cameraIdleListener
+                        listenerRegistry.onCameraMoveStarted = cameraMoveStartedListener
+                        listenerRegistry.onMapClick = mapClickListener
+                        listenerRegistry.onMapLongClick = mapLongClickListener
 
-                    map.addOnCameraMoveListener(cameraMoveListener)
-                    map.addOnCameraIdleListener(cameraIdleListener)
-                    map.addOnCameraMoveStartedListener(cameraMoveStartedListener)
-                    map.addOnMapClickListener(mapClickListener)
-                    map.addOnMapLongClickListener(mapLongClickListener)
+                        map.addOnCameraMoveListener(cameraMoveListener)
+                        map.addOnCameraIdleListener(cameraIdleListener)
+                        map.addOnCameraMoveStartedListener(cameraMoveStartedListener)
+                        map.addOnMapClickListener(mapClickListener)
+                        map.addOnMapLongClickListener(mapLongClickListener)
+                    }
                 }
+            },
+            modifier = Modifier.fillMaxSize()
+        )
+
+        Canvas(modifier = Modifier.fillMaxSize().clipToBounds()) {
+            val state = headingOverlayState.value ?: return@Canvas
+            val margin = 40.dp.toPx()
+            if (state.screenX < -margin || state.screenX > size.width + margin ||
+                state.screenY < -margin || state.screenY > size.height + margin
+            ) {
+                return@Canvas
             }
-        },
-        modifier = modifier
-    )
+            val cx = state.screenX
+            val cy = state.screenY
+            val innerR = 10.dp.toPx()
+            val outerR = 28.dp.toPx()
+
+            rotate(degrees = state.screenAngleDeg, pivot = Offset(cx, cy)) {
+                drawArc(
+                    brush = Brush.radialGradient(
+                        0f to ComposeColor.Transparent,
+                        (innerR / outerR) to ComposeColor(0x5500B8D4),
+                        1f to ComposeColor.Transparent,
+                        center = Offset(cx, cy),
+                        radius = outerR
+                    ),
+                    startAngle = -117f,
+                    sweepAngle = 54f,
+                    useCenter = true,
+                    topLeft = Offset(cx - outerR, cy - outerR),
+                    size = Size(outerR * 2f, outerR * 2f)
+                )
+
+                val tipY = cy - 20.dp.toPx()
+                val wingY = cy - 11.5.dp.toPx()
+                val notchY = cy - 13.5.dp.toPx()
+                val wingHalfW = 6.dp.toPx()
+                chevronPath.reset()
+                chevronPath.moveTo(cx, tipY)
+                chevronPath.lineTo(cx - wingHalfW, wingY)
+                chevronPath.lineTo(cx, notchY)
+                chevronPath.lineTo(cx + wingHalfW, wingY)
+                chevronPath.close()
+
+                drawPath(
+                    path = chevronPath,
+                    color = ComposeColor(0xAA0B0E14),
+                    style = Stroke(
+                        width = 3.2.dp.toPx(),
+                        join = StrokeJoin.Round,
+                        cap = StrokeCap.Round
+                    )
+                )
+                drawPath(
+                    path = chevronPath,
+                    color = ComposeColor.White,
+                    style = Stroke(
+                        width = 2.0.dp.toPx(),
+                        join = StrokeJoin.Round,
+                        cap = StrokeCap.Round
+                    )
+                )
+                drawPath(
+                    path = chevronPath,
+                    color = ComposeColor(0xFF00E5FF)
+                )
+            }
+        }
+    }
 }
 
 private fun reportCameraIdle(
@@ -2072,7 +2198,8 @@ private fun updateUserPuckLayer(
     userLon: Double
 ) {
     if (!style.isFullyLoaded) return
-    val puckGeo = if (userLat.isFinite() && userLon.isFinite() && !(userLat == 0.0 && userLon == 0.0)) {
+    val hasValidCoords = userLat.isFinite() && userLon.isFinite() && !(userLat == 0.0 && userLon == 0.0)
+    val puckGeo = if (hasValidCoords) {
         """{"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"Point","coordinates":[$userLon,$userLat]}}]}"""
     } else {
         EMPTY_FC

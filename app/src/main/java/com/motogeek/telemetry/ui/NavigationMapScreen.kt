@@ -81,6 +81,7 @@ import com.motogeek.telemetry.data.local.NavWaypointState
 import com.motogeek.telemetry.data.local.SavedWaypointEntity
 import com.motogeek.telemetry.data.local.VehicleProfileType
 import com.motogeek.telemetry.domain.ble.BleTelemetrySnapshot
+import com.motogeek.telemetry.domain.dsp.DeviceHeadingMath
 import com.motogeek.telemetry.domain.maps.MapColorConfig
 import com.motogeek.telemetry.domain.maps.MapColorPreset
 import com.motogeek.telemetry.domain.maps.MapRenderOptions
@@ -128,6 +129,7 @@ import com.motogeek.telemetry.service.UnitFormatter
 import com.motogeek.telemetry.ui.components.KurveMapLibreView
 import com.motogeek.telemetry.ui.components.MapCameraCommand
 import com.motogeek.telemetry.ui.components.MapPinCategory
+import com.motogeek.telemetry.ui.components.rememberDeviceHeadingDegrees
 import com.motogeek.telemetry.ui.map.MapOverlayPalette
 import com.motogeek.telemetry.ui.map.MapTopOverlayActions
 import com.motogeek.telemetry.ui.map.MapTopOverlaySearchState
@@ -192,6 +194,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
         windowSizeClass?.widthSizeClass == WindowWidthSizeClass.Expanded
 
     val liveState by viewModel.liveTelemetryState.collectAsState()
+    val isDemoMode by viewModel.isDemoMode.collectAsState()
     val navState by viewModel.navigationController.state.collectAsState()
     val settings by viewModel.settingsSnapshot.collectAsState()
     val activeVehicle by viewModel.activeMotorcycle.collectAsState()
@@ -331,6 +334,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
     var mapGpsLat by remember { mutableStateOf<Double?>(null) }
     var mapGpsLon by remember { mutableStateOf<Double?>(null) }
     var mapGpsAccuracy by remember { mutableStateOf<Float?>(null) }
+    var mapGpsBearing by remember { mutableStateOf<Double?>(null) }
 
     DisposableEffect(context) {
         val hasFine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
@@ -346,6 +350,11 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                         mapGpsLat = loc.latitude
                         mapGpsLon = loc.longitude
                         mapGpsAccuracy = if (loc.hasAccuracy() && loc.accuracy.isFinite()) loc.accuracy else null
+                        mapGpsBearing = if (loc.hasBearing() && loc.bearing.isFinite() && (!loc.hasSpeed() || loc.speed >= 1.0f)) {
+                            loc.bearing.toDouble()
+                        } else {
+                            null
+                        }
                     }
                 }
             }
@@ -356,6 +365,11 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                             mapGpsLat = loc.latitude
                             mapGpsLon = loc.longitude
                             mapGpsAccuracy = if (loc.hasAccuracy() && loc.accuracy.isFinite()) loc.accuracy else null
+                            mapGpsBearing = if (loc.hasBearing() && loc.bearing.isFinite() && (!loc.hasSpeed() || loc.speed >= 1.0f)) {
+                                loc.bearing.toDouble()
+                            } else {
+                                null
+                            }
                         }
                     }
                 }
@@ -395,6 +409,19 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
         ?: navState.routePoints.firstOrNull()?.longitude
         ?: mapsforgeCenter?.second
         ?: 17.1077
+
+    val deviceCompassDeg = rememberDeviceHeadingDegrees(curLat, curLon, liveState.altitudeMeters)
+    val serviceGpsBearing = liveState.bearingDeg.takeIf {
+        hasValidServiceGps && liveState.currentSpeedKmh >= 3.6 && it.isFinite()
+    }
+    val effectiveGpsBearing = mapGpsBearing ?: serviceGpsBearing
+    val userHeadingDeg = DeviceHeadingMath.resolveDisplayHeading(
+        deviceCompassDeg = deviceCompassDeg,
+        gpsBearingDeg = effectiveGpsBearing,
+        hasGpsBearing = effectiveGpsBearing != null,
+        isSimulated = isDemoMode,
+        simulatedBearingDeg = liveState.bearingDeg
+    )
 
     var mapFocusLat by remember { mutableDoubleStateOf(curLat) }
     var mapFocusLon by remember { mutableDoubleStateOf(curLon) }
@@ -2608,6 +2635,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
             renderOptions = renderOptions,
             centerLat = curLat,
             centerLon = curLon,
+            userHeadingDeg = userHeadingDeg,
             bearingDeg = liveState.bearingDeg,
             is3dFollow = is3dFollow,
             followUser = followUser,
