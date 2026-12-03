@@ -39,11 +39,14 @@ import com.motogeek.telemetry.domain.poi.OpenTripMapPoiProvider
 import com.motogeek.telemetry.domain.poi.OsmCorridorPoiFinder
 import com.motogeek.telemetry.domain.poi.OsmFreeSearchClient
 import com.motogeek.telemetry.domain.routing.ComputedRoute
+import com.motogeek.telemetry.domain.routing.GeoUtils
 import com.motogeek.telemetry.domain.routing.PolylineCodec
+import com.motogeek.telemetry.domain.routing.PreferredRoadSegment
 import com.motogeek.telemetry.domain.routing.RoundtripPlannerEngine
 import com.motogeek.telemetry.domain.routing.RoutePlannerEngine
 import com.motogeek.telemetry.domain.routing.RouteWaypoint
 import com.motogeek.telemetry.domain.routing.RoutingProfile
+import com.motogeek.telemetry.domain.routing.SavedRouteHelper
 import com.motogeek.telemetry.domain.sync.DriveSyncScheduler
 import com.motogeek.telemetry.domain.onboarding.BikePurchaseCondition
 import com.motogeek.telemetry.domain.onboarding.MaintenanceHistoryReviewItem
@@ -1354,6 +1357,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         updateSettings { it.avoidBorderCrossings = enabled }
     }
 
+    fun addPreferredRoad(road: PreferredRoadSegment) {
+        updateSettings { prefs ->
+            val existing = prefs.preferredRoads().filterNot { prev ->
+                prev.id == road.id ||
+                    GeoUtils.distanceMeters(prev.midLat, prev.midLon, road.midLat, road.midLon) < 120.0
+            }
+            val updated = (listOf(road) + existing).take(50)
+            prefs.setPreferredRoads(updated)
+        }
+    }
+
+    fun togglePreferredRoad(roadId: String, enabled: Boolean) {
+        updateSettings { prefs ->
+            val updated = prefs.preferredRoads().map { road ->
+                if (road.id == roadId) road.copy(enabled = enabled) else road
+            }
+            prefs.setPreferredRoads(updated)
+        }
+    }
+
+    fun removePreferredRoad(roadId: String) {
+        updateSettings { prefs ->
+            val updated = prefs.preferredRoads().filterNot { it.id == roadId }
+            prefs.setPreferredRoads(updated)
+        }
+    }
+
+    fun clearPreferredRoads() {
+        updateSettings { prefs ->
+            prefs.setPreferredRoads(emptyList())
+        }
+    }
+
     fun saveLastKnownGps(lat: Double, lon: Double) = telemetryPrefs.saveLastKnownGps(lat, lon)
 
     fun reloadPassiveOverlays() = coordinator.reloadPassiveOverlays()
@@ -1389,6 +1425,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             repository.softDeletePlannedRoute(routeId, System.currentTimeMillis())
             DriveSyncScheduler.syncNow(getApplication())
         }
+    }
+
+    fun updatePlannedRouteMeta(routeId: String, newName: String, newNote: String) {
+        viewModelScope.launch {
+            val existing = plannedRoutes.value.firstOrNull { it.routeId == routeId }
+                ?: repository.getPlannedRouteById(routeId)
+                ?: return@launch
+            val updated = existing.copy(
+                name = newName.trim().ifBlank { existing.name },
+                note = newNote.trim(),
+                updatedAtEpochMs = System.currentTimeMillis()
+            )
+            repository.upsertPlannedRoute(updated)
+            DriveSyncScheduler.syncNow(getApplication())
+        }
+    }
+
+    fun duplicatePlannedRoute(entity: PlannedRouteEntity, copySuffix: String = "Copy") {
+        val copied = SavedRouteHelper.duplicateRouteCopy(entity, copySuffix = copySuffix)
+        savePlannedRoute(
+            route = copied,
+            vehicleProfile = entity.targetVehicleProfile,
+            note = entity.note
+        )
     }
 
     fun saveWaypoint(name: String, lat: Double, lon: Double, category: String = "WAYPOINT", note: String = "") {

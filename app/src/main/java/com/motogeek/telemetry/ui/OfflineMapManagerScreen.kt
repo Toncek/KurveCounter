@@ -1,5 +1,7 @@
 package com.motogeek.telemetry.ui
 
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -35,6 +37,7 @@ import com.motogeek.telemetry.domain.maps.MapsforgeMapAnalysisResult
 import com.motogeek.telemetry.domain.maps.NativeOfflinePackUi
 import com.motogeek.telemetry.domain.maps.OfflineMapFileEntry
 import com.motogeek.telemetry.domain.maps.OfflineMapManager
+import com.motogeek.telemetry.domain.maps.PersistentStorageManager
 import com.motogeek.telemetry.domain.maps.RemoteMapVersionInfo
 import com.motogeek.telemetry.domain.maps.UnsupportedMbtilesException
 import com.motogeek.telemetry.domain.poi.OsmPoiCategory
@@ -120,6 +123,13 @@ fun OfflineMapManagerScreen(viewModel: MainViewModel, navController: NavControll
     var remoteInfo by remember { mutableStateOf<RemoteMapVersionInfo?>(null) }
     var checkingRemoteInfo by remember { mutableStateOf(false) }
 
+    var vaultDbValid by remember { mutableStateOf(false) }
+    var vaultDbSizeBytes by remember { mutableStateOf(0L) }
+    var permanentFolderUri by remember {
+        mutableStateOf(PersistentStorageManager.getPermanentBackupTreeUri(context))
+    }
+    var isVaultBusy by remember { mutableStateOf(false) }
+
     val filteredCountries = remember(countrySearch, selectedContinent, worldwideCatalog) {
         val byContinent = if (selectedContinent == "All") worldwideCatalog
         else worldwideCatalog.filter { it.region.equals(selectedContinent, ignoreCase = true) }
@@ -134,11 +144,20 @@ fun OfflineMapManagerScreen(viewModel: MainViewModel, navController: NavControll
         }
         val diskStats = withContext(Dispatchers.IO) { viewModel.osmFreeSearchClient.getDiskCacheStats() }
         val catStats = withContext(Dispatchers.IO) { viewModel.osmFreeSearchClient.getPerCategoryCacheStats() }
+        val (vValid, vSize, vTree) = withContext(Dispatchers.IO) {
+            val vaultFile = PersistentStorageManager.vectorVaultDbFile(context)
+            val ok = PersistentStorageManager.isValidSqliteHeader(vaultFile)
+            val len = if (vaultFile.exists() && vaultFile.isFile) vaultFile.length() else 0L
+            Triple(ok, len, PersistentStorageManager.getPermanentBackupTreeUri(context))
+        }
         localFiles = entries
         downloadedSegments = segs
         downloadedSegmentSizes = segSizes
         poiCacheStats = diskStats
         perCategoryPoiStats = catStats
+        vaultDbValid = vValid
+        vaultDbSizeBytes = vSize
+        permanentFolderUri = vTree
         viewModel.offlineMapManager.refreshNativeOfflinePacks()
     }
 
@@ -323,6 +342,51 @@ fun OfflineMapManagerScreen(viewModel: MainViewModel, navController: NavControll
                 } else {
                     snackbarHostState.showSnackbar(res.exceptionOrNull()?.message ?: "Import failed")
                 }
+            }
+        }
+    }
+
+    val permanentFolderLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            try {
+                context.contentResolver.takePersistableUriPermission(uri, flags)
+            } catch (_: SecurityException) {
+                try {
+                    context.contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                } catch (_: SecurityException) {
+                }
+            }
+            PersistentStorageManager.setPermanentBackupTreeUri(context, uri.toString())
+            permanentFolderUri = uri.toString()
+            scope.launch {
+                isVaultBusy = true
+                val exported = withContext(Dispatchers.IO) {
+                    PersistentStorageManager.backupVectorDatabaseToVault(context)
+                    PersistentStorageManager.exportVaultToTreeUri(context, uri)
+                }
+                refreshStorageAndPoiStats()
+                isVaultBusy = false
+                snackbarHostState.showSnackbar(
+                    if (exported > 0) {
+                        appLang.pick(
+                            "Permanent folder linked & vector vault exported",
+                            "Trvalý priečinok pripojený a trezor exportovaný",
+                            "เชื่อมต่อโฟลเดอร์ถาวรและส่งออกคลังแผนที่แล้ว"
+                        )
+                    } else {
+                        appLang.pick(
+                            "Permanent backup folder linked",
+                            "Trvalý priečinok zálohy pripojený",
+                            "เชื่อมต่อโฟลเดอร์สำรองถาวรแล้ว"
+                        )
+                    }
+                )
             }
         }
     }
@@ -652,6 +716,195 @@ fun OfflineMapManagerScreen(viewModel: MainViewModel, navController: NavControll
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+
+            // 0c. PERMANENT VECTOR MAP VAULT CARD
+            val vaultSizeLabel = String.format(Locale.US, "%.1f MB", vaultDbSizeBytes / (1024.0 * 1024.0))
+            Card(
+                colors = CardDefaults.cardColors(containerColor = TftSurfaceDark),
+                border = BorderStroke(
+                    1.dp,
+                    if (vaultDbValid) ApexEmeraldGreen.copy(alpha = 0.65f) else TitaniumBorder
+                ),
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = if (vaultDbValid) Icons.Default.VerifiedUser else Icons.Default.Security,
+                                contentDescription = null,
+                                tint = if (vaultDbValid) ApexEmeraldGreen else WarningGold,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = tr(
+                                    "PERMANENT VECTOR MAP VAULT",
+                                    "TRVALÝ TREZOR VEKTOROVÝCH MÁP",
+                                    "คลังเก็บแผนที่เวกเตอร์ถาวร"
+                                ),
+                                color = if (vaultDbValid) ApexEmeraldGreen else WarningGold,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                        Text(
+                            text = vaultSizeLabel,
+                            color = Color.White,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 12.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                    Text(
+                        text = if (vaultDbValid) {
+                            tr(
+                                "Protected • Internal Vault + Downloads/KurveCounter/OfflineMaps",
+                                "Chránené • Interný trezor + Downloads/KurveCounter/OfflineMaps",
+                                "ป้องกันแล้ว • คลังภายใน + Downloads/KurveCounter/OfflineMaps"
+                            )
+                        } else {
+                            tr(
+                                "No vector vault snapshot yet. Download a vector pack or tap Backup Now.",
+                                "Zatiaľ žiadna záloha trezora. Stiahnite vektorový balík alebo klepnite na Zálohovať.",
+                                "ยังไม่มีข้อมูลสำรองในคลัง ดาวน์โหลดชุดเวกเตอร์หรือแตะสำรองตอนนี้"
+                            )
+                        },
+                        color = Color.LightGray,
+                        fontSize = 11.sp
+                    )
+                    Text(
+                        text = if (permanentFolderUri != null) {
+                            tr(
+                                "Permanent Folder: Linked (survives app reinstall)",
+                                "Trvalý priečinok: Pripojený (prežije reinštaláciu)",
+                                "โฟลเดอร์ถาวร: เชื่อมต่อแล้ว (คงอยู่หลังติดตั้งแอปใหม่)"
+                            )
+                        } else {
+                            tr(
+                                "Permanent Folder: Not linked (optional SAF mirror)",
+                                "Trvalý priečinok: Nepripojený (voliteľný SAF trezor)",
+                                "โฟลเดอร์ถาวร: ยังไม่เชื่อมต่อ (ทางเลือก SAF)"
+                            )
+                        },
+                        color = if (permanentFolderUri != null) TelemetryIceCyan else Color.Gray,
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    isVaultBusy = true
+                                    val ok = withContext(Dispatchers.IO) {
+                                        PersistentStorageManager.backupVectorDatabaseToVault(context)
+                                    }
+                                    refreshStorageAndPoiStats()
+                                    isVaultBusy = false
+                                    snackbarHostState.showSnackbar(
+                                        if (ok) {
+                                            appLang.pick(
+                                                "Vector vault backup updated",
+                                                "Záloha vektorového trezora aktualizovaná",
+                                                "อัปเดตข้อมูลสำรองคลังแผนที่เวกเตอร์แล้ว"
+                                            )
+                                        } else {
+                                            appLang.pick(
+                                                "No active vector packs to back up",
+                                                "Žiadne aktívne vektorové balíky na zálohu",
+                                                "ไม่มีชุดแผนที่เวกเตอร์ที่พร้อมสำรอง"
+                                            )
+                                        }
+                                    )
+                                }
+                            },
+                            enabled = !isVaultBusy,
+                            border = BorderStroke(1.dp, ApexEmeraldGreen.copy(alpha = 0.75f)),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                        ) {
+                            Text(
+                                text = tr("Backup Now", "Zálohovať", "สำรองตอนนี้"),
+                                color = ApexEmeraldGreen,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 2
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { permanentFolderLauncher.launch(null) },
+                            enabled = !isVaultBusy,
+                            border = BorderStroke(1.dp, TelemetryIceCyan.copy(alpha = 0.75f)),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                        ) {
+                            Text(
+                                text = tr("Permanent Folder", "Trvalý priečinok", "โฟลเดอร์ถาวร"),
+                                color = TelemetryIceCyan,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 2
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                isVaultBusy = true
+                                val tree = permanentFolderUri?.let { runCatching { Uri.parse(it) }.getOrNull() }
+                                viewModel.offlineMapManager.restoreVectorPacksFromVaultOrUri(treeUri = tree) { ok, msg ->
+                                    scope.launch {
+                                        refreshStorageAndPoiStats()
+                                        isVaultBusy = false
+                                        snackbarHostState.showSnackbar(
+                                            if (ok) {
+                                                appLang.pick(
+                                                    "Vector packs restored ($msg)",
+                                                    "Vektorové balíky obnovené ($msg)",
+                                                    "กู้คืนชุดแผนที่เวกเตอร์แล้ว ($msg)"
+                                                )
+                                            } else {
+                                                appLang.pick(
+                                                    "Restore failed: $msg",
+                                                    "Obnovenie zlyhalo: $msg",
+                                                    "กู้คืนไม่สำเร็จ: $msg"
+                                                )
+                                            }
+                                        )
+                                    }
+                                }
+                            },
+                            enabled = !isVaultBusy,
+                            border = BorderStroke(1.dp, RacingAmberPrimary.copy(alpha = 0.75f)),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                        ) {
+                            Text(
+                                text = tr("Restore", "Obnoviť", "กู้คืน"),
+                                color = RacingAmberPrimary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 2
+                            )
                         }
                     }
                 }

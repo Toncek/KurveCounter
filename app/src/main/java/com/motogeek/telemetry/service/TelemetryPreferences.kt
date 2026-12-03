@@ -12,6 +12,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.motogeek.telemetry.domain.routing.GeoUtils
+import com.motogeek.telemetry.domain.routing.PreferredRoadSegment
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -93,6 +94,7 @@ data class SettingsSnapshot(
     val poiCacheMaxMb: Int = 256,
     val poiOfflineDownloadRadiusKm: Int = 25,
     val selectedMotoTypesJson: String = "[]",
+    val preferredRoadsJson: String = "[]",
     val lastKnownGpsLat: Double = Double.NaN,
     val lastKnownGpsLon: Double = Double.NaN
 )
@@ -161,6 +163,7 @@ class TelemetryPreferences(context: Context) {
                     ds[intPreferencesKey("poiCacheMaxMb")] = snap.poiCacheMaxMb
                     ds[intPreferencesKey("poiOfflineDownloadRadiusKm")] = snap.poiOfflineDownloadRadiusKm
                     ds[stringPreferencesKey("selectedMotoTypesJson")] = snap.selectedMotoTypesJson
+                    ds[stringPreferencesKey("preferredRoadsJson")] = snap.preferredRoadsJson
                 }
             } catch (_: Exception) {
             }
@@ -411,6 +414,10 @@ class TelemetryPreferences(context: Context) {
         get() = prefs.getString("selectedMotoTypesJson", "[]")?.ifBlank { "[]" } ?: "[]"
         set(value) { prefs.edit().putString("selectedMotoTypesJson", value.ifBlank { "[]" }).apply(); notifyUpdated() }
 
+    var preferredRoadsJson: String
+        get() = prefs.getString("preferredRoadsJson", "[]")?.ifBlank { "[]" } ?: "[]"
+        set(value) { prefs.edit().putString("preferredRoadsJson", value.ifBlank { "[]" }).apply(); notifyUpdated() }
+
     val lastKnownGpsLat: Double
         get() {
             val bits = prefs.getLong("lastKnownGpsLat", Long.MIN_VALUE)
@@ -458,6 +465,12 @@ class TelemetryPreferences(context: Context) {
     fun setSelectedMotoTypes(codes: Set<String>) {
         val normalized = codes.map { it.trim().uppercase() }.filter { it in VALID_MOTO_TYPES }.distinct().sorted()
         selectedMotoTypesJson = json.encodeToString(normalized)
+    }
+
+    fun preferredRoads(): List<PreferredRoadSegment> = parsePreferredRoads(preferredRoadsJson)
+
+    fun setPreferredRoads(roads: List<PreferredRoadSegment>) {
+        preferredRoadsJson = json.encodeToString(roads)
     }
 
     fun getDisabledMapsforgeOverlays(): Set<String> {
@@ -573,6 +586,7 @@ class TelemetryPreferences(context: Context) {
         poiCacheMaxMb = poiCacheMaxMb,
         poiOfflineDownloadRadiusKm = poiOfflineDownloadRadiusKm,
         selectedMotoTypesJson = selectedMotoTypesJson,
+        preferredRoadsJson = preferredRoadsJson,
         lastKnownGpsLat = lastKnownGpsLat,
         lastKnownGpsLon = lastKnownGpsLon
     )
@@ -660,6 +674,14 @@ class TelemetryPreferences(context: Context) {
             } catch (_: Exception) {
                 emptySet()
             }
+        }
+
+        fun parsePreferredRoads(rawJson: String): List<PreferredRoadSegment> {
+            val trimmed = rawJson.trim()
+            if (trimmed.isEmpty() || trimmed == "[]") return emptyList()
+            return runCatching {
+                json.decodeFromString<List<PreferredRoadSegment>>(trimmed)
+            }.getOrDefault(emptyList())
         }
 
         fun sanitizeAutoShowPoiRadiusMeters(value: Int): Int = value.coerceIn(1_000, 25_000)

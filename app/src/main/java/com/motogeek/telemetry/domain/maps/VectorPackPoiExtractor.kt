@@ -696,7 +696,14 @@ class VectorPackPoiExtractor(
 
     fun vectorPoiTilesDir(): File = File(offlineMapManager.mapsRootDir(), "vector_poi_tiles").apply { mkdirs() }
 
-    private fun mbglDbFile(): File = File(context.filesDir, "mbgl-offline.db")
+    private fun mbglDbFile(): File {
+        val vaultDb = PersistentStorageManager.vectorVaultDbFile(context)
+        return if (vaultDb.exists() && vaultDb.isFile && vaultDb.length() > 4096L) {
+            vaultDb
+        } else {
+            File(context.filesDir, "mbgl-offline.db")
+        }
+    }
 
     private fun diskTileFile(z: Int, x: Int, y: Int): File =
         File(File(File(vectorPoiTilesDir(), z.toString()), x.toString()), "$y.pbf")

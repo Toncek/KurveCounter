@@ -98,7 +98,7 @@ object BrouterAssetInstaller {
         writeKurveProfiles(profDir)
     }
 
-    private const val PROFILE_MARKER = "# KURVE_PROFILE_V8"
+    private const val PROFILE_MARKER = "# KURVE_PROFILE_V9"
 
     private fun writeKurveProfiles(profDir: File) {
         for ((filename, content) in ALL_KURVE_BRF_PROFILES) {
@@ -122,8 +122,80 @@ object BrouterAssetInstaller {
         tertiaryCost: String,
         unclassifiedCost: String,
         residentialCost: String,
-        serviceCost: String = "4.5"
-    ): String = """$PROFILE_MARKER
+        serviceCost: String = "4.5",
+        allowMotorroad: Boolean = true,
+        cityFastEscape: Boolean = false,
+        urbanTurnCost: Int = turnCost,
+        urbanResidentialEntryCost: Int = 0,
+        urbanStopNodePenalty: Int = 0,
+        allowUrbanExpressway: Boolean = false
+    ): String {
+        val defaultAccessExpr = if (allowMotorroad) "true" else "not motorroad=yes"
+        val wayUrbanHeader = if (cityFastEscape) {
+            """assign isurban = or maxspeed=10|20|30|40|50|60|urban highway=residential|living_street
+assign turncost = if junction=roundabout then 0 else if isurban then $urbanTurnCost else $turnCost
+assign initialclassifier = if route=ferry then 1 else 0
+assign initialcost = if route=ferry then 5000 else if highway=residential|living_street|service then $urbanResidentialEntryCost else 0"""
+        } else {
+            val nonUrbanInitialCost = if (urbanResidentialEntryCost > 0) {
+                "if route=ferry then 5000 else if highway=residential|living_street|service then $urbanResidentialEntryCost else 0"
+            } else {
+                "if route=ferry then 5000 else 0"
+            }
+            """assign turncost = if junction=roundabout then 0 else $turnCost
+assign initialclassifier = if route=ferry then 1 else 0
+assign initialcost = $nonUrbanInitialCost"""
+        }
+
+        val ruralCostLadder = """  if highway=motorway|motorway_link then $motorwayCost
+  else if highway=trunk|trunk_link then $trunkCost
+  else if highway=primary|primary_link then $primaryCost
+  else if highway=secondary|secondary_link then $secondaryCost
+  else if highway=tertiary|tertiary_link then $tertiaryCost
+  else if highway=unclassified then $unclassifiedCost
+  else if highway=residential|living_street then $residentialCost
+  else if highway=service then $serviceCost
+  else if route=ferry then ( if allow_ferries then 5.0 else 10000 )
+  else 10.0"""
+
+        val highwayCostBlock = if (cityFastEscape) {
+            val urbanFastEscapeLadder = """    if highway=motorway|motorway_link then 1.0
+    else if highway=trunk|trunk_link then 1.05
+    else if highway=primary|primary_link then 1.15
+    else if highway=secondary|secondary_link then 1.6
+    else if highway=tertiary|tertiary_link then 2.5
+    else if highway=unclassified then 3.8
+    else if highway=residential|living_street then 6.5
+    else if highway=service then 7.5
+    else if route=ferry then ( if allow_ferries then 5.0 else 10000 )
+    else 10.0"""
+            val expresswayBranch = if (allowUrbanExpressway) {
+                "  if and highway=motorway|motorway_link maxspeed=50|60|70|80|90|urban then 1.15\n  else "
+            } else {
+                "  "
+            }
+            """${expresswayBranch}if isurban then (
+$urbanFastEscapeLadder
+  )
+  else (
+${ruralCostLadder.prependIndent("  ")}
+  )"""
+        } else {
+            ruralCostLadder
+        }
+
+        val nodeInitialCostBlock = if (urbanStopNodePenalty > 0) {
+            val stopPenalty = urbanStopNodePenalty * 4 / 5
+            """assign borderpenalty = if and avoid_borders barrier=border_control then 10000 else 0
+assign stoppenalty = if highway=traffic_signals then $urbanStopNodePenalty else if highway=stop then $stopPenalty else 0
+assign calmingpenalty = if traffic_calming=bump|hump|table|cushion|choker|chicane then $urbanStopNodePenalty else 0
+assign initialcost = if motoaccess then add borderpenalty add stoppenalty calmingpenalty else 1000000"""
+        } else {
+            """assign borderpenalty = if and avoid_borders barrier=border_control then 10000 else 0
+assign initialcost = if motoaccess then borderpenalty else 1000000"""
+        }
+
+        return """$PROFILE_MARKER
 # $description
 ---context:global
 assign validForCars = true
@@ -143,9 +215,7 @@ assign downhillcost = 0
 assign uphillcost = 0
 
 ---context:way
-assign turncost = if junction=roundabout then 0 else $turnCost
-assign initialclassifier = if route=ferry then 1 else 0
-assign initialcost = if route=ferry then 5000 else 0
+$wayUrbanHeader
 
 assign isunpavedsurface =
   or surface=mud|sand|rock|clay|stone|pebblestone|cobblestone|wood|grass_paver
@@ -153,7 +223,7 @@ assign isunpavedsurface =
      highway=track|path|bridleway|cycleway|footway|pedestrian|steps
 
 assign defaultaccess =
-  if access= then not motorroad=yes
+  if access= then $defaultAccessExpr
   else if access=private|no|agricultural then false
   else true
 
@@ -186,16 +256,7 @@ assign costfactor
   else min 9999
   add max onewaypenalty accesspenalty
   add ( if surface=unpaved|gravel|fine_gravel|compacted|dirt|earth|ground|grass then 45.0 else 0 )
-  if highway=motorway|motorway_link then $motorwayCost
-  else if highway=trunk|trunk_link then $trunkCost
-  else if highway=primary|primary_link then $primaryCost
-  else if highway=secondary|secondary_link then $secondaryCost
-  else if highway=tertiary|tertiary_link then $tertiaryCost
-  else if highway=unclassified then $unclassifiedCost
-  else if highway=residential|living_street then $residentialCost
-  else if highway=service then $serviceCost
-  else if route=ferry then ( if allow_ferries then 5.0 else 10000 )
-  else 10.0
+$highwayCostBlock
 
 assign priorityclassifier =
   if highway=motorway|motorway_link then 30
@@ -224,9 +285,9 @@ assign motoaccess =
     else not motor_vehicle=private|no
   )
   else not motorcycle=private|no
-assign borderpenalty = if and avoid_borders barrier=border_control then 10000 else 0
-assign initialcost = if motoaccess then borderpenalty else 1000000
+$nodeInitialCostBlock
 """
+    }
 
     private fun buildAdventureOffroadBrf(
         description: String,
@@ -360,7 +421,7 @@ assign borderpenalty = if and avoid_borders barrier=border_control then 10000 el
 assign initialcost = if offroadaccess then borderpenalty else 1000000
 """
 
-    const val KURVE_TWISTY_BRF = """# KURVE_PROFILE_V8
+    const val KURVE_TWISTY_BRF = """# KURVE_PROFILE_V9
 # KurveCounter Twisty Motorcycle Profile (avoid_motorways = true, vmax 85 km/h)
 ---context:global
 assign validForCars = true
@@ -457,7 +518,7 @@ assign borderpenalty = if and avoid_borders barrier=border_control then 10000 el
 assign initialcost = if motoaccess then borderpenalty else 1000000
 """
 
-    const val KURVE_OFFROAD_BRF = """# KURVE_PROFILE_V8
+    const val KURVE_OFFROAD_BRF = """# KURVE_PROFILE_V9
 # KurveCounter Offroad / Enduro / Gravel Profile (avoid_unpaved = false, SRTM elevation)
 ---context:global
 assign validForCars = true
@@ -563,7 +624,7 @@ assign borderpenalty = if and avoid_borders barrier=border_control then 10000 el
 assign initialcost = if offroadaccess then borderpenalty else 1000000
 """
 
-    const val KURVE_MOTO_FAST_BRF = """# KURVE_PROFILE_V8
+    const val KURVE_MOTO_FAST_BRF = """# KURVE_PROFILE_V9
 # KurveCounter Fast Motorcycle Touring Profile (avoid_motorways = false, vmax 120 km/h)
 ---context:global
 assign validForCars = true
@@ -583,9 +644,10 @@ assign downhillcost = 0
 assign uphillcost = 0
 
 ---context:way
-assign turncost = if junction=roundabout then 0 else 30
+assign isurban = or maxspeed=10|20|30|40|50|60|urban highway=residential|living_street
+assign turncost = if junction=roundabout then 0 else if isurban then 180 else 110
 assign initialclassifier = if route=ferry then 1 else 0
-assign initialcost = if route=ferry then 5000 else 0
+assign initialcost = if route=ferry then 5000 else if highway=residential|living_street|service then 260 else 0
 
 assign defaultaccess =
   if access= then true
@@ -618,16 +680,30 @@ assign costfactor
   else if highway=track|path|bridleway|cycleway|footway|pedestrian|steps then 10000
   else min 9999
   add max onewaypenalty accesspenalty
-  if highway=motorway|motorway_link then 1.0
-  else if highway=trunk|trunk_link then 1.0
-  else if highway=primary|primary_link then 1.05
-  else if highway=secondary|secondary_link then 1.2
-  else if highway=tertiary|tertiary_link then 1.45
-  else if highway=unclassified then 1.8
-  else if highway=residential|living_street then 2.8
-  else if highway=service then 4.5
-  else if route=ferry then ( if allow_ferries then 5.0 else 10000 )
-  else 10.0
+  if isurban then (
+    if highway=motorway|motorway_link then 1.0
+    else if highway=trunk|trunk_link then 1.05
+    else if highway=primary|primary_link then 1.15
+    else if highway=secondary|secondary_link then 1.6
+    else if highway=tertiary|tertiary_link then 2.5
+    else if highway=unclassified then 3.8
+    else if highway=residential|living_street then 6.5
+    else if highway=service then 7.5
+    else if route=ferry then ( if allow_ferries then 5.0 else 10000 )
+    else 10.0
+  )
+  else (
+    if highway=motorway|motorway_link then 1.0
+    else if highway=trunk|trunk_link then 1.0
+    else if highway=primary|primary_link then 1.05
+    else if highway=secondary|secondary_link then 1.2
+    else if highway=tertiary|tertiary_link then 1.45
+    else if highway=unclassified then 1.8
+    else if highway=residential|living_street then 2.8
+    else if highway=service then 4.5
+    else if route=ferry then ( if allow_ferries then 5.0 else 10000 )
+    else 10.0
+  )
 
 assign priorityclassifier =
   if highway=motorway|motorway_link then 30
@@ -657,10 +733,12 @@ assign motoaccess =
   )
   else not motorcycle=private|no
 assign borderpenalty = if and avoid_borders barrier=border_control then 10000 else 0
-assign initialcost = if motoaccess then borderpenalty else 1000000
+assign stoppenalty = if highway=traffic_signals then 45 else if highway=stop then 36 else 0
+assign calmingpenalty = if traffic_calming=bump|hump|table|cushion|choker|chicane then 45 else 0
+assign initialcost = if motoaccess then add borderpenalty add stoppenalty calmingpenalty else 1000000
 """
 
-    const val KURVE_NO_ENDURO_BRF = """# KURVE_PROFILE_V8
+    const val KURVE_NO_ENDURO_BRF = """# KURVE_PROFILE_V9
 # KurveCounter Strictly Paved Motorcycle Profile (zero gravel/offroad)
 ---context:global
 assign validForCars = true
@@ -762,7 +840,7 @@ assign borderpenalty = if and avoid_borders barrier=border_control then 10000 el
 assign initialcost = if motoaccess then borderpenalty else 1000000
 """
 
-    const val KURVE_MOSTLY_ENDURO_BRF = """# KURVE_PROFILE_V8
+    const val KURVE_MOSTLY_ENDURO_BRF = """# KURVE_PROFILE_V9
 # KurveCounter Mostly OffRoad Profile (aggressively prefers gravel/tracks/trails, avoids highways/asphalt)
 ---context:global
 assign validForCars = true
@@ -870,7 +948,7 @@ assign borderpenalty = if and avoid_borders barrier=border_control then 10000 el
 assign initialcost = if offroadaccess then borderpenalty else 1000000
 """
 
-    const val KURVE_SCENIC_BRF = """# KURVE_PROFILE_V8
+    const val KURVE_SCENIC_BRF = """# KURVE_PROFILE_V9
 # KurveCounter Scenic Motorcycle Profile (avoid_motorways = true, scenic backroads)
 ---context:global
 assign validForCars = true
@@ -972,29 +1050,40 @@ assign initialcost = if motoaccess then borderpenalty else 1000000
         avoidMotorways = false,
         maxSpeed = 125,
         bikerPower = 35000,
-        turnCost = 20,
+        turnCost = 110,
         motorwayCost = "1.0",
-        trunkCost = "1.1",
-        primaryCost = "1.3",
+        trunkCost = "1.05",
+        primaryCost = "1.2",
         secondaryCost = "1.8",
-        tertiaryCost = "2.45",
-        unclassifiedCost = "3.55",
-        residentialCost = "5.0"
+        tertiaryCost = "2.6",
+        unclassifiedCost = "4.0",
+        residentialCost = "6.5",
+        allowMotorroad = true,
+        cityFastEscape = true,
+        urbanTurnCost = 180,
+        urbanResidentialEntryCost = 260,
+        urbanStopNodePenalty = 45
     )
 
     val KURVE_ROAD_TOURING_BRF: String = buildStrictRoadBrf(
         description = "KurveCounter Strictly Paved Touring Flow Profile",
-        avoidMotorways = true,
+        avoidMotorways = false,
         maxSpeed = 105,
         bikerPower = 26000,
-        turnCost = 25,
-        motorwayCost = "4.8",
-        trunkCost = "1.15",
+        turnCost = 95,
+        motorwayCost = "2.1",
+        trunkCost = "1.05",
         primaryCost = "1.0",
-        secondaryCost = "1.1",
-        tertiaryCost = "1.9",
-        unclassifiedCost = "2.75",
-        residentialCost = "4.8"
+        secondaryCost = "1.15",
+        tertiaryCost = "2.0",
+        unclassifiedCost = "3.0",
+        residentialCost = "6.2",
+        allowMotorroad = true,
+        cityFastEscape = true,
+        urbanTurnCost = 170,
+        urbanResidentialEntryCost = 250,
+        urbanStopNodePenalty = 45,
+        allowUrbanExpressway = true
     )
 
     val KURVE_ROAD_CURVY_BRF: String = buildStrictRoadBrf(
@@ -1009,7 +1098,13 @@ assign initialcost = if motoaccess then borderpenalty else 1000000
         secondaryCost = "1.05",
         tertiaryCost = "1.0",
         unclassifiedCost = "1.3",
-        residentialCost = "3.55"
+        residentialCost = "3.55",
+        allowMotorroad = true,
+        cityFastEscape = true,
+        urbanTurnCost = 160,
+        urbanResidentialEntryCost = 220,
+        urbanStopNodePenalty = 40,
+        allowUrbanExpressway = true
     )
 
     val KURVE_ROAD_EXTRA_CURVY_BRF: String = buildStrictRoadBrf(
@@ -1024,7 +1119,13 @@ assign initialcost = if motoaccess then borderpenalty else 1000000
         secondaryCost = "1.9",
         tertiaryCost = "1.06",
         unclassifiedCost = "1.0",
-        residentialCost = "5.6"
+        residentialCost = "5.6",
+        allowMotorroad = true,
+        cityFastEscape = true,
+        urbanTurnCost = 160,
+        urbanResidentialEntryCost = 220,
+        urbanStopNodePenalty = 40,
+        allowUrbanExpressway = true
     )
 
     val KURVE_ROAD_SCENIC_BRF: String = buildStrictRoadBrf(
@@ -1039,7 +1140,13 @@ assign initialcost = if motoaccess then borderpenalty else 1000000
         secondaryCost = "1.1",
         tertiaryCost = "1.0",
         unclassifiedCost = "1.15",
-        residentialCost = "4.35"
+        residentialCost = "4.35",
+        allowMotorroad = true,
+        cityFastEscape = true,
+        urbanTurnCost = 150,
+        urbanResidentialEntryCost = 200,
+        urbanStopNodePenalty = 35,
+        allowUrbanExpressway = true
     )
 
     val KURVE_ROAD_SCOOTER_BRF: String = buildStrictRoadBrf(
@@ -1055,7 +1162,9 @@ assign initialcost = if motoaccess then borderpenalty else 1000000
         tertiaryCost = "1.0",
         unclassifiedCost = "1.15",
         residentialCost = "1.35",
-        serviceCost = "2.5"
+        serviceCost = "2.5",
+        allowMotorroad = false,
+        cityFastEscape = false
     )
 
     val KURVE_ADVENTURE_MIX_BRF: String = buildAdventureOffroadBrf(

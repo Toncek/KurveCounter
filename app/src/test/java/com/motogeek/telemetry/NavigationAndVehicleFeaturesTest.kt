@@ -1653,7 +1653,7 @@ class NavigationAndVehicleFeaturesTest {
         assertTrue(mixedStyles.contains(RoutePreviewStyle.ADVENTURE))
         assertTrue(mixedStyles.contains(RoutePreviewStyle.GRAVEL_EXPLORER))
 
-        // 4. All 9 new .brf profiles exist, contain # KURVE_PROFILE_V8, and strict-road profiles penalize unpaved/track/path with 10000
+        // 4. All 9 new .brf profiles exist, contain # KURVE_PROFILE_V9, and strict-road profiles penalize unpaved/track/path with 10000
         val strictRoadBrfNames = listOf(
             "kurve-road-fast.brf",
             "kurve-road-touring.brf",
@@ -1671,7 +1671,7 @@ class NavigationAndVehicleFeaturesTest {
         for (name in allNewBrfNames) {
             val content = BrouterAssetInstaller.ALL_KURVE_BRF_PROFILES[name]
             assertNotNull("Missing profile $name in ALL_KURVE_BRF_PROFILES", content)
-            assertTrue("$name missing # KURVE_PROFILE_V8", content!!.contains("# KURVE_PROFILE_V8"))
+            assertTrue("$name missing # KURVE_PROFILE_V9", content!!.contains("# KURVE_PROFILE_V9"))
         }
         for (name in strictRoadBrfNames) {
             val content = BrouterAssetInstaller.ALL_KURVE_BRF_PROFILES.getValue(name)
@@ -2060,11 +2060,11 @@ class NavigationAndVehicleFeaturesTest {
 
     @Test
     fun testBrouterProfilesContainV5MarkerAndAvoidBorders() {
-        assertTrue(BrouterAssetInstaller.KURVE_TWISTY_BRF.contains("# KURVE_PROFILE_V8"))
+        assertTrue(BrouterAssetInstaller.KURVE_TWISTY_BRF.contains("# KURVE_PROFILE_V9"))
         assertTrue(BrouterAssetInstaller.KURVE_TWISTY_BRF.contains("avoid_borders"))
         assertTrue(BrouterAssetInstaller.ALL_KURVE_BRF_PROFILES.isNotEmpty())
         for ((name, content) in BrouterAssetInstaller.ALL_KURVE_BRF_PROFILES) {
-            assertTrue("$name missing # KURVE_PROFILE_V8", content.contains("# KURVE_PROFILE_V8"))
+            assertTrue("$name missing # KURVE_PROFILE_V9", content.contains("# KURVE_PROFILE_V9"))
             assertTrue("$name missing avoid_borders", content.contains("avoid_borders"))
         }
     }
@@ -3149,7 +3149,7 @@ class NavigationAndVehicleFeaturesTest {
             val costsByProfile = mutableMapOf<String, Map<String, Float>>()
 
             for ((filename, content) in BrouterAssetInstaller.ALL_KURVE_BRF_PROFILES) {
-                assertTrue("$filename missing # KURVE_PROFILE_V8", content.contains("# KURVE_PROFILE_V8"))
+                assertTrue("$filename missing # KURVE_PROFILE_V9", content.contains("# KURVE_PROFILE_V9"))
                 val brfFile = File(tempDir, filename)
                 brfFile.writeText(content)
 
@@ -3198,6 +3198,135 @@ class NavigationAndVehicleFeaturesTest {
             val roadTouring = costsByProfile.getValue("kurve-road-touring.brf")
             assertTrue(roadTouring.getValue("primary") < roadTouring.getValue("unpavedTrack"))
             assertTrue(roadTouring.getValue("secondary") < roadTouring.getValue("unpavedTrack"))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun testUrbanFastEscapeMotorroadAndStopPenaltiesInBrouterProfiles() {
+        val lookupsFile = File("src/main/assets/brouter/profiles2/lookups.dat").takeIf { it.exists() }
+            ?: File("app/src/main/assets/brouter/profiles2/lookups.dat")
+        assertTrue("Missing lookups.dat at ${lookupsFile.absolutePath}", lookupsFile.exists())
+
+        val urbanFastEscapeProfiles = listOf(
+            "kurve-road-fast.brf",
+            "kurve-moto-fast.brf",
+            "kurve-road-touring.brf",
+            "kurve-road-curvy.brf",
+            "kurve-road-extra-curvy.brf",
+            "kurve-road-scenic.brf"
+        )
+
+        val tempDir = Files.createTempDirectory("brouter_urban_escape_test").toFile()
+        try {
+            fun evalWay(
+                wayCtx: btools.expressions.BExpressionContextWay,
+                vararg tags: Pair<String, String>
+            ): btools.expressions.BExpressionContextWay {
+                val data = wayCtx.createNewLookupData()
+                for ((k, v) in tags) {
+                    wayCtx.addLookupValue(k, v, data)
+                }
+                wayCtx.evaluate(false, wayCtx.encode(data))
+                return wayCtx
+            }
+
+            fun evalNodeInitialCost(
+                nodeCtx: btools.expressions.BExpressionContextNode,
+                vararg tags: Pair<String, String>
+            ): Float {
+                val data = nodeCtx.createNewLookupData()
+                for ((k, v) in tags) {
+                    nodeCtx.addLookupValue(k, v, data)
+                }
+                nodeCtx.evaluate(false, nodeCtx.encode(data))
+                return nodeCtx.initialcost
+            }
+
+            for (filename in urbanFastEscapeProfiles) {
+                val content = BrouterAssetInstaller.ALL_KURVE_BRF_PROFILES.getValue(filename)
+                assertTrue("$filename missing isurban", content.contains("isurban"))
+                assertFalse("$filename should allow motorroad=yes", content.contains("not motorroad=yes"))
+                assertTrue("$filename missing highway=traffic_signals", content.contains("highway=traffic_signals"))
+                assertTrue("$filename missing highway=stop", content.contains("highway=stop"))
+                assertTrue("$filename missing traffic_calming", content.contains("traffic_calming=bump|hump|table|cushion|choker|chicane"))
+
+                val brfFile = File(tempDir, filename)
+                brfFile.writeText(content)
+
+                val meta = btools.expressions.BExpressionMetaData()
+                val wayCtx = btools.expressions.BExpressionContextWay(meta)
+                val nodeCtx = btools.expressions.BExpressionContextNode(meta)
+                nodeCtx.setForeignContext(wayCtx)
+                meta.readMetaData(lookupsFile)
+                wayCtx.parseFile(brfFile, "global")
+                nodeCtx.parseFile(brfFile, "global")
+
+                // Urban turncost >= 150 and residential entry initialcost > 0
+                evalWay(wayCtx, "highway" to "primary", "maxspeed" to "50", "surface" to "asphalt")
+                assertTrue(
+                    "$filename urban turncost should be >= 150, was ${wayCtx.turncost}",
+                    wayCtx.turncost >= 150.0f
+                )
+                val urbanPrimaryCost = wayCtx.costfactor
+
+                evalWay(wayCtx, "highway" to "residential", "surface" to "asphalt")
+                assertTrue(
+                    "$filename residential turncost should be >= 150, was ${wayCtx.turncost}",
+                    wayCtx.turncost >= 150.0f
+                )
+                assertTrue(
+                    "$filename residential initialcost should be > 0, was ${wayCtx.initialcost}",
+                    wayCtx.initialcost > 0.0f
+                )
+                assertTrue(
+                    "$filename urban primary ($urbanPrimaryCost) should be cheaper than residential (${wayCtx.costfactor})",
+                    urbanPrimaryCost < wayCtx.costfactor
+                )
+
+                // Urban motorroad=yes expressway/trunk and rural primary motorroad=yes are allowed across all 6 profiles
+                evalWay(wayCtx, "highway" to "trunk", "motorroad" to "yes", "maxspeed" to "60", "surface" to "asphalt")
+                assertTrue(
+                    "$filename urban motorroad=yes trunk should be fast, cost was ${wayCtx.costfactor}",
+                    wayCtx.costfactor < 5.0f
+                )
+                evalWay(wayCtx, "highway" to "primary", "motorroad" to "yes", "surface" to "asphalt")
+                assertTrue(
+                    "$filename primary motorroad=yes should be allowed, cost was ${wayCtx.costfactor}",
+                    wayCtx.costfactor < 100.0f
+                )
+                if (filename == "kurve-road-fast.brf" ||
+                    filename == "kurve-moto-fast.brf" ||
+                    filename == "kurve-road-touring.brf"
+                ) {
+                    evalWay(wayCtx, "highway" to "motorway", "surface" to "asphalt")
+                    assertTrue(
+                        "$filename rural motorway should be allowed, cost was ${wayCtx.costfactor}",
+                        wayCtx.costfactor < 5.0f
+                    )
+                }
+
+                // Stop/signal/traffic_calming node penalties
+                assertTrue(evalNodeInitialCost(nodeCtx, "highway" to "traffic_signals") > 0.0f)
+                assertTrue(evalNodeInitialCost(nodeCtx, "highway" to "stop") > 0.0f)
+                assertTrue(evalNodeInitialCost(nodeCtx, "traffic_calming" to "bump") > 0.0f)
+            }
+
+            // Scooter profile must keep not motorroad=yes and omit isurban
+            val scooterContent = BrouterAssetInstaller.ALL_KURVE_BRF_PROFILES.getValue("kurve-road-scooter.brf")
+            assertTrue("kurve-road-scooter.brf must keep not motorroad=yes", scooterContent.contains("not motorroad=yes"))
+            assertFalse("kurve-road-scooter.brf must omit isurban", scooterContent.contains("isurban"))
+            val scooterBrfFile = File(tempDir, "kurve-road-scooter.brf").apply { writeText(scooterContent) }
+            val scooterMeta = btools.expressions.BExpressionMetaData()
+            val scooterWayCtx = btools.expressions.BExpressionContextWay(scooterMeta)
+            scooterMeta.readMetaData(lookupsFile)
+            scooterWayCtx.parseFile(scooterBrfFile, "global")
+            evalWay(scooterWayCtx, "highway" to "primary", "motorroad" to "yes", "surface" to "asphalt")
+            assertTrue(
+                "kurve-road-scooter.brf must block motorroad=yes, cost was ${scooterWayCtx.costfactor}",
+                scooterWayCtx.costfactor >= 9999.0f
+            )
         } finally {
             tempDir.deleteRecursively()
         }

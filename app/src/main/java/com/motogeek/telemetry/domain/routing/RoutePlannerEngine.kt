@@ -2,6 +2,7 @@ package com.motogeek.telemetry.domain.routing
 
 import android.content.Context
 import com.motogeek.telemetry.domain.poi.PoiResultItem
+import com.motogeek.telemetry.service.TelemetryPreferences
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -21,29 +22,42 @@ class RoutePlannerEngine(context: Context) {
     private val brouterEngine = BrouterRoutingEngine(context)
     private val carEngine = CarRoutingEngine(context)
     val borderDetector = BorderCrossingDetector(context)
+    private val telemetryPrefs = TelemetryPreferences(context)
+
+    private fun applyPreferredRoads(
+        waypoints: List<RouteWaypoint>,
+        enabled: Boolean
+    ): List<RouteWaypoint> {
+        if (!enabled || waypoints.size < 2) return waypoints
+        val preferred = telemetryPrefs.preferredRoads()
+        if (preferred.none { it.enabled }) return waypoints
+        return PreferredRoadHelper.injectPreferredRoadsIntoWaypoints(waypoints, preferred)
+    }
 
     suspend fun planMixedRoute(
         waypoints: List<RouteWaypoint>,
         defaultProfile: RoutingProfile,
         routeName: String = "Planned Route",
-        avoidBorders: Boolean = false
+        avoidBorders: Boolean = false,
+        applyPreferredRoads: Boolean = true
     ): Result<ComputedRoute> = withContext(Dispatchers.Default) {
         if (waypoints.size < 2) {
             return@withContext Result.failure(IllegalArgumentException("Need at least 2 waypoints"))
         }
+        val effectiveWaypoints = applyPreferredRoads(waypoints, applyPreferredRoads)
 
         // Check if all legs share the same profile
-        val legProfiles = (1 until waypoints.size).map { idx ->
-            RoutingProfile.fromCode(waypoints[idx].legProfileCode ?: defaultProfile.code)
+        val legProfiles = (1 until effectiveWaypoints.size).map { idx ->
+            RoutingProfile.fromCode(effectiveWaypoints[idx].legProfileCode ?: defaultProfile.code)
         }
         if (legProfiles.distinct().size == 1) {
             val singleProfile = legProfiles.first()
-            val singleRes = routeSegment(waypoints, singleProfile, routeName, avoidBorders = avoidBorders)
+            val singleRes = routeSegment(effectiveWaypoints, singleProfile, routeName, avoidBorders = avoidBorders)
             return@withContext if (singleRes.isSuccess) {
                 singleRes
             } else {
                 Result.success(
-                    attachBorderAnalysis(buildDirectBeelineRoute(waypoints, defaultProfile, routeName), waypoints)
+                    attachBorderAnalysis(buildDirectBeelineRoute(effectiveWaypoints, defaultProfile, routeName), effectiveWaypoints)
                 )
             }
         }
@@ -56,9 +70,9 @@ class RoutePlannerEngine(context: Context) {
         var totalDuration = 0L
         var totalElevationGain = 0.0
 
-        for (i in 0 until waypoints.size - 1) {
-            val from = waypoints[i]
-            val to = waypoints[i + 1]
+        for (i in 0 until effectiveWaypoints.size - 1) {
+            val from = effectiveWaypoints[i]
+            val to = effectiveWaypoints[i + 1]
             val legProfile = RoutingProfile.fromCode(to.legProfileCode ?: defaultProfile.code)
             val legRes = routeSegment(
                 waypoints = listOf(from, to),
@@ -68,7 +82,7 @@ class RoutePlannerEngine(context: Context) {
             )
             if (legRes.isFailure) {
                 return@withContext Result.success(
-                    attachBorderAnalysis(buildDirectBeelineRoute(waypoints, defaultProfile, routeName), waypoints)
+                    attachBorderAnalysis(buildDirectBeelineRoute(effectiveWaypoints, defaultProfile, routeName), effectiveWaypoints)
                 )
             }
             val leg = legRes.getOrThrow()
@@ -102,7 +116,7 @@ class RoutePlannerEngine(context: Context) {
                     }
                 }
             }
-            val lastLegIdx = waypoints.size - 2
+            val lastLegIdx = effectiveWaypoints.size - 2
             for (inst in leg.instructions) {
                 if (i > 0 && inst.turnType == "DEPART") continue
                 if (i < lastLegIdx && inst.turnType == "ARRIVE") continue
@@ -135,14 +149,14 @@ class RoutePlannerEngine(context: Context) {
             RouteTerrainClassifier.buildFallbackSegments(combinedPoints, defaultProfile)
         }
 
-        val borderAnalysis = borderDetector.analyzeRoute(combinedPoints, waypoints)
+        val borderAnalysis = borderDetector.analyzeRoute(combinedPoints, effectiveWaypoints)
 
         Result.success(
             ComputedRoute(
                 routeId = UUID.randomUUID().toString(),
                 name = routeName,
                 profileCode = defaultProfile.code,
-                waypoints = waypoints,
+                waypoints = effectiveWaypoints,
                 points = combinedPoints,
                 legs = legSummaries,
                 instructions = combinedInstructions,
@@ -169,13 +183,15 @@ class RoutePlannerEngine(context: Context) {
         style: RoutePreviewStyle,
         routeName: String = "Planned Route",
         scenicCandidates: List<PoiResultItem> = emptyList(),
-        avoidBorders: Boolean = false
+        avoidBorders: Boolean = false,
+        applyPreferredRoads: Boolean = true
     ): Result<ComputedRoute> = withContext(Dispatchers.Default) {
         if (waypoints.size < 2) {
             return@withContext Result.failure(IllegalArgumentException("Need at least 2 waypoints"))
         }
+        val effectiveWaypoints = applyPreferredRoads(waypoints, applyPreferredRoads)
 
-        val hasCarWaypoints = waypoints.any {
+        val hasCarWaypoints = effectiveWaypoints.any {
             it.legProfileCode == RoutingProfile.CAR_FASTEST.code ||
                 it.legProfileCode == RoutingProfile.CAR_SHORTEST.code
         }
@@ -186,9 +202,9 @@ class RoutePlannerEngine(context: Context) {
             style.profile
         }
         val brfOverride = if (targetProfile.usesBrouter) style.brfName else null
-        val allowedCountries = if (avoidBorders) domesticAllowedCountryCodes(waypoints) else null
+        val allowedCountries = if (avoidBorders) domesticAllowedCountryCodes(effectiveWaypoints) else null
 
-        var routeWaypoints = waypoints
+        var routeWaypoints = effectiveWaypoints
         var selectedScenicNames = emptyList<String>()
 
         if (style == RoutePreviewStyle.NICEST) {
@@ -199,9 +215,9 @@ class RoutePlannerEngine(context: Context) {
             } else {
                 scenicCandidates
             }
-            val chosenPois = selectScenicShapingPois(waypoints, eligibleCandidates)
+            val chosenPois = selectScenicShapingPois(effectiveWaypoints, eligibleCandidates)
             if (chosenPois.isNotEmpty()) {
-                routeWaypoints = insertScenicShapingWaypoints(waypoints, chosenPois)
+                routeWaypoints = insertScenicShapingWaypoints(effectiveWaypoints, chosenPois)
                 selectedScenicNames = chosenPois.map { it.name.ifBlank { it.localName } }.filter { it.isNotBlank() }
             }
         }
@@ -213,10 +229,10 @@ class RoutePlannerEngine(context: Context) {
             brfOverrideName = brfOverride,
             avoidBorders = avoidBorders
         )
-        if (res.isFailure && style == RoutePreviewStyle.NICEST && routeWaypoints !== waypoints) {
+        if (res.isFailure && style == RoutePreviewStyle.NICEST && routeWaypoints !== effectiveWaypoints) {
             selectedScenicNames = emptyList()
             res = routeSegment(
-                waypoints = waypoints,
+                waypoints = effectiveWaypoints,
                 profile = targetProfile,
                 name = routeName,
                 brfOverrideName = brfOverride,
@@ -317,18 +333,20 @@ class RoutePlannerEngine(context: Context) {
         scenicCandidates: List<PoiResultItem> = emptyList(),
         bikeTypes: Set<MotorbikeType> = emptySet(),
         isCar: Boolean = false,
-        avoidBorders: Boolean = false
+        avoidBorders: Boolean = false,
+        applyPreferredRoads: Boolean = true
     ): Result<List<ComputedRoute>> = withContext(Dispatchers.Default) {
         if (waypoints.size < 2) {
             return@withContext Result.failure(IllegalArgumentException("Need at least 2 waypoints"))
         }
+        val effectiveWaypoints = applyPreferredRoads(waypoints, applyPreferredRoads)
         val safeMax = maxOptions.coerceAtLeast(1)
         val previewStyles = if (bikeTypes.isNotEmpty() || isCar) {
             stylesForMotorbikeTypes(bikeTypes, isCar)
         } else {
             buildPreviewStyles(primaryProfile)
         }
-        val allowedCountries = if (avoidBorders) domesticAllowedCountryCodes(waypoints) else null
+        val allowedCountries = if (avoidBorders) domesticAllowedCountryCodes(effectiveWaypoints) else null
 
         val primaryTopRoutes = mutableListOf<ComputedRoute>()
         val primaryExtraCarAlts = mutableListOf<ComputedRoute>()
@@ -338,12 +356,12 @@ class RoutePlannerEngine(context: Context) {
         coroutineScope {
             val primaryCustomJob = when {
                 !primaryProfile.usesBrouter -> async {
-                    val carRes = carEngine.computeRouteAlternatives(waypoints, primaryProfile, routeName)
+                    val carRes = carEngine.computeRouteAlternatives(effectiveWaypoints, primaryProfile, routeName)
                     if (avoidBorders && allowedCountries != null && carRes.isSuccess) {
-                        val analyzed = carRes.getOrThrow().map { attachBorderAnalysis(it, waypoints) }
+                        val analyzed = carRes.getOrThrow().map { attachBorderAnalysis(it, effectiveWaypoints) }
                         if (analyzed.none { it.borderAnalysis?.crossesBorder == false }) {
                             val brouterFallback = routeSegment(
-                                waypoints = waypoints,
+                                waypoints = effectiveWaypoints,
                                 profile = primaryProfile,
                                 name = routeName,
                                 avoidBorders = true
@@ -361,7 +379,7 @@ class RoutePlannerEngine(context: Context) {
                     }
                 }
                 primaryProfile == RoutingProfile.BICYCLE_TREKKING -> async {
-                    routeSegment(waypoints, primaryProfile, routeName, avoidBorders = avoidBorders).map { listOf(it) }
+                    routeSegment(effectiveWaypoints, primaryProfile, routeName, avoidBorders = avoidBorders).map { listOf(it) }
                 }
                 else -> null
             }
@@ -369,11 +387,12 @@ class RoutePlannerEngine(context: Context) {
             val styleJobs = previewStyles.map { style ->
                 async {
                     style to planRouteForStyle(
-                        waypoints = waypoints,
+                        waypoints = effectiveWaypoints,
                         style = style,
                         routeName = routeName,
                         scenicCandidates = scenicCandidates,
-                        avoidBorders = avoidBorders
+                        avoidBorders = avoidBorders,
+                        applyPreferredRoads = false
                     )
                 }
             }
@@ -431,7 +450,7 @@ class RoutePlannerEngine(context: Context) {
                     primaryProfile != RoutingProfile.BICYCLE_TREKKING
             }
             val secondPassError = runDistinctnessSecondPass(
-                waypoints = waypoints,
+                waypoints = effectiveWaypoints,
                 routeName = routeName,
                 previewStyles = previewStyles,
                 isStrictRoadMode = isStrictRoadMode,
@@ -447,7 +466,7 @@ class RoutePlannerEngine(context: Context) {
         }
 
         if (distinct.size < 2 && primaryProfile.usesBrouter) {
-            val osrmRes = carEngine.computeZeroKeyOsrmAlternatives(waypoints, primaryProfile, routeName)
+            val osrmRes = carEngine.computeZeroKeyOsrmAlternatives(effectiveWaypoints, primaryProfile, routeName)
             if (osrmRes.isSuccess) {
                 val osrmExtras = osrmRes.getOrThrow().map {
                     enrichRoute(it, primaryProfile, style = null, scenicCandidates = scenicCandidates)
@@ -465,7 +484,7 @@ class RoutePlannerEngine(context: Context) {
 
         if (distinct.isEmpty()) {
             return@withContext Result.success(
-                listOf(attachBorderAnalysis(buildDirectBeelineRoute(waypoints, primaryProfile, routeName), waypoints))
+                listOf(attachBorderAnalysis(buildDirectBeelineRoute(effectiveWaypoints, primaryProfile, routeName), effectiveWaypoints))
             )
         }
         val sortedOptions = if (avoidBorders) {

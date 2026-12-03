@@ -107,6 +107,8 @@ import com.motogeek.telemetry.domain.routing.ComputedRoute
 import com.motogeek.telemetry.domain.routing.GeoUtils
 import com.motogeek.telemetry.domain.routing.MotorbikeType
 import com.motogeek.telemetry.domain.routing.PlannedRoute
+import com.motogeek.telemetry.domain.routing.PreferredRoadHelper
+import com.motogeek.telemetry.domain.routing.PuzzleState
 import com.motogeek.telemetry.domain.routing.RoundtripDirection
 import com.motogeek.telemetry.domain.routing.RoundtripEndGoal
 import com.motogeek.telemetry.domain.routing.RoundtripOption
@@ -114,12 +116,14 @@ import com.motogeek.telemetry.domain.routing.RoundtripStyle
 import com.motogeek.telemetry.domain.routing.RouteLeg
 import com.motogeek.telemetry.domain.routing.RoutePlannerEngine
 import com.motogeek.telemetry.domain.routing.RoutePreviewStyle
+import com.motogeek.telemetry.domain.routing.RoutePuzzleEngine
 import com.motogeek.telemetry.domain.routing.RouteStop
 import com.motogeek.telemetry.domain.routing.RouteStopCategory
 import com.motogeek.telemetry.domain.routing.RouteStopTriggerType
 import com.motogeek.telemetry.domain.routing.RouteTerrainType
 import com.motogeek.telemetry.domain.routing.RouteWaypoint
 import com.motogeek.telemetry.domain.routing.RoutingProfile
+import com.motogeek.telemetry.domain.routing.SavedRouteHelper
 import com.motogeek.telemetry.domain.telemetry.GpxTelemetryCodec
 import com.motogeek.telemetry.service.BackgroundDownloadService
 import com.motogeek.telemetry.service.DistanceUnit
@@ -137,6 +141,9 @@ import com.motogeek.telemetry.ui.map.MapTopOverlayUiState
 import com.motogeek.telemetry.ui.map.MapTopOverlays
 import com.motogeek.telemetry.ui.map.maneuverIcon
 import com.motogeek.telemetry.ui.map.parseHexColorSafe
+import com.motogeek.telemetry.ui.planner.PreferredRoadsSheet
+import com.motogeek.telemetry.ui.planner.SaveRouteSheetDialog
+import com.motogeek.telemetry.ui.planner.UnifiedSavedRoutesSheet
 import com.motogeek.telemetry.ui.theme.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -176,7 +183,14 @@ private data class SelectedMapTarget(
     val latestReviewText: String? = null,
     val savedWaypointId: String? = null,
     val wikipediaTag: String? = null,
-    val sourcePoi: PoiResultItem? = null
+    val sourcePoi: PoiResultItem? = null,
+    val isLongPressPin: Boolean = false
+)
+
+private data class SaveRouteDraft(
+    val route: ComputedRoute,
+    val initialName: String,
+    val initialNote: String
 )
 
 @OptIn(ExperimentalMaterial3WindowSizeClassApi::class, ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -203,6 +217,10 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
     val routingStatus by BrouterSegmentManager.routingStatus.collectAsState()
     val savedWaypoints by viewModel.savedWaypoints.collectAsState()
     val homeWaypoint by viewModel.homeWaypoint.collectAsState()
+    val savedRoutes by viewModel.plannedRoutes.collectAsState()
+    val preferredRoads = remember(settings.preferredRoadsJson) {
+        TelemetryPreferences.parsePreferredRoads(settings.preferredRoadsJson)
+    }
 
     var is3dFollow by remember { mutableStateOf(false) }
     // Map must NOT always center: start in free-pan unless actively navigating; drop immediately on gesture!
@@ -213,6 +231,12 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
     var showMapConfigSheet by remember { mutableStateOf(false) }
     var showToolsMenu by remember { mutableStateOf(false) }
     var showFavoritesSheet by remember { mutableStateOf(false) }
+    var showSavedRoutesSheet by remember { mutableStateOf(false) }
+    var showPreferredRoadsSheet by remember { mutableStateOf(false) }
+    var saveRouteDraft by remember { mutableStateOf<SaveRouteDraft?>(null) }
+    var isSavingPreferredRoad by remember { mutableStateOf(false) }
+    var puzzleModeEnabled by remember { mutableStateOf(false) }
+    var puzzleState by remember { mutableStateOf<PuzzleState?>(null) }
     var showInNavSearch by remember { mutableStateOf(false) }
     var poiInitialQuery by remember { mutableStateOf("fuel") }
     var cameraCommand by remember { mutableStateOf<MapCameraCommand?>(null) }
@@ -510,7 +534,10 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
     }
 
     BackHandler(
-        enabled = showPoiSheet ||
+        enabled = saveRouteDraft != null ||
+            showSavedRoutesSheet ||
+            showPreferredRoadsSheet ||
+            showPoiSheet ||
             showMapConfigSheet ||
             showRoadTripDetailsSheet ||
             showNearbyTripsSheet ||
@@ -519,6 +546,9 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
             selectedTarget != null
     ) {
         when {
+            saveRouteDraft != null -> saveRouteDraft = null
+            showSavedRoutesSheet -> showSavedRoutesSheet = false
+            showPreferredRoadsSheet -> showPreferredRoadsSheet = false
             showPoiSheet -> showPoiSheet = false
             showMapConfigSheet -> showMapConfigSheet = false
             showRoadTripDetailsSheet -> showRoadTripDetailsSheet = false
@@ -1029,6 +1059,11 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
         }
     }
 
+    fun clearPuzzleSession() {
+        puzzleModeEnabled = false
+        puzzleState = null
+    }
+
     fun recomputePreviewForBikeTypes(
         newTypes: Set<MotorbikeType>,
         avoidBordersOverride: Boolean = settings.avoidBorderCrossings
@@ -1059,6 +1094,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                 if (res.isSuccess) {
                     val options = res.getOrThrow()
                     if (options.isNotEmpty()) {
+                        clearPuzzleSession()
                         previewRoutes = options
                         selectedPreviewRouteId = options.first().routeId
                         userHasManuallyMovedMap = true
@@ -1143,6 +1179,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                 if (res.isSuccess) {
                     val options = res.getOrThrow()
                     if (options.isNotEmpty()) {
+                        clearPuzzleSession()
                         val firstOpt = options.first()
                         activeRoundtripOptions = options
                         previewRoutes = options.map { it.route }
@@ -1314,6 +1351,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                 if (res.isSuccess) {
                     val options = res.getOrThrow()
                     if (options.isNotEmpty()) {
+                        clearPuzzleSession()
                         previewRoutes = options
                         selectedPreviewRouteId = options.first().routeId
                         selectedTarget = null
@@ -1404,9 +1442,10 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
         recomputePreviewForBikeTypes(activeBikeTypes)
     }
 
-    fun onMapTapPin(lat: Double, lon: Double) {
+    fun onMapTapPin(lat: Double, lon: Double, isLongPress: Boolean = false) {
         showPoiResultsList = false
         pendingPreviewStop = null
+        clearPuzzleSession()
         previewRoutes = emptyList()
         selectedPreviewRouteId = null
         if (!navState.isNavigating) {
@@ -1425,7 +1464,8 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
             title = if (isSk) "Vybraný bod" else "Dropped Pin",
             subtitle = coordsLabel,
             distanceLabel = distLabel,
-            category = MapPinCategory.GENERIC_PIN
+            category = MapPinCategory.GENERIC_PIN,
+            isLongPressPin = isLongPress
         )
         scope.launch {
             val resolvedName = viewModel.osmFreeSearchClient.reverseGeocode(lat, lon)
@@ -1440,6 +1480,92 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                 }
             }
         }
+    }
+
+    fun recomputePreferredPreviewIfNeeded() {
+        if (previewRoutes.isNotEmpty() && activeRoundtripOptions.isEmpty() && previewTargetWaypoints.size >= 2) {
+            recomputePreviewForBikeTypes(activeBikeTypes)
+        }
+    }
+
+    fun savePreferredRoadAt(lat: Double, lon: Double, fallbackTitle: String) {
+        if (isSavingPreferredRoad) return
+        isSavingPreferredRoad = true
+        scope.launch {
+            val savedRoad = try {
+                val fetched = runCatching {
+                    viewModel.osmFreeSearchClient.fetchRoadSegmentBetweenCrossings(lat, lon)
+                }.getOrNull()
+                fetched ?: run {
+                    val previewPiece = if (previewRoutes.isNotEmpty()) {
+                        val clickedRoute = RoutePuzzleEngine.findNearestRouteAtTap(
+                            routes = previewRoutes,
+                            preferredExcludeRouteId = null,
+                            tapLat = lat,
+                            tapLon = lon,
+                            maxDistanceMeters = 250.0
+                        )
+                        val piece = clickedRoute?.let {
+                            RoutePuzzleEngine.extractPieceAtTap(
+                                clickedRoute = it,
+                                referenceRoutes = previewRoutes,
+                                tapLat = lat,
+                                tapLon = lon
+                            )
+                        }
+                        piece?.let {
+                            PreferredRoadHelper.buildFromPreviewSegment(
+                                name = fallbackTitle.ifBlank { it.sourceLabel },
+                                points = it.points
+                            )
+                        }
+                    } else {
+                        null
+                    }
+                    previewPiece ?: PreferredRoadHelper.buildOfflineAnchor(
+                        lat = lat,
+                        lon = lon,
+                        name = fallbackTitle.ifBlank { "Preferred Road" }
+                    )
+                }
+            } finally {
+                isSavingPreferredRoad = false
+            }
+
+            viewModel.addPreferredRoad(savedRoad)
+            pendingPreviewStop = null
+            selectedTarget = null
+            recomputePreferredPreviewIfNeeded()
+
+            val result = snackbarHostState.showSnackbar(
+                message = appLang.pick(
+                    "Always use: ${savedRoad.name}",
+                    "Vždy použiť: ${savedRoad.name}",
+                    "ใช้เสมอ: ${savedRoad.name}"
+                ),
+                actionLabel = appLang.pick("Undo", "Späť", "เลิกทำ"),
+                duration = SnackbarDuration.Short
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                viewModel.removePreferredRoad(savedRoad.id)
+                recomputePreferredPreviewIfNeeded()
+            }
+        }
+    }
+
+    fun openSaveRouteDraft(route: ComputedRoute, roundtripPlanned: PlannedRoute? = null) {
+        val matchingRoundtrip = roundtripPlanned
+            ?: activeRoundtripOptions.firstOrNull { it.route.routeId == route.routeId }?.plannedRoute
+        val suggestedName = SavedRouteHelper.suggestDefaultRouteName(
+            route = route,
+            roundtripTitle = matchingRoundtrip?.title
+        )
+        val suggestedNote = SavedRouteHelper.suggestRoundtripNote(matchingRoundtrip)
+        saveRouteDraft = SaveRouteDraft(
+            route = route,
+            initialName = suggestedName,
+            initialNote = suggestedNote
+        )
     }
 
     val routeWaypoints = remember(navState.waypoints) {
@@ -1461,6 +1587,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
         bikeTypePreviewJob?.cancel()
         pendingPreviewStop = null
         showRoadTripDetailsSheet = false
+        clearPuzzleSession()
         viewModel.startNavigation(selectedOption)
         previewRoutes = emptyList()
         selectedPreviewRouteId = null
@@ -1586,7 +1713,9 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                 followUser = followUser,
                 showToolsMenu = showToolsMenu,
                 is3dFollow = is3dFollow,
-                hasRoundtripActive = activeRoundtripOptions.isNotEmpty()
+                hasRoundtripActive = activeRoundtripOptions.isNotEmpty(),
+                savedRoutesCount = savedRoutes.count { !it.isDeleted },
+                preferredRoadsCount = preferredRoads.count { it.enabled }
             ),
             actions = MapTopOverlayActions(
                 onToggleInNavSearch = {
@@ -1640,6 +1769,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                     userHasManuallyMovedMap = true
                     showPoiResultsList = false
                     showInNavSearch = false
+                    clearPuzzleSession()
                     previewRoutes = emptyList()
                     selectedPreviewRouteId = null
                     if (!navState.isNavigating) {
@@ -1708,6 +1838,14 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                     nearbyTripOrigin = null
                     nearbyTripOriginLabel = null
                     showNearbyTripsSheet = true
+                },
+                onOpenSavedRoutes = {
+                    showToolsMenu = false
+                    showSavedRoutesSheet = true
+                },
+                onOpenPreferredRoads = {
+                    showToolsMenu = false
+                    showPreferredRoadsSheet = true
                 },
                 onOffRouteAction = { action ->
                     viewModel.navigationController.handleOffRouteAction(action, curLat, curLon)
@@ -1880,14 +2018,59 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                         }
                     }
 
-                    if (hasRichPills) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val preferredGold = if (overlayPalette.isDayMap) Color(0xFFB45309) else Color(0xFFFFD54F)
+                        Surface(
+                            onClick = {
+                                savePreferredRoadAt(
+                                    lat = target.latitude,
+                                    lon = target.longitude,
+                                    fallbackTitle = target.title
+                                )
+                            },
+                            enabled = !isSavingPreferredRoad,
+                            color = preferredGold.copy(alpha = 0.16f),
+                            border = BorderStroke(
+                                width = if (target.isLongPressPin) 1.25.dp else 1.dp,
+                                color = preferredGold.copy(alpha = 0.8f)
+                            ),
+                            shape = RoundedCornerShape(8.dp)
                         ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                if (isSavingPreferredRoad) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(12.dp),
+                                        strokeWidth = 1.5.dp,
+                                        color = preferredGold
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Default.AltRoute,
+                                        contentDescription = null,
+                                        tint = preferredGold,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                }
+                                Text(
+                                    text = tr("Use This Road", "Použiť túto cestu", "ใช้ถนนนี้"),
+                                    color = preferredGold,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                        if (hasRichPills) {
                             target.rating?.let { ratingVal ->
                                 val countSuffix = target.userRatingCount?.takeIf { it > 0 }?.let { " ($it)" }.orEmpty()
                                 Surface(
@@ -2188,6 +2371,33 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                 loadingExtraStyleCode = loadingExtraStyleCode,
                 activeRoundtripOptions = activeRoundtripOptions,
                 isGeneratingRoundtrips = isGeneratingRoundtrips,
+                puzzleModeEnabled = puzzleModeEnabled,
+                puzzlePiecesCount = puzzleState?.pieces?.size ?: 0,
+                puzzleComposedRoute = puzzleState?.composedRoute,
+                onTogglePuzzleMode = {
+                    if (puzzleModeEnabled) {
+                        clearPuzzleSession()
+                    } else {
+                        val base = selectedPreviewRoute ?: previewRoutes.firstOrNull()
+                        if (base != null && previewRoutes.size >= 2) {
+                            puzzleState = RoutePuzzleEngine.startSession(
+                                baseRoute = base,
+                                sourceRoutes = previewRoutes
+                            )
+                            puzzleModeEnabled = true
+                        }
+                    }
+                },
+                onUndoPuzzlePiece = {
+                    puzzleState?.let { current ->
+                        puzzleState = RoutePuzzleEngine.undoLastPiece(current)
+                    }
+                },
+                onResetPuzzle = {
+                    puzzleState?.let { current ->
+                        puzzleState = RoutePuzzleEngine.reset(current)
+                    }
+                },
                 onShuffleRoundtrips = {
                     val nextSeed = nearbyTripShuffleSeed + 1
                     launchNearbyRoundtrips(
@@ -2204,7 +2414,15 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                     )
                 },
                 onOpenRoadTripDetails = { showRoadTripDetailsSheet = true },
-                onSelectRoute = { selectPreviewRouteOption(it) },
+                onSelectRoute = { routeId ->
+                    selectPreviewRouteOption(routeId)
+                    if (puzzleModeEnabled) {
+                        val newBase = previewRoutes.firstOrNull { it.routeId == routeId }
+                        if (newBase != null) {
+                            puzzleState = RoutePuzzleEngine.startSession(newBase, previewRoutes)
+                        }
+                    }
+                },
                 onToggleBikeTypes = { next ->
                     viewModel.updateSettings {
                         it.setSelectedMotoTypes(next.map { t -> t.code }.toSet())
@@ -2251,6 +2469,9 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                                     val newRoute = res.getOrThrow()
                                     previewRoutes = previewRoutes + newRoute
                                     selectedPreviewRouteId = newRoute.routeId
+                                    if (puzzleModeEnabled) {
+                                        puzzleState = RoutePuzzleEngine.startSession(newRoute, previewRoutes)
+                                    }
                                 } else {
                                     snackbarHostState.showSnackbar(
                                         res.exceptionOrNull()?.message ?: appLang.pick("Route calculation failed", "Výpočet trasy zlyhal")
@@ -2262,6 +2483,9 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                         }
                     }
                 },
+                onSaveRoute = { routeToSave ->
+                    openSaveRouteDraft(routeToSave)
+                },
                 onStartNavigation = { selectedOption ->
                     startPreviewRouteNavigation(selectedOption)
                 },
@@ -2270,6 +2494,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                     bikeTypePreviewJob?.cancel()
                     pendingPreviewStop = null
                     showRoadTripDetailsSheet = false
+                    clearPuzzleSession()
                     previewRoutes = emptyList()
                     selectedPreviewRouteId = null
                     previewTargetWaypoints = emptyList()
@@ -2411,6 +2636,49 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                                     maxLines = 1
                                 )
                             }
+                        }
+
+                        val preferredGold = if (overlayPalette.isDayMap) Color(0xFFB45309) else Color(0xFFFFD54F)
+                        OutlinedButton(
+                            onClick = {
+                                savePreferredRoadAt(
+                                    lat = stop.latitude,
+                                    lon = stop.longitude,
+                                    fallbackTitle = stop.title
+                                )
+                            },
+                            enabled = !isSavingPreferredRoad,
+                            border = BorderStroke(1.dp, preferredGold.copy(alpha = 0.85f)),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = preferredGold.copy(alpha = 0.12f)
+                            ),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                        ) {
+                            if (isSavingPreferredRoad) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = preferredGold
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.AltRoute,
+                                    contentDescription = null,
+                                    tint = preferredGold,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = tr("Use This Road", "Použiť túto cestu", "ใช้ถนนนี้"),
+                                color = preferredGold,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp,
+                                maxLines = 1
+                            )
                         }
                     }
                 }
@@ -2639,20 +2907,34 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
             bearingDeg = liveState.bearingDeg,
             is3dFollow = is3dFollow,
             followUser = followUser,
-            routePoints = selectedPreviewRoute?.points ?: navState.routePoints,
+            routePoints = if (puzzleModeEnabled) {
+                puzzleState?.composedRoute?.points ?: selectedPreviewRoute?.points ?: navState.routePoints
+            } else {
+                selectedPreviewRoute?.points ?: navState.routePoints
+            },
             waypoints = if (previewRoutes.isNotEmpty() && previewTargetWaypoints.isNotEmpty()) previewTargetWaypoints else routeWaypoints,
             passiveOverlays = passiveOverlays,
             osmPoiPins = combinedMapPois,
             selectedPin = (pendingPreviewStop ?: selectedTarget)?.let { it.latitude to it.longitude },
             selectedPinCategory = (pendingPreviewStop ?: selectedTarget)?.category ?: MapPinCategory.GENERIC_PIN,
             isPoiFilterActive = isPoiFilterActive,
-            routeTerrainSegments = selectedPreviewRoute?.terrainSegments ?: emptyList(),
+            routeTerrainSegments = if (puzzleModeEnabled) {
+                puzzleState?.composedRoute?.terrainSegments ?: selectedPreviewRoute?.terrainSegments ?: emptyList()
+            } else {
+                selectedPreviewRoute?.terrainSegments ?: emptyList()
+            },
             showTerrainColors = selectedPreviewRoute != null,
             outboundSplitPointIndex = selectedRoundtripOption?.plannedRoute?.outboundSplitPointIndex?.takeIf { it > 1 },
             isDirectBeelineRoute = isDirectBeelineRoute,
             directConnectorPoints = directConnectorPoints,
             previewRoutes = previewRoutes,
             selectedPreviewRouteId = selectedPreviewRoute?.routeId,
+            highlightedPuzzleSegments = if (puzzleModeEnabled) {
+                puzzleState?.pieces?.map { it.points }.orEmpty()
+            } else {
+                emptyList()
+            },
+            preferredRoadSegments = preferredRoads.filter { it.enabled }.map { it.points },
             cameraCommand = cameraCommand,
             showAttribution = false,
             onUserMapDrag = {
@@ -2670,6 +2952,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                 followUser = false
                 showPoiResultsList = false
                 showInNavSearch = false
+                clearPuzzleSession()
                 previewRoutes = emptyList()
                 selectedPreviewRouteId = null
                 if (!navState.isNavigating) {
@@ -2679,7 +2962,34 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                 selectedTarget = buildTargetFromPoi(poi)
             },
             onPreviewRouteClick = { selectPreviewRouteOption(it) },
-            onMapClick = { lat, lon -> onMapTapPin(lat, lon) },
+            onPreviewRouteTap = if (puzzleModeEnabled) { tappedRouteId, tapLat, tapLon ->
+                val currentPuzzle = puzzleState
+                val clickedRoute = previewRoutes.firstOrNull { it.routeId == tappedRouteId }
+                if (currentPuzzle != null && clickedRoute != null) {
+                    val piece = RoutePuzzleEngine.extractPieceAtTap(
+                        clickedRoute = clickedRoute,
+                        referenceRoutes = previewRoutes,
+                        tapLat = tapLat,
+                        tapLon = tapLon
+                    )
+                    if (piece != null) {
+                        val nextState = RoutePuzzleEngine.applyPiece(currentPuzzle, piece)
+                        puzzleState = nextState
+                        if (nextState.pieces.size > currentPuzzle.pieces.size) {
+                            scope.launch {
+                                snackbarHostState.showSnackbar(
+                                    appLang.pick(
+                                        "Added piece from ${piece.sourceLabel}",
+                                        "Pridaný úsek z ${piece.sourceLabel}",
+                                        "เพิ่มช่วงจาก ${piece.sourceLabel} แล้ว"
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            } else null,
+            onMapClick = { lat, lon -> onMapTapPin(lat, lon, isLongPress = false) },
             onMapLongClick = { lat, lon ->
                 if (previewRoutes.isNotEmpty()) {
                     val coordsLabel = String.format(Locale.US, "%.5f, %.5f", lat, lon)
@@ -2693,7 +3003,8 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                         title = if (isSk) "Nová zastávka" else "Via Stop",
                         subtitle = coordsLabel,
                         distanceLabel = distLabel,
-                        category = MapPinCategory.WAYPOINT
+                        category = MapPinCategory.WAYPOINT,
+                        isLongPressPin = true
                     )
                     scope.launch {
                         val resolvedName = viewModel.osmFreeSearchClient.reverseGeocode(lat, lon)
@@ -2709,7 +3020,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                         }
                     }
                 } else {
-                    onMapTapPin(lat, lon)
+                    onMapTapPin(lat, lon, isLongPress = true)
                 }
             }
         )
@@ -2972,10 +3283,148 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                 option = detailsOption,
                 distanceUnit = settings.distanceUnit,
                 overlayPalette = overlayPalette,
+                onSaveTrip = {
+                    openSaveRouteDraft(
+                        route = detailsOption.route,
+                        roundtripPlanned = detailsPlanned
+                    )
+                },
                 onStartNavigation = { startPreviewRouteNavigation(detailsOption.route) },
                 onDismiss = { showRoadTripDetailsSheet = false }
             )
         }
+    }
+
+    saveRouteDraft?.let { draft ->
+        val existingSavedId = remember(draft.route.routeId, savedRoutes) {
+            savedRoutes.firstOrNull { !it.isDeleted && it.routeId == draft.route.routeId }?.routeId
+        }
+        SaveRouteSheetDialog(
+            route = draft.route,
+            initialName = draft.initialName,
+            initialNote = draft.initialNote,
+            existingSavedId = existingSavedId,
+            distanceUnit = settings.distanceUnit,
+            altitudeUnit = settings.altitudeUnit,
+            onConfirmSave = { finalName, finalNote, overwriteExisting ->
+                val routeIdOverride = when {
+                    overwriteExisting && existingSavedId != null -> existingSavedId
+                    existingSavedId != null && !overwriteExisting -> UUID.randomUUID().toString()
+                    draft.route.routeId == RoutePuzzleEngine.USER_DEFINED_ROUTE_ID -> UUID.randomUUID().toString()
+                    else -> null
+                }
+                val prepared = SavedRouteHelper.prepareRouteForSave(
+                    route = draft.route,
+                    name = finalName,
+                    routeIdOverride = routeIdOverride,
+                    fallbackWaypoints = previewTargetWaypoints
+                )
+                viewModel.savePlannedRoute(
+                    route = prepared,
+                    vehicleProfile = activeVehicle?.resolvedProfileType()?.code ?: "MOTO_ROAD",
+                    note = finalNote
+                )
+                saveRouteDraft = null
+                scope.launch {
+                    snackbarHostState.showSnackbar(
+                        appLang.pick(
+                            "Saved route: ${prepared.name}",
+                            "Uložená trasa: ${prepared.name}",
+                            "บันทึกเส้นทางแล้ว: ${prepared.name}"
+                        )
+                    )
+                }
+            },
+            onDismiss = { saveRouteDraft = null }
+        )
+    }
+
+    if (showSavedRoutesSheet) {
+        UnifiedSavedRoutesSheet(
+            savedRoutes = savedRoutes,
+            distanceUnit = settings.distanceUnit,
+            altitudeUnit = settings.altitudeUnit,
+            primaryLoadLabel = tr("Preview", "Náhľad", "ดูตัวอย่าง"),
+            onLoadRoute = { entity ->
+                val decoded = SavedRouteHelper.decodeSavedRoute(entity)
+                clearPuzzleSession()
+                roundtripJob?.cancel()
+                bikeTypePreviewJob?.cancel()
+                activeRoundtripOptions = emptyList()
+                roundtripScenicStopPois = emptyList()
+                pendingPreviewStop = null
+                selectedTarget = null
+                showRoadTripDetailsSheet = false
+                previewRoutes = listOf(decoded.route)
+                selectedPreviewRouteId = decoded.route.routeId
+                previewTargetWaypoints = decoded.route.waypoints
+                previewTargetName = decoded.route.name
+                followUser = false
+                userHasManuallyMovedMap = true
+                fitPreviewRoutesCamera(
+                    options = listOf(decoded.route),
+                    fallbackPts = decoded.route.waypoints.map { it.latitude to it.longitude }
+                )
+                showSavedRoutesSheet = false
+            },
+            onNavigateRoute = { entity ->
+                val decoded = SavedRouteHelper.decodeSavedRoute(entity)
+                showSavedRoutesSheet = false
+                startPreviewRouteNavigation(decoded.route)
+            },
+            onEditInPlanner = { entity ->
+                showSavedRoutesSheet = false
+                navController.navigate("planner?routeId=${Uri.encode(entity.routeId)}")
+            },
+            onNewPlan = {
+                showSavedRoutesSheet = false
+                navController.navigate("planner")
+            },
+            onSyncNow = { viewModel.triggerImmediateDriveSync() },
+            onUpdateMeta = { routeId, newName, newNote ->
+                viewModel.updatePlannedRouteMeta(routeId, newName, newNote)
+            },
+            onDuplicateRoute = { entity ->
+                viewModel.duplicatePlannedRoute(entity)
+            },
+            onDeleteRoute = { entity ->
+                viewModel.deletePlannedRoute(entity.routeId)
+            },
+            onDismiss = { showSavedRoutesSheet = false }
+        )
+    }
+
+    if (showPreferredRoadsSheet) {
+        PreferredRoadsSheet(
+            roads = preferredRoads,
+            distanceUnit = settings.distanceUnit,
+            onToggleRoad = { roadId, enabled ->
+                viewModel.togglePreferredRoad(roadId, enabled)
+                recomputePreferredPreviewIfNeeded()
+            },
+            onShowOnMap = { road ->
+                showPreferredRoadsSheet = false
+                followUser = false
+                userHasManuallyMovedMap = true
+                mapFocusLat = road.midLat
+                mapFocusLon = road.midLon
+                cameraCommand = MapCameraCommand(
+                    id = System.nanoTime(),
+                    flyToLat = road.midLat,
+                    flyToLon = road.midLon,
+                    flyToZoom = 14.5
+                )
+            },
+            onDeleteRoad = { roadId ->
+                viewModel.removePreferredRoad(roadId)
+                recomputePreferredPreviewIfNeeded()
+            },
+            onClearAll = {
+                viewModel.clearPreferredRoads()
+                recomputePreferredPreviewIfNeeded()
+            },
+            onDismiss = { showPreferredRoadsSheet = false }
+        )
     }
 
     // Dynamic Add Stop Dialog (Insert Next vs Optimal Detour)
@@ -4308,17 +4757,25 @@ private fun BoxScope.RouteOptionsPreviewCard(
     loadingExtraStyleCode: String?,
     activeRoundtripOptions: List<RoundtripOption> = emptyList(),
     isGeneratingRoundtrips: Boolean = false,
+    puzzleModeEnabled: Boolean = false,
+    puzzlePiecesCount: Int = 0,
+    puzzleComposedRoute: ComputedRoute? = null,
+    onTogglePuzzleMode: () -> Unit = {},
+    onUndoPuzzlePiece: () -> Unit = {},
+    onResetPuzzle: () -> Unit = {},
     onShuffleRoundtrips: () -> Unit = {},
     onOpenRoadTripDetails: () -> Unit = {},
     onSelectRoute: (String) -> Unit,
     onToggleBikeTypes: (Set<MotorbikeType>) -> Unit,
     onToggleAvoidBorders: (Boolean) -> Unit,
     onSelectStyle: (RoutePreviewStyle) -> Unit,
+    onSaveRoute: (ComputedRoute) -> Unit = {},
     onStartNavigation: (ComputedRoute) -> Unit,
     onDismiss: () -> Unit
 ) {
     var showBikeTypeFilter by remember { mutableStateOf(false) }
     val selectedOption = previewRoutes.firstOrNull { it.routeId == selectedPreviewRouteId } ?: previewRoutes.first()
+    val activeOption = if (puzzleModeEnabled) puzzleComposedRoute ?: selectedOption else selectedOption
     val selectedPlanned = activeRoundtripOptions
         .firstOrNull { it.route.routeId == selectedOption.routeId }
         ?.plannedRoute
@@ -4371,7 +4828,7 @@ private fun BoxScope.RouteOptionsPreviewCard(
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     Text(
-                        text = selectedOption.name.ifBlank { trRes(R.string.nav_route_options) },
+                        text = activeOption.name.ifBlank { trRes(R.string.nav_route_options) },
                         color = overlayPalette.textPrimary,
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.sp,
@@ -4579,6 +5036,39 @@ private fun BoxScope.RouteOptionsPreviewCard(
                         )
                     }
                 }
+                if (previewRoutes.size >= 2) {
+                    val puzzleTint = if (overlayPalette.isDayMap) Color(0xFF9333EA) else Color(0xFFE040FB)
+                    Surface(
+                        onClick = onTogglePuzzleMode,
+                        color = if (puzzleModeEnabled) puzzleTint.copy(alpha = 0.22f) else overlayPalette.surfaceElevated,
+                        border = BorderStroke(
+                            width = if (puzzleModeEnabled) 1.25.dp else 1.dp,
+                            color = if (puzzleModeEnabled) puzzleTint else overlayPalette.border
+                        ),
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.height(24.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Extension,
+                                contentDescription = null,
+                                tint = if (puzzleModeEnabled) puzzleTint else overlayPalette.textSecondary,
+                                modifier = Modifier.size(11.dp)
+                            )
+                            Text(
+                                text = tr("User Defined", "Vlastná (Puzzle)", "กำหนดเอง"),
+                                color = if (puzzleModeEnabled) puzzleTint else overlayPalette.textSecondary,
+                                fontSize = 10.sp,
+                                fontWeight = if (puzzleModeEnabled) FontWeight.Bold else FontWeight.Normal,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
                 visibleStyles.forEach { style ->
                     val existing = previewRoutes.firstOrNull { it.styleCode.equals(style.code, ignoreCase = true) }
                     val isSelectedStyle = selectedOption.styleCode.equals(style.code, ignoreCase = true)
@@ -4627,6 +5117,127 @@ private fun BoxScope.RouteOptionsPreviewCard(
                                 maxLines = 1
                             )
                         }
+                    }
+                }
+            }
+
+            if (puzzleModeEnabled && puzzleComposedRoute != null) {
+                val puzzleTint = if (overlayPalette.isDayMap) Color(0xFF9333EA) else Color(0xFFE040FB)
+                val composedDist = PoiResultItem.formatMetersCompact(puzzleComposedRoute.distanceMeters, distanceUnit)
+                val composedDur = formatPreviewDuration(puzzleComposedRoute.durationSeconds)
+                Surface(
+                    color = puzzleTint.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, puzzleTint.copy(alpha = 0.6f)),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Extension,
+                                    contentDescription = null,
+                                    tint = puzzleTint,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = String.format(
+                                        Locale.US,
+                                        "%s: %d • %s • %s",
+                                        tr("Pieces", "Úseky", "ชิ้นส่วน"),
+                                        puzzlePiecesCount,
+                                        composedDist,
+                                        composedDur
+                                    ),
+                                    color = overlayPalette.textPrimary,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Surface(
+                                    onClick = onUndoPuzzlePiece,
+                                    enabled = puzzlePiecesCount > 0,
+                                    color = overlayPalette.surfaceElevated,
+                                    border = BorderStroke(1.dp, if (puzzlePiecesCount > 0) puzzleTint.copy(alpha = 0.7f) else overlayPalette.border),
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.height(26.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Undo,
+                                            contentDescription = tr("Undo", "Späť", "เลิกทำ"),
+                                            tint = if (puzzlePiecesCount > 0) puzzleTint else overlayPalette.textMuted,
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                        Text(
+                                            text = tr("Undo", "Späť", "เลิกทำ"),
+                                            color = if (puzzlePiecesCount > 0) puzzleTint else overlayPalette.textMuted,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    onClick = onResetPuzzle,
+                                    enabled = puzzlePiecesCount > 0,
+                                    color = overlayPalette.surfaceElevated,
+                                    border = BorderStroke(1.dp, if (puzzlePiecesCount > 0) overlayPalette.accentAmber.copy(alpha = 0.7f) else overlayPalette.border),
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.height(26.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Refresh,
+                                            contentDescription = tr("Reset", "Reset", "รีเซ็ต"),
+                                            tint = if (puzzlePiecesCount > 0) overlayPalette.accentAmber else overlayPalette.textMuted,
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                        Text(
+                                            text = tr("Reset", "Reset", "รีเซ็ต"),
+                                            color = if (puzzlePiecesCount > 0) overlayPalette.accentAmber else overlayPalette.textMuted,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Text(
+                            text = tr(
+                                "Tap any alternate route segment on the map to splice it into your custom route.",
+                                "Ťuknite na ľubovoľný úsek alternatívnej trasy na mape a spojte si vlastnú trasu.",
+                                "แตะช่วงเส้นทางอื่นบนแผนที่เพื่อนำมาต่อเป็นเส้นทางของคุณเอง"
+                            ),
+                            color = overlayPalette.textSecondary,
+                            fontSize = 10.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }
@@ -4782,40 +5393,80 @@ private fun BoxScope.RouteOptionsPreviewCard(
                 }
             }
 
-            // Row 4: Always show Road / Paved / Unpaved / Enduro Terrain Legend + Start Navigation Button
+            // Row 4: Always show Road / Paved / Unpaved / Enduro Terrain Legend + Save & Start Navigation Buttons
             if (isLandscape) {
-                RouteTerrainLegend(selectedOption = selectedOption, overlayPalette = overlayPalette, modifier = Modifier.fillMaxWidth())
-                Button(
-                    onClick = { onStartNavigation(selectedOption) },
-                    colors = ButtonDefaults.buttonColors(containerColor = ApexEmeraldGreen),
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
-                    modifier = Modifier.fillMaxWidth().height(38.dp)
+                RouteTerrainLegend(selectedOption = activeOption, overlayPalette = overlayPalette, modifier = Modifier.fillMaxWidth())
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Default.Navigation, contentDescription = null, tint = Color.Black, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text(trRes(R.string.nav_start), color = Color.Black, fontWeight = FontWeight.Black, fontSize = 12.sp, maxLines = 1)
+                    OutlinedButton(
+                        onClick = { onSaveRoute(activeOption) },
+                        border = BorderStroke(1.dp, overlayPalette.accentAmber),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.weight(0.85f).height(38.dp)
+                    ) {
+                        Icon(Icons.Default.BookmarkAdd, contentDescription = null, tint = overlayPalette.accentAmber, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = tr("Save", "Uložiť", "บันทึก"),
+                            color = overlayPalette.accentAmber,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp,
+                            maxLines = 1
+                        )
+                    }
+                    Button(
+                        onClick = { onStartNavigation(activeOption) },
+                        colors = ButtonDefaults.buttonColors(containerColor = ApexEmeraldGreen),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier.weight(1.15f).height(38.dp)
+                    ) {
+                        Icon(Icons.Default.Navigation, contentDescription = null, tint = Color.Black, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(trRes(R.string.nav_start), color = Color.Black, fontWeight = FontWeight.Black, fontSize = 12.sp, maxLines = 1)
+                    }
                 }
             } else {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     RouteTerrainLegend(
-                        selectedOption = selectedOption,
+                        selectedOption = activeOption,
                         overlayPalette = overlayPalette,
                         modifier = Modifier.weight(1f)
                     )
+                    OutlinedButton(
+                        onClick = { onSaveRoute(activeOption) },
+                        border = BorderStroke(1.dp, overlayPalette.accentAmber),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.height(38.dp)
+                    ) {
+                        Icon(Icons.Default.BookmarkAdd, contentDescription = null, tint = overlayPalette.accentAmber, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = tr("Save", "Uložiť", "บันทึก"),
+                            color = overlayPalette.accentAmber,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp,
+                            maxLines = 1
+                        )
+                    }
                     Button(
-                        onClick = { onStartNavigation(selectedOption) },
+                        onClick = { onStartNavigation(activeOption) },
                         colors = ButtonDefaults.buttonColors(containerColor = ApexEmeraldGreen),
                         shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                         modifier = Modifier.height(38.dp)
                     ) {
                         Icon(Icons.Default.Navigation, contentDescription = null, tint = Color.Black, modifier = Modifier.size(15.dp))
-                        Spacer(modifier = Modifier.width(5.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
                         Text(trRes(R.string.nav_start), color = Color.Black, fontWeight = FontWeight.Black, fontSize = 12.sp, maxLines = 1)
                     }
                 }
@@ -6853,6 +7504,7 @@ private fun RoadTripDetailsSheet(
     option: RoundtripOption,
     distanceUnit: DistanceUnit,
     overlayPalette: MapOverlayPalette,
+    onSaveTrip: () -> Unit = {},
     onStartNavigation: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -7328,28 +7980,59 @@ private fun RoadTripDetailsSheet(
                 }
             }
 
-            // Full-width Start Navigation button
-            Button(
-                onClick = onStartNavigation,
-                colors = ButtonDefaults.buttonColors(containerColor = ApexEmeraldGreen),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
+            // Footer: Save Trip + Start Navigation buttons
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = Icons.Default.Navigation,
-                    contentDescription = null,
-                    tint = Color.Black,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = trRes(R.string.nav_start),
-                    color = Color.Black,
-                    fontWeight = FontWeight.Black,
-                    fontSize = 14.sp
-                )
+                OutlinedButton(
+                    onClick = onSaveTrip,
+                    border = BorderStroke(1.dp, RacingAmberPrimary),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(0.95f)
+                        .height(48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.BookmarkAdd,
+                        contentDescription = null,
+                        tint = RacingAmberPrimary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = tr("Save Trip", "Uložiť výlet", "บันทึกทริป"),
+                        color = RacingAmberPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Button(
+                    onClick = onStartNavigation,
+                    colors = ButtonDefaults.buttonColors(containerColor = ApexEmeraldGreen),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1.25f)
+                        .height(48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Navigation,
+                        contentDescription = null,
+                        tint = Color.Black,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = trRes(R.string.nav_start),
+                        color = Color.Black,
+                        fontWeight = FontWeight.Black,
+                        fontSize = 14.sp,
+                        maxLines = 1
+                    )
+                }
             }
         }
     }

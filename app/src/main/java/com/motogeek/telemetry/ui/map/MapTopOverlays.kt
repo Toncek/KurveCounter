@@ -54,6 +54,7 @@ import com.motogeek.telemetry.service.TemperatureUnit
 import com.motogeek.telemetry.service.UnitFormatter
 import com.motogeek.telemetry.ui.components.MapPinCategory
 import com.motogeek.telemetry.ui.theme.*
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -143,7 +144,9 @@ internal data class MapTopOverlayUiState(
     val followUser: Boolean,
     val showToolsMenu: Boolean,
     val is3dFollow: Boolean,
-    val hasRoundtripActive: Boolean
+    val hasRoundtripActive: Boolean,
+    val savedRoutesCount: Int = 0,
+    val preferredRoadsCount: Int = 0
 )
 
 internal class MapTopOverlayActions(
@@ -168,6 +171,8 @@ internal class MapTopOverlayActions(
     val onOpenAutoPoiSheet: () -> Unit,
     val onOpenFavoritesSheet: () -> Unit,
     val onOpenNearbyTripsSheet: () -> Unit,
+    val onOpenSavedRoutes: () -> Unit = {},
+    val onOpenPreferredRoads: () -> Unit = {},
     val onOffRouteAction: (OffRouteAction) -> Unit,
     val onRecenter: () -> Unit,
     val onResetNorth: () -> Unit
@@ -524,6 +529,45 @@ internal fun BoxScope.MapTopOverlays(
                                 Text(
                                     text = trRes(R.string.nav_nearby_trips),
                                     color = if (state.hasRoundtripActive) Color.White else inactiveChipTextColor,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                        val savedRoutesTint = overlayPalette.accentCyan
+                        val savedRoutesChipLabel = if (state.savedRoutesCount > 0) {
+                            String.format(
+                                Locale.US,
+                                "%s (%d)",
+                                tr("Saved Routes", "Uložené trasy", "เส้นทางที่บันทึก"),
+                                state.savedRoutesCount
+                            )
+                        } else {
+                            tr("Saved Routes", "Uložené trasy", "เส้นทางที่บันทึก")
+                        }
+                        Surface(
+                            onClick = actions.onOpenSavedRoutes,
+                            shape = RoundedCornerShape(999.dp),
+                            color = overlayPalette.chipInactiveBg,
+                            border = BorderStroke(1.dp, savedRoutesTint.copy(alpha = 0.7f)),
+                            shadowElevation = 4.dp,
+                            modifier = Modifier.height(28.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Bookmarks,
+                                    contentDescription = null,
+                                    tint = savedRoutesTint,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = savedRoutesChipLabel,
+                                    color = inactiveChipTextColor,
                                     fontSize = 10.5.sp,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1
@@ -905,6 +949,37 @@ internal fun BoxScope.MapTopOverlays(
                             Icon(Icons.Default.Loop, contentDescription = null, tint = Color(0xFF00897B), modifier = Modifier.size(15.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(trRes(R.string.nav_nearby_trips), color = Color(0xFF00897B), fontSize = 12.sp, fontWeight = FontWeight.Black)
+                        }
+                        TextButton(onClick = actions.onOpenSavedRoutes, contentPadding = menuBtnPadding, modifier = menuBtnModifier) {
+                            Icon(Icons.Default.Bookmarks, contentDescription = null, tint = overlayPalette.accentCyan, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = String.format(
+                                    Locale.US,
+                                    "%s (%d)",
+                                    tr("Saved Routes", "Uložené trasy", "เส้นทางที่บันทึก"),
+                                    state.savedRoutesCount
+                                ),
+                                color = overlayPalette.accentCyan,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Black
+                            )
+                        }
+                        val preferredGold = if (overlayPalette.isDayMap) Color(0xFFB45309) else Color(0xFFFFD54F)
+                        TextButton(onClick = actions.onOpenPreferredRoads, contentPadding = menuBtnPadding, modifier = menuBtnModifier) {
+                            Icon(Icons.Default.AltRoute, contentDescription = null, tint = preferredGold, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = String.format(
+                                    Locale.US,
+                                    "%s (%d)",
+                                    tr("Preferred Roads", "Preferované cesty", "ถนนที่ชอบ"),
+                                    state.preferredRoadsCount
+                                ),
+                                color = preferredGold,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Black
+                            )
                         }
                         TextButton(onClick = actions.onOpenAutoPoiSheet, contentPadding = menuBtnPadding, modifier = menuBtnModifier) {
                             Icon(Icons.Default.Place, contentDescription = null, tint = overlayPalette.accentAmber, modifier = Modifier.size(15.dp))

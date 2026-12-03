@@ -233,7 +233,7 @@ class MainActivity : ComponentActivity() {
                     Box(modifier = Modifier.fillMaxSize()) {
                         ModalNavigationDrawer(
                         drawerState = drawerState,
-                        gesturesEnabled = drawerState.isOpen || (currentRoute != "map" && currentRoute != "planner"),
+                        gesturesEnabled = drawerState.isOpen || (currentRoute != "map" && currentRoute?.startsWith("planner") != true),
                         drawerContent = {
                             MotoGeekDrawerSheet(
                                 activeBike = activeBike,
@@ -413,7 +413,19 @@ class MainActivity : ComponentActivity() {
                             composable("settings") { SettingsScreen(viewModel, navController) }
                             composable("controller_mapping") { ControllerMappingScreen(viewModel, navController) }
                             composable("map") { NavigationMapScreen(viewModel, navController) }
-                            composable("planner") { RoutePlannerScreen(viewModel, navController) }
+                            composable(
+                                route = "planner?routeId={routeId}",
+                                arguments = listOf(
+                                    navArgument("routeId") {
+                                        type = NavType.StringType
+                                        nullable = true
+                                        defaultValue = null
+                                    }
+                                )
+                            ) { backStackEntry ->
+                                val initialRouteId = backStackEntry.arguments?.getString("routeId")
+                                RoutePlannerScreen(viewModel, navController, initialRouteId = initialRouteId)
+                            }
                             composable("offline_maps") { OfflineMapManagerScreen(viewModel, navController) }
                             composable("dashboard") { DashboardScreen(viewModel, navController) }
                             composable("export") { BikeDataExportScreen(viewModel, navController) }

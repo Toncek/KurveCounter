@@ -2,6 +2,8 @@ package com.motogeek.telemetry.domain.poi
 
 import com.motogeek.telemetry.domain.routing.GeoUtils
 import com.motogeek.telemetry.domain.routing.PolylineCodec
+import com.motogeek.telemetry.domain.routing.PreferredRoadHelper
+import com.motogeek.telemetry.domain.routing.PreferredRoadSegment
 import com.motogeek.telemetry.domain.routing.RoutePoint
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -2405,6 +2407,21 @@ class OsmFreeSearchClient(
         }
         Result.success(fullMerged.take(safeLimit))
     }
+
+    suspend fun fetchRoadSegmentBetweenCrossings(lat: Double, lon: Double): PreferredRoadSegment? =
+        withContext(Dispatchers.IO) {
+            if (!lat.isFinite() || !lon.isFinite()) return@withContext null
+            if (!isOnlineAllowedProvider()) return@withContext null
+            val latStr = String.format(Locale.US, "%.6f", lat)
+            val lonStr = String.format(Locale.US, "%.6f", lon)
+            val query = "[out:json][timeout:10];way(around:450,$latStr,$lonStr)[\"highway\"];(._;>;);out body;"
+            val raw = executeOverpassSequentialFailover(query) ?: return@withContext null
+            PreferredRoadHelper.extractRoadBetweenCrossingsFromOverpassJson(
+                overpassJson = raw,
+                tapLat = lat,
+                tapLon = lon
+            )
+        }
 
     private suspend fun executeOverpassSequentialFailover(overpassQuery: String): String? {
         if (!isOnlineAllowedProvider() || OVERPASS_MIRRORS.isEmpty()) return null

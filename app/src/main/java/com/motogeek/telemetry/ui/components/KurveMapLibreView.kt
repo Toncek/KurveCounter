@@ -51,6 +51,7 @@ import com.motogeek.telemetry.domain.poi.PoiResultItem
 import com.motogeek.telemetry.domain.routing.ComputedRoute
 import com.motogeek.telemetry.domain.routing.GeoUtils
 import com.motogeek.telemetry.domain.routing.RoutePoint
+import com.motogeek.telemetry.domain.routing.RoutePuzzleEngine
 import com.motogeek.telemetry.domain.routing.RouteTerrainSegment
 import com.motogeek.telemetry.domain.routing.RouteWaypoint
 import com.motogeek.telemetry.service.NetworkPolicyGuard
@@ -211,6 +212,10 @@ private val KURVE_CUSTOM_LAYER_IDS = setOf(
     "active-route-return-line",
     "active-route-terrain-line",
     "direct-connector-line",
+    "preferred-roads-casing",
+    "preferred-roads-line",
+    "puzzle-highlight-casing",
+    "puzzle-highlight-line",
     "active-route-arrows-lyr",
     "waypoints-lyr",
     "osm-poi-cluster-circles",
@@ -258,6 +263,9 @@ fun KurveMapLibreView(
     onBearingChanged: ((Double) -> Unit)? = null,
     onPoiClick: ((PoiResultItem) -> Unit)? = null,
     onPreviewRouteClick: ((String) -> Unit)? = null,
+    onPreviewRouteTap: ((routeId: String, lat: Double, lon: Double) -> Unit)? = null,
+    highlightedPuzzleSegments: List<List<RoutePoint>> = emptyList(),
+    preferredRoadSegments: List<List<RoutePoint>> = emptyList(),
     outboundSplitPointIndex: Int? = null,
     isDirectBeelineRoute: Boolean = false,
     directConnectorPoints: List<Pair<Double, Double>> = emptyList(),
@@ -286,6 +294,9 @@ fun KurveMapLibreView(
     val currentOnBearingChanged by rememberUpdatedState(onBearingChanged)
     val currentOnPoiClick by rememberUpdatedState(onPoiClick)
     val currentOnPreviewRouteClick by rememberUpdatedState(onPreviewRouteClick)
+    val currentOnPreviewRouteTap by rememberUpdatedState(onPreviewRouteTap)
+    val currentPreviewRoutes by rememberUpdatedState(previewRoutes)
+    val currentSelectedPreviewRouteId by rememberUpdatedState(selectedPreviewRouteId)
     val currentOsmPoiPins by rememberUpdatedState(osmPoiPins)
     val currentRenderOptions by rememberUpdatedState(renderOptions)
     val currentIsPoiFilterActive by rememberUpdatedState(isPoiFilterActive)
@@ -548,6 +559,48 @@ fun KurveMapLibreView(
         try {
             ensureKurveSourcesAndLayers(style, colorConfig.safeRouteHex)
             updatePassiveOverlayLayers(style, passiveOverlays)
+        } catch (_: Throwable) {
+        }
+    }
+
+    // 2b. Preferred roads highlight layer (gold)
+    LaunchedEffect(mapLibreMap, loadedStyle, preferredRoadSegments) {
+        if (isDisposed || isMapViewDestroyed || mapView.isDestroyed) return@LaunchedEffect
+        val map = mapLibreMap ?: return@LaunchedEffect
+        val initialStyle = map.style?.takeIf { it.isFullyLoaded && it === loadedStyle } ?: return@LaunchedEffect
+        try {
+            val geoJson = withContext(Dispatchers.Default) {
+                buildMultiLineGeoJson(preferredRoadSegments)
+            }
+            if (isDisposed || isMapViewDestroyed || mapView.isDestroyed) return@LaunchedEffect
+            val style = mapLibreMap?.style?.takeIf {
+                it.isFullyLoaded && it === loadedStyle && it === initialStyle
+            } ?: return@LaunchedEffect
+            ensureKurveSourcesAndLayers(style, colorConfig.safeRouteHex)
+            style.getSourceAs<GeoJsonSource>("preferred-roads-src")?.setGeoJson(geoJson)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+        }
+    }
+
+    // 2c. Puzzle picked-pieces highlight layer (magenta)
+    LaunchedEffect(mapLibreMap, loadedStyle, highlightedPuzzleSegments) {
+        if (isDisposed || isMapViewDestroyed || mapView.isDestroyed) return@LaunchedEffect
+        val map = mapLibreMap ?: return@LaunchedEffect
+        val initialStyle = map.style?.takeIf { it.isFullyLoaded && it === loadedStyle } ?: return@LaunchedEffect
+        try {
+            val geoJson = withContext(Dispatchers.Default) {
+                buildMultiLineGeoJson(highlightedPuzzleSegments)
+            }
+            if (isDisposed || isMapViewDestroyed || mapView.isDestroyed) return@LaunchedEffect
+            val style = mapLibreMap?.style?.takeIf {
+                it.isFullyLoaded && it === loadedStyle && it === initialStyle
+            } ?: return@LaunchedEffect
+            ensureKurveSourcesAndLayers(style, colorConfig.safeRouteHex)
+            style.getSourceAs<GeoJsonSource>("puzzle-highlight-src")?.setGeoJson(geoJson)
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: Throwable) {
         }
     }
@@ -1009,17 +1062,46 @@ fun KurveMapLibreView(
                                     return@OnMapClickListener true
                                 }
                             }
-                            val routeCb = currentOnPreviewRouteClick
-                            if (routeCb != null) {
+                            val previewTapCb = currentOnPreviewRouteTap
+                            if (previewTapCb != null) {
                                 val routeFeatures = try {
                                     map.queryRenderedFeatures(hitBox, "preview-alt-line")
                                 } catch (_: Throwable) {
                                     emptyList()
                                 }
-                                val routeId = routeFeatures.firstOrNull()?.getStringProperty("routeId")
-                                if (!routeId.isNullOrBlank()) {
-                                    routeCb.invoke(routeId)
+                                val hitAltRouteId = routeFeatures.firstOrNull()?.getStringProperty("routeId")
+                                if (!hitAltRouteId.isNullOrBlank()) {
+                                    previewTapCb.invoke(hitAltRouteId, point.latitude, point.longitude)
                                     return@OnMapClickListener true
+                                }
+                                val camZoom = map.cameraPosition.zoom.takeIf { it.isFinite() } ?: zoomLevel
+                                val metersPerPx = 156_543.03 * cos(Math.toRadians(point.latitude)).coerceAtLeast(0.15) /
+                                    2.0.pow(camZoom.coerceIn(1.0, 22.0))
+                                val maxTapMeters = (hitHalfPx * metersPerPx).coerceIn(35.0, 3_000.0)
+                                val nearestRoute = RoutePuzzleEngine.findNearestRouteAtTap(
+                                    routes = currentPreviewRoutes,
+                                    preferredExcludeRouteId = currentSelectedPreviewRouteId,
+                                    tapLat = point.latitude,
+                                    tapLon = point.longitude,
+                                    maxDistanceMeters = maxTapMeters
+                                )
+                                if (nearestRoute != null) {
+                                    previewTapCb.invoke(nearestRoute.routeId, point.latitude, point.longitude)
+                                    return@OnMapClickListener true
+                                }
+                            } else {
+                                val routeCb = currentOnPreviewRouteClick
+                                if (routeCb != null) {
+                                    val routeFeatures = try {
+                                        map.queryRenderedFeatures(hitBox, "preview-alt-line")
+                                    } catch (_: Throwable) {
+                                        emptyList()
+                                    }
+                                    val routeId = routeFeatures.firstOrNull()?.getStringProperty("routeId")
+                                    if (!routeId.isNullOrBlank()) {
+                                        routeCb.invoke(routeId)
+                                        return@OnMapClickListener true
+                                    }
                                 }
                             }
                             val cb = currentOnMapClick
@@ -1778,6 +1860,73 @@ private fun ensureKurveSourcesAndLayers(style: Style, routeColorHex: String) {
         )
     }
 
+    fun addAboveRoutes(layer: LineLayer) {
+        val anchorId = listOf(
+            "active-route-arrows-lyr",
+            "osm-poi-cluster-circles",
+            "waypoints-lyr",
+            "selected-pin-lyr",
+            "user-puck-outer"
+        ).firstOrNull { style.getLayer(it) != null }
+        if (anchorId != null) {
+            style.addLayerBelow(layer, anchorId)
+        } else {
+            style.addLayer(layer)
+        }
+    }
+
+    if (style.getSource("preferred-roads-src") == null) {
+        style.addSource(GeoJsonSource("preferred-roads-src", EMPTY_FC))
+    }
+    if (style.getLayer("preferred-roads-casing") == null) {
+        addAboveRoutes(
+            LineLayer("preferred-roads-casing", "preferred-roads-src").withProperties(
+                PropertyFactory.lineColor("#1A1400"),
+                PropertyFactory.lineWidth(9.5f),
+                PropertyFactory.lineOpacity(0.85f),
+                PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+                PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)
+            )
+        )
+    }
+    if (style.getLayer("preferred-roads-line") == null) {
+        addAboveRoutes(
+            LineLayer("preferred-roads-line", "preferred-roads-src").withProperties(
+                PropertyFactory.lineColor("#FFD54F"),
+                PropertyFactory.lineWidth(5.5f),
+                PropertyFactory.lineOpacity(0.95f),
+                PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+                PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)
+            )
+        )
+    }
+
+    if (style.getSource("puzzle-highlight-src") == null) {
+        style.addSource(GeoJsonSource("puzzle-highlight-src", EMPTY_FC))
+    }
+    if (style.getLayer("puzzle-highlight-casing") == null) {
+        addAboveRoutes(
+            LineLayer("puzzle-highlight-casing", "puzzle-highlight-src").withProperties(
+                PropertyFactory.lineColor("#1F0012"),
+                PropertyFactory.lineWidth(10.5f),
+                PropertyFactory.lineOpacity(0.88f),
+                PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+                PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)
+            )
+        )
+    }
+    if (style.getLayer("puzzle-highlight-line") == null) {
+        addAboveRoutes(
+            LineLayer("puzzle-highlight-line", "puzzle-highlight-src").withProperties(
+                PropertyFactory.lineColor("#FF2E93"),
+                PropertyFactory.lineWidth(6.2f),
+                PropertyFactory.lineOpacity(0.98f),
+                PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+                PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)
+            )
+        )
+    }
+
     val styleFonts = style.layers
         .filterIsInstance<SymbolLayer>()
         .firstNotNullOfOrNull { sym ->
@@ -2132,6 +2281,21 @@ private fun updatePassiveOverlayLayers(
         val staleSrc = style.getSourceAs<GeoJsonSource>("passive-src-$staleIdx") ?: break
         staleSrc.setGeoJson(EMPTY_FC)
         staleIdx++
+    }
+}
+
+private fun buildMultiLineGeoJson(segments: List<List<RoutePoint>>): String {
+    if (segments.isEmpty()) return EMPTY_FC
+    val features = segments.mapNotNull { seg ->
+        val safePts = seg.filter { it.latitude.isFinite() && it.longitude.isFinite() }
+        if (safePts.size < 2) return@mapNotNull null
+        val coords = safePts.joinToString(",") { "[${it.longitude},${it.latitude}]" }
+        """{"type":"Feature","geometry":{"type":"LineString","coordinates":[$coords]}}"""
+    }
+    return if (features.isNotEmpty()) {
+        """{"type":"FeatureCollection","features":[${features.joinToString(",")}]}"""
+    } else {
+        EMPTY_FC
     }
 }
 

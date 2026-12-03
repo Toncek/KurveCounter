@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.navigation.NavController
 import com.motogeek.telemetry.R
+import com.motogeek.telemetry.domain.maps.PersistentStorageManager
 import com.motogeek.telemetry.domain.routing.RoutingProfile
 import com.motogeek.telemetry.domain.sync.DriveSyncPhase
 import com.motogeek.telemetry.domain.sync.DriveSyncScheduler
@@ -424,7 +425,40 @@ fun SettingsScreen(viewModel: MainViewModel, navController: NavController) {
                 SettingsSwitchRow(
                     title = tr("Store offline maps on SD Card (if available)", "Ukladať offline mapy na SD kartu", "เก็บแผนที่ออฟไลน์บนการ์ด SD (ถ้ามี)"),
                     checked = settings.useSdCardForMaps,
-                    onCheckedChange = { v -> viewModel.updateSettings { it.useSdCardForMaps = v } }
+                    onCheckedChange = { v ->
+                        val previous = settings.useSdCardForMaps
+                        viewModel.updateSettings { it.useSdCardForMaps = v }
+                        if (previous != v) {
+                            scope.launch {
+                                val movedCount = withContext(Dispatchers.IO) {
+                                    PersistentStorageManager.migrateAllPersistentData(
+                                        context = context,
+                                        fromSdCard = !v,
+                                        toSdCard = v
+                                    )
+                                }
+                                val destLabel = if (v) {
+                                    appLang.pick("SD Card", "SD kartu", "การ์ด SD")
+                                } else {
+                                    appLang.pick("Internal storage", "interné úložisko", "ที่เก็บข้อมูลภายใน")
+                                }
+                                val msg = if (movedCount > 0) {
+                                    appLang.pick(
+                                        "Migrated $movedCount offline file(s) to $destLabel",
+                                        "Presunutých $movedCount offline súborov na $destLabel",
+                                        "ย้ายไฟล์ออฟไลน์ $movedCount ไฟล์ไปยัง$destLabel แล้ว"
+                                    )
+                                } else {
+                                    appLang.pick(
+                                        "Offline map storage set to $destLabel",
+                                        "Úložisko offline máp nastavené na $destLabel",
+                                        "ตั้งค่าที่เก็บแผนที่ออฟไลน์เป็น$destLabel แล้ว"
+                                    )
+                                }
+                                snackbarHostState.showSnackbar(msg)
+                            }
+                        }
+                    }
                 )
                 SettingsSwitchRow(
                     title = tr("Auto-recalculate when off-route", "Automaticky prepočítať pri vybočení", "คำนวณเส้นทางใหม่อัตโนมัติเมื่อออกนอกเส้นทาง"),

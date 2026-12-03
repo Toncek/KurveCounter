@@ -11,8 +11,10 @@ import com.motogeek.telemetry.service.NetworkCheckResult
 import com.motogeek.telemetry.service.NetworkPolicyGuard
 import com.motogeek.telemetry.service.TelemetryPreferences
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -45,6 +47,7 @@ import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.ZipException
@@ -221,10 +224,14 @@ object MapLibreInitializer {
             synchronized(this) {
                 if (!initialized) {
                     val appCtx = context.applicationContext
+                    runCatching {
+                        PersistentStorageManager.restoreVectorDatabaseBeforeMapLibreInit(appCtx)
+                    }
                     MapLibre.getInstance(appCtx)
                     runCatching {
-                        OfflineManager.getInstance(appCtx)
-                            .setMaximumAmbientCacheSize(256L * 1024L * 1024L, null)
+                        val offlineManager = OfflineManager.getInstance(appCtx)
+                        offlineManager.setMaximumAmbientCacheSize(256L * 1024L * 1024L, null)
+                        offlineManager.setOfflineMapboxTileCountLimit(500_000L)
                     }
                     initialized = true
                 }
@@ -234,6 +241,8 @@ object MapLibreInitializer {
 }
 
 class OfflineMapManager(private val context: Context) {
+
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
@@ -2162,9 +2171,16 @@ class OfflineMapManager(private val context: Context) {
             override fun onList(offlineRegions: Array<OfflineRegion>?) {
                 val regions = offlineRegions.orEmpty()
                 val liveIds = regions.map { it.id }.toSet()
-                pruneOrphanedManifestFiles(nativePacksMetaDir(), liveIds)
+                if (liveIds.isNotEmpty()) {
+                    pruneOrphanedManifestFiles(nativePacksMetaDir(), liveIds)
+                }
+                val vaultFile = PersistentStorageManager.vectorVaultDbFile(context)
+                val shouldAutoRestore = regions.isEmpty() &&
+                    PersistentStorageManager.isValidSqliteHeader(vaultFile) &&
+                    vaultFile.length() > 4096L &&
+                    autoVaultRestoreAttempted.compareAndSet(false, true)
                 val prefs = TelemetryPreferences(context)
-                if (prefs.selectedMapSourceId.startsWith("OFFLINE_NATIVE_PACK:")) {
+                if (!shouldAutoRestore && prefs.selectedMapSourceId.startsWith("OFFLINE_NATIVE_PACK:")) {
                     val selectedRegionId = prefs.selectedMapSourceId.removePrefix("OFFLINE_NATIVE_PACK:").toLongOrNull()
                     if (selectedRegionId == null || selectedRegionId !in liveIds) {
                         prefs.selectedMapSourceId = ""
@@ -2172,7 +2188,13 @@ class OfflineMapManager(private val context: Context) {
                 }
                 if (regions.isEmpty()) {
                     _nativePacks.value = emptyList()
+                    if (shouldAutoRestore) {
+                        restoreVectorPacksFromVaultOrUri(treeUri = null) { _, _ -> }
+                    }
                     return
+                }
+                ioScope.launch {
+                    PersistentStorageManager.backupVectorDatabaseToVault(context)
                 }
                 val collected = mutableListOf<NativeOfflinePackUi>()
                 var remaining = regions.size
@@ -2273,7 +2295,7 @@ class OfflineMapManager(private val context: Context) {
             val styleJson = MapStyleBuilder.buildStyleJson(theme)
             val key = "pyramid_${theme.code.lowercase(Locale.US)}"
             mapsforgeTileServer.registerStyleJsonUrl(key, styleJson) ?: run {
-                val styleFile = File(context.cacheDir, "offline_pyramid_style_${theme.code.lowercase(Locale.US)}.json")
+                val styleFile = File(stylesDir(), "offline_pyramid_style_${theme.code.lowercase(Locale.US)}.json")
                 styleFile.writeText(styleJson)
                 "file://${styleFile.absolutePath}"
             }
@@ -2485,6 +2507,9 @@ class OfflineMapManager(private val context: Context) {
                 }
                 if (isDone) {
                     region.setDownloadState(OfflineRegion.STATE_INACTIVE)
+                    ioScope.launch {
+                        PersistentStorageManager.backupVectorDatabaseToVault(context)
+                    }
                 }
             }
 
@@ -2506,6 +2531,9 @@ class OfflineMapManager(private val context: Context) {
             override fun onRegion(offlineRegion: OfflineRegion) {
                 if (paused) {
                     offlineRegion.setDownloadState(OfflineRegion.STATE_INACTIVE)
+                    ioScope.launch {
+                        PersistentStorageManager.backupVectorDatabaseToVault(context)
+                    }
                     refreshNativeOfflinePacks()
                 } else {
                     val name = try {
@@ -2618,7 +2646,14 @@ class OfflineMapManager(private val context: Context) {
             override fun onRegion(offlineRegion: OfflineRegion) {
                 offlineRegion.delete(object : OfflineRegion.OfflineRegionDeleteCallback {
                     override fun onDelete() {
-                        _nativePacks.value = _nativePacks.value.filterNot { it.regionId == regionId }
+                        val updated = _nativePacks.value.filterNot { it.regionId == regionId }
+                        _nativePacks.value = updated
+                        ioScope.launch {
+                            PersistentStorageManager.backupVectorDatabaseToVault(
+                                context,
+                                forceOverwriteEvenIfEmpty = updated.isEmpty()
+                            )
+                        }
                     }
 
                     override fun onError(error: String) {}
@@ -2628,6 +2663,64 @@ class OfflineMapManager(private val context: Context) {
             override fun onRegionNotFound() {}
             override fun onError(error: String) {}
         })
+    }
+
+    fun restoreVectorPacksFromVaultOrUri(
+        treeUri: Uri? = null,
+        onResult: (Boolean, String) -> Unit
+    ) {
+        ioScope.launch {
+            val resolved = PersistentStorageManager.resolveBestRestoreCandidateFile(context, treeUri)
+            if (resolved == null) {
+                withContext(Dispatchers.Main) {
+                    onResult(false, "No valid vector map backup found")
+                }
+                return@launch
+            }
+            val (sourceFile, isTemporaryStage) = resolved
+            val vaultDb = PersistentStorageManager.vectorVaultDbFile(context)
+            if (!PersistentStorageManager.isValidSqliteHeader(vaultDb) ||
+                PersistentStorageManager.countRegionsInSqliteFile(vaultDb) == 0
+            ) {
+                PersistentStorageManager.backupDbFileSafely(sourceFile, vaultDb)
+            }
+            withContext(Dispatchers.Main) {
+                MapLibreInitializer.ensureInitialized(context)
+                try {
+                    OfflineManager.getInstance(context).mergeOfflineRegions(
+                        sourceFile.absolutePath,
+                        object : OfflineManager.MergeOfflineRegionsCallback {
+                            override fun onMerge(offlineRegions: Array<OfflineRegion>?) {
+                                if (isTemporaryStage) {
+                                    runCatching { sourceFile.delete() }
+                                }
+                                val count = offlineRegions?.size ?: 0
+                                ioScope.launch {
+                                    PersistentStorageManager.backupVectorDatabaseToVault(context)
+                                }
+                                refreshNativeOfflinePacks()
+                                onResult(true, "Restored $count vector map pack(s)")
+                            }
+
+                            override fun onError(error: String) {
+                                if (isTemporaryStage) {
+                                    runCatching { sourceFile.delete() }
+                                }
+                                _nativePackError.value = error
+                                onResult(false, error)
+                            }
+                        }
+                    )
+                } catch (t: Throwable) {
+                    if (isTemporaryStage) {
+                        runCatching { sourceFile.delete() }
+                    }
+                    val msg = t.message ?: "Failed to restore vector map backup"
+                    _nativePackError.value = msg
+                    onResult(false, msg)
+                }
+            }
+        }
     }
 
     private fun resolveDisplayName(uri: Uri): String? {
@@ -2654,6 +2747,8 @@ class OfflineMapManager(private val context: Context) {
 
         private val _nativePackError = MutableStateFlow<String?>(null)
         val nativePackError: StateFlow<String?> = _nativePackError.asStateFlow()
+
+        private val autoVaultRestoreAttempted = AtomicBoolean(false)
 
         val OVERLAY_PALETTE = listOf("#00E5FF", "#FFEA00", "#00E676", "#FF4081", "#B388FF")
 
