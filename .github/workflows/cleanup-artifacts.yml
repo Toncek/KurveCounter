@@ -2,12 +2,153 @@ name: Cleanup old artifacts
 
 on:
   workflow_dispatch:
+    inputs:
+      age_days:
+        description: 'Delete non-protected artifacts older than this many days'
+        required: false
+        default: '2'
+        type: string
+
+permissions:
+  actions: write
 
 jobs:
   cleanup:
     runs-on: ubuntu-latest
     steps:
-      - name: Remove old artifacts
-        uses: c-hive/gha-remove-artifacts@v1
-        with:
-          age: '2 days'
+      - name: Cleanup Old Artifacts (Keep Latest Successful APK)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          AGE_DAYS: ${{ github.event.inputs.age_days || '2' }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          import sys
+          from datetime import datetime, timedelta, timezone
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          raw_age = os.environ.get("AGE_DAYS", "2").strip()
+
+          try:
+              age_days = int(raw_age)
+              if age_days < 0:
+                  raise ValueError("negative")
+          except ValueError:
+              print(f"Error: age_days must be a non-negative integer (got '{raw_age}').", file=sys.stderr)
+              sys.exit(1)
+
+          def write_summary(lines):
+              text = "\n".join(lines) + "\n"
+              print(text, end="")
+              if summary_path:
+                  with open(summary_path, "a", encoding="utf-8") as fh:
+                      fh.write(text)
+
+          def gh_api_jq_lines(endpoint, jq_expr):
+              res = subprocess.run(
+                  ["gh", "api", "--paginate", endpoint, "--jq", jq_expr],
+                  check=True,
+                  capture_output=True,
+                  text=True,
+              )
+              return [json.loads(line) for line in res.stdout.splitlines() if line.strip()]
+
+          successful_run_ids = set()
+          try:
+              run_ids = gh_api_jq_lines(
+                  f"/repos/{repo}/actions/workflows/build-apk.yml/runs?status=success&per_page=100",
+                  ".workflow_runs[].id",
+              )
+              successful_run_ids = {int(rid) for rid in run_ids}
+          except subprocess.CalledProcessError as exc:
+              print(
+                  f"Warning: could not list successful build-apk.yml runs ({exc.stderr.strip() or exc}); "
+                  "falling back to newest non-expired artifact overall.",
+                  file=sys.stderr,
+              )
+
+          artifacts = gh_api_jq_lines(
+              f"/repos/{repo}/actions/artifacts?per_page=100",
+              ".artifacts[]",
+          )
+          active = [a for a in artifacts if not a.get("expired", False)]
+          active.sort(key=lambda a: (a.get("created_at", ""), int(a.get("id", 0))), reverse=True)
+
+          if not active:
+              write_summary([
+                  "### 🧹 Artifact Cleanup Summary",
+                  "- **Status:** No non-expired artifacts found; nothing deleted.",
+              ])
+              sys.exit(0)
+
+          keep = next(
+              (a for a in active if (a.get("workflow_run") or {}).get("id") in successful_run_ids),
+              None,
+          )
+          keep_reason = "newest non-expired artifact from a successful `build-apk.yml` run"
+
+          if keep is None:
+              keep = next(
+                  (
+                      a for a in active
+                      if "apk" in (a.get("name") or "").lower()
+                      or "kurvecounter" in (a.get("name") or "").lower()
+                  ),
+                  None,
+              )
+              if keep is not None:
+                  keep_reason = "newest non-expired APK artifact overall (fallback)"
+
+          if keep is None:
+              keep = active[0]
+              keep_reason = "newest non-expired artifact overall (fallback)"
+
+          keep_id = keep["id"]
+          cutoff = datetime.now(timezone.utc) - timedelta(days=age_days)
+
+          deleted = []
+          kept_recent = []
+          failed = []
+
+          for art in active:
+              if art["id"] == keep_id:
+                  continue
+              created_at = datetime.fromisoformat(art["created_at"].replace("Z", "+00:00"))
+              if created_at < cutoff:
+                  try:
+                      subprocess.run(
+                          ["gh", "api", "-X", "DELETE", f"/repos/{repo}/actions/artifacts/{art['id']}"],
+                          check=True,
+                          capture_output=True,
+                          text=True,
+                      )
+                      deleted.append(art)
+                  except subprocess.CalledProcessError as exc:
+                      failed.append((art, exc.stderr.strip() or str(exc)))
+              else:
+                  kept_recent.append(art)
+
+          summary = [
+              "### 🧹 Artifact Cleanup Summary",
+              f"- **Age Threshold:** `{age_days}` day(s) (cutoff `{cutoff.strftime('%Y-%m-%d %H:%M:%S UTC')}`)",
+              f"- **Protected Artifact:** `{keep.get('name')}` (id=`{keep_id}`, created `{keep.get('created_at')}`) — {keep_reason}",
+              f"- **Non-expired Scanned:** `{len(active)}`",
+              f"- **Deleted:** `{len(deleted)}`",
+              f"- **Kept (within age threshold):** `{len(kept_recent)}`",
+          ]
+          if deleted:
+              summary.append("- **Deleted Artifacts:**")
+              for art in deleted:
+                  summary.append(f"  - `{art.get('name')}` (id=`{art['id']}`, created `{art.get('created_at')}`)")
+          if failed:
+              summary.append(f"- **Failed Deletions:** `{len(failed)}`")
+              for art, err in failed:
+                  summary.append(f"  - `{art.get('name')}` (id=`{art['id']}`): {err}")
+
+          write_summary(summary)
+          if failed:
+              sys.exit(1)
+          PY
