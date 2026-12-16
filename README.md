@@ -1,6 +1,13 @@
 # KurveCounter (MotoGeekTelemetry)
 
+[![CI](https://github.com/Toncek/KurveCounter/actions/workflows/ci.yml/badge.svg)](https://github.com/Toncek/KurveCounter/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Kotlin](https://img.shields.io/badge/Kotlin-1.9.24-7F52FF.svg?logo=kotlin&logoColor=white)](https://kotlinlang.org)
+[![Android](https://img.shields.io/badge/Android-API%2029--35-3DDC84.svg?logo=android&logoColor=white)](https://developer.android.com)
+
 Native Android motorcycle telemetry and garage maintenance companion built with Kotlin and Jetpack Compose.
+
+> **Interactive Demo:** Try the live [Lean-Angle Cockpit Simulator](https://toncek.github.io/anton_skapik_cv/apps/) in your browser.
 
 ## Project Overview
 
@@ -54,7 +61,7 @@ KurveCounter (`com.motogeek.telemetry`) combines real-time riding telemetry with
   ```
 
 ### Gradle Commands
-Run from the repository root (`/home/toncek/work/projects/KurveCounter` or your clone path):
+Run from the repository root:
 
 ```bash
 # Run all JVM unit tests
