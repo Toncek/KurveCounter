@@ -168,7 +168,7 @@ jobs:
 
       - name: Upload APK Artifact
         if: steps.quota-guard.outputs.should_build == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ env.ARTIFACT_NAME }}
           path: ${{ env.ARTIFACT_PATH }}
