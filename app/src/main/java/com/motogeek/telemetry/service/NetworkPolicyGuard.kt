@@ -3,6 +3,7 @@ package com.motogeek.telemetry.service
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import com.motogeek.telemetry.ui.theme.AppLang
 
 enum class NetworkCheckResult {
     ALLOWED,
@@ -47,17 +48,23 @@ object NetworkPolicyGuard {
 
     fun checkOnlineAllowed(context: Context): Boolean = !isFullOfflineMode(context)
 
-    fun blockMessage(result: NetworkCheckResult, isSk: Boolean): String = when (result) {
+    fun blockMessage(result: NetworkCheckResult, lang: AppLang): String = when (result) {
         NetworkCheckResult.ALLOWED -> ""
-        NetworkCheckResult.BLOCKED_FULL_OFFLINE -> if (isSk) {
-            "Plný offline režim je zapnutý — online prenos dát a sťahovanie sú zablokované."
-        } else {
-            "Full Offline Mode is enabled — online transfers and downloads are blocked."
-        }
-        NetworkCheckResult.BLOCKED_WIFI_ONLY -> if (isSk) {
-            "Sťahovanie je obmedzené len na Wi-Fi. Pripojte sa k Wi-Fi alebo zmeňte nastavenie."
-        } else {
-            "Downloads are restricted to Wi-Fi only. Connect to Wi-Fi or change the setting."
-        }
+        NetworkCheckResult.BLOCKED_FULL_OFFLINE -> lang.pick(
+            "Full Offline Mode is enabled — online transfers and downloads are blocked.",
+            "Plný offline režim je zapnutý — online prenos dát a sťahovanie sú zablokované.",
+            "โหมดออฟไลน์เต็มรูปแบบเปิดใช้งานอยู่ — การรับส่งข้อมูลออนไลน์และการดาวน์โหลดถูกบล็อก"
+        )
+        NetworkCheckResult.BLOCKED_WIFI_ONLY -> lang.pick(
+            "Downloads are restricted to Wi-Fi only. Connect to Wi-Fi or change the setting.",
+            "Sťahovanie je obmedzené len na Wi-Fi. Pripojte sa k Wi-Fi alebo zmeňte nastavenie.",
+            "จำกัดการดาวน์โหลดเฉพาะผ่าน Wi-Fi กรุณาเชื่อมต่อ Wi-Fi หรือเปลี่ยนการตั้งค่า"
+        )
     }
+
+    fun blockMessage(result: NetworkCheckResult, langCode: String): String =
+        blockMessage(result, AppLang.fromCode(langCode))
+
+    fun blockMessage(result: NetworkCheckResult, isSk: Boolean): String =
+        blockMessage(result, if (isSk) AppLang.SK else AppLang.EN)
 }

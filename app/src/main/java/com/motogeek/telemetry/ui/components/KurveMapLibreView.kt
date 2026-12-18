@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.RectF
+import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.ViewConfiguration
 import androidx.compose.foundation.Canvas
@@ -37,6 +38,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import com.motogeek.telemetry.BuildConfig
+import com.motogeek.telemetry.car.NavigationAutoZoomPolicy
 import com.motogeek.telemetry.domain.dsp.DeviceHeadingMath
 import com.motogeek.telemetry.domain.maps.MapColorConfig
 import com.motogeek.telemetry.domain.maps.MapColorPreset
@@ -163,6 +166,8 @@ private class FollowCameraTracker {
     var lastLon: Double = Double.NaN
     var lastBearing: Double = 0.0
     var lastIs3d: Boolean = false
+    var lastZoom: Double = Double.NaN
+    var manualZoomHoldUntilMs: Long = 0L
 }
 
 private class MapListenerRegistry {
@@ -206,6 +211,8 @@ private val KURVE_CUSTOM_LAYER_IDS = setOf(
     "kurve-vpoi-minor",
     "preview-alt-casing",
     "preview-alt-line",
+    "active-route-traversed-casing",
+    "active-route-traversed-line",
     "active-route-casing",
     "active-route-line",
     "active-route-beeline-line",
@@ -244,7 +251,13 @@ fun KurveMapLibreView(
     zoomLevel: Double = 14.0,
     is3dFollow: Boolean = false,
     followUser: Boolean = true,
+    isNavigating: Boolean = false,
+    autoZoomBySpeed: Boolean = false,
+    speedKmh: Double = 0.0,
+    distanceToNextManeuverMeters: Double = Double.POSITIVE_INFINITY,
+    nextTurnType: String = "STRAIGHT",
     routePoints: List<RoutePoint> = emptyList(),
+    traversedRoutePointIndex: Int = 0,
     waypoints: List<RouteWaypoint> = emptyList(),
     passiveOverlays: List<PassiveGpxOverlay> = emptyList(),
     osmPoiPins: List<PoiResultItem> = emptyList(),
@@ -269,7 +282,9 @@ fun KurveMapLibreView(
     outboundSplitPointIndex: Int? = null,
     isDirectBeelineRoute: Boolean = false,
     directConnectorPoints: List<Pair<Double, Double>> = emptyList(),
-    showAttribution: Boolean = true
+    showAttribution: Boolean = true,
+    maxFps: Int? = null,
+    lowMemoryMode: Boolean = BuildConfig.IS_DVR_LAUNCHER
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -301,6 +316,8 @@ fun KurveMapLibreView(
     val currentRenderOptions by rememberUpdatedState(renderOptions)
     val currentIsPoiFilterActive by rememberUpdatedState(isPoiFilterActive)
     val currentShowAttribution by rememberUpdatedState(showAttribution)
+    val currentLowMemoryMode by rememberUpdatedState(lowMemoryMode)
+    val currentFollowUser by rememberUpdatedState(followUser)
     val currentCenterLat by rememberUpdatedState(centerLat)
     val currentCenterLon by rememberUpdatedState(centerLon)
     val currentUserHeadingDeg by rememberUpdatedState(userHeadingDeg)
@@ -347,13 +364,16 @@ fun KurveMapLibreView(
 
     val mapView = remember {
         val options = MapLibreMapOptions.createFromAttributes(context)
-            .textureMode(true)
+            .textureMode(!lowMemoryMode)
             .compassEnabled(false)
             .logoEnabled(false)
             .attributionEnabled(showAttribution)
         SmoothKurveMapView(context, options).apply {
             onTouchDownCancelTransitions = {
                 if (!isDisposed && !isMapViewDestroyed) {
+                    if (currentFollowUser) {
+                        followTracker.manualZoomHoldUntilMs = SystemClock.uptimeMillis() + NavigationAutoZoomPolicy.MANUAL_ZOOM_HOLD_MS
+                    }
                     mapLibreMap?.cancelTransitions()
                 }
             }
@@ -363,6 +383,8 @@ fun KurveMapLibreView(
                 }
             }
             onCreate(null)
+            val initialMaxFps = maxFps ?: if (lowMemoryMode) 20 else null
+            initialMaxFps?.let { setMaximumFps(it) }
         }
     }
 
@@ -381,7 +403,7 @@ fun KurveMapLibreView(
 
             @Suppress("OVERRIDE_DEPRECATION")
             override fun onLowMemory() {
-                if (!isDisposed && !isMapViewDestroyed) {
+                if (mapLibreMap != null && !isDisposed && !isMapViewDestroyed) {
                     try {
                         mapView.onLowMemory()
                     } catch (_: Throwable) {
@@ -467,6 +489,12 @@ fun KurveMapLibreView(
         mapLibreMap?.uiSettings?.isAttributionEnabled = showAttribution
     }
 
+    LaunchedEffect(maxFps, lowMemoryMode) {
+        if (isDisposed || isMapViewDestroyed || mapView.isDestroyed) return@LaunchedEffect
+        val effectiveMaxFps = maxFps ?: if (lowMemoryMode) 20 else null
+        effectiveMaxFps?.let { mapView.setMaximumFps(it) }
+    }
+
     // Reload base style ONLY when the chosen map source/URL/base JSON actually changes — never touch camera!
     val styleReloadKey = remember(resolvedStyle?.sourceId, effectiveStyleUrl, effectiveStyleJson) {
         "${resolvedStyle?.sourceId.orEmpty()}|${effectiveStyleUrl.orEmpty()}|${effectiveStyleJson?.hashCode() ?: 0}"
@@ -510,6 +538,7 @@ fun KurveMapLibreView(
         mapLibreMap,
         loadedStyle,
         routePoints,
+        traversedRoutePointIndex,
         outboundSplitPointIndex,
         routeTerrainSegments,
         showTerrainColors,
@@ -526,6 +555,7 @@ fun KurveMapLibreView(
             val prepared = withContext(Dispatchers.Default) {
                 buildRouteGeoJson(
                     routePoints = routePoints,
+                    traversedRoutePointIndex = traversedRoutePointIndex,
                     routeTerrainSegments = routeTerrainSegments,
                     showTerrainColors = showTerrainColors,
                     previewRoutes = previewRoutes,
@@ -714,7 +744,19 @@ fun KurveMapLibreView(
     }
 
     // Smooth GPS follow camera: guard against active finger touch, skip tiny jitter, ignore bearing in 2D
-    LaunchedEffect(mapLibreMap, centerLat, centerLon, bearingDeg, is3dFollow, followUser) {
+    LaunchedEffect(
+        mapLibreMap,
+        centerLat,
+        centerLon,
+        bearingDeg,
+        is3dFollow,
+        followUser,
+        isNavigating,
+        autoZoomBySpeed,
+        speedKmh,
+        distanceToNextManeuverMeters,
+        nextTurnType
+    ) {
         if (!followUser) {
             followTracker.wasFollowing = false
             return@LaunchedEffect
@@ -724,6 +766,44 @@ fun KurveMapLibreView(
         val safeLat = centerLat.takeIf { it.isFinite() && it in -85.0..85.0 } ?: return@LaunchedEffect
         val safeLon = centerLon.takeIf { it.isFinite() && it in -180.0..180.0 } ?: return@LaunchedEffect
         val targetBearing = if (is3dFollow && bearingDeg.isFinite()) bearingDeg else 0.0
+
+        if (!followTracker.wasFollowing) {
+            followTracker.manualZoomHoldUntilMs = 0L
+        }
+
+        val currentCamZoom = map.cameraPosition.zoom.takeIf { it.isFinite() && it > 2.0 } ?: zoomLevel
+        val useAutoZoom = isNavigating &&
+            autoZoomBySpeed &&
+            SystemClock.uptimeMillis() >= followTracker.manualZoomHoldUntilMs
+        val targetZoom = if (useAutoZoom) {
+            val desiredZoom = NavigationAutoZoomPolicy.computeTargetZoom(
+                speedKmh = speedKmh,
+                distanceToNextManeuverMeters = distanceToNextManeuverMeters,
+                turnType = nextTurnType,
+                isCarDisplay = false
+            )
+            NavigationAutoZoomPolicy.smoothZoom(
+                currentZoom = currentCamZoom,
+                targetZoom = desiredZoom
+            )
+        } else {
+            currentCamZoom
+        }
+        val targetTilt = if (useAutoZoom) {
+            NavigationAutoZoomPolicy.computeTargetTilt(
+                speedKmh = speedKmh,
+                is3dFollow = is3dFollow,
+                distanceToNextManeuverMeters = distanceToNextManeuverMeters,
+                turnType = nextTurnType
+            )
+        } else {
+            if (is3dFollow) 48.0 else 0.0
+        }
+        val zoomDelta = if (followTracker.lastZoom.isFinite()) {
+            abs(targetZoom - followTracker.lastZoom)
+        } else {
+            Double.POSITIVE_INFINITY
+        }
 
         if (followTracker.wasFollowing &&
             followTracker.lastIs3d == is3dFollow &&
@@ -737,7 +817,7 @@ fun KurveMapLibreView(
                 safeLon
             )
             val bearingDiff = abs(GeoUtils.angleDiffDeg(followTracker.lastBearing, targetBearing))
-            if (movedMeters < 1.5 && bearingDiff < 2.5) {
+            if (movedMeters < 1.5 && bearingDiff < 2.5 && (!useAutoZoom || zoomDelta < NavigationAutoZoomPolicy.DEFAULT_DEADBAND)) {
                 return@LaunchedEffect
             }
         }
@@ -745,9 +825,9 @@ fun KurveMapLibreView(
         try {
             val pos = CameraPosition.Builder()
                 .target(LatLng(safeLat, safeLon))
-                .zoom(map.cameraPosition.zoom.takeIf { it.isFinite() && it > 2.0 } ?: zoomLevel)
+                .zoom(targetZoom)
                 .bearing(targetBearing)
-                .tilt(if (is3dFollow) 48.0 else 0.0)
+                .tilt(targetTilt)
                 .build()
             map.easeCamera(CameraUpdateFactory.newCameraPosition(pos), 300)
             followTracker.wasFollowing = true
@@ -755,6 +835,7 @@ fun KurveMapLibreView(
             followTracker.lastLon = safeLon
             followTracker.lastBearing = targetBearing
             followTracker.lastIs3d = is3dFollow
+            followTracker.lastZoom = targetZoom
         } catch (_: Throwable) {
         }
     }
@@ -853,22 +934,45 @@ fun KurveMapLibreView(
                     }
                 }
                 cmd.recenter -> {
+                    followTracker.manualZoomHoldUntilMs = 0L
                     val safeLat = centerLat.takeIf { it.isFinite() && it in -85.0..85.0 } ?: 48.1486
                     val safeLon = centerLon.takeIf { it.isFinite() && it in -180.0..180.0 } ?: 17.1077
+                    val recenterZoom = if (isNavigating && autoZoomBySpeed) {
+                        NavigationAutoZoomPolicy.computeTargetZoom(
+                            speedKmh = speedKmh,
+                            distanceToNextManeuverMeters = distanceToNextManeuverMeters,
+                            turnType = nextTurnType,
+                            isCarDisplay = false
+                        )
+                    } else {
+                        zoomLevel
+                    }
+                    val recenterTilt = if (isNavigating && autoZoomBySpeed) {
+                        NavigationAutoZoomPolicy.computeTargetTilt(
+                            speedKmh = speedKmh,
+                            is3dFollow = is3dFollow,
+                            distanceToNextManeuverMeters = distanceToNextManeuverMeters,
+                            turnType = nextTurnType
+                        )
+                    } else {
+                        if (is3dFollow) 48.0 else 0.0
+                    }
                     map.animateCamera(
                         CameraUpdateFactory.newCameraPosition(
                             CameraPosition.Builder()
                                 .target(LatLng(safeLat, safeLon))
-                                .zoom(zoomLevel)
+                                .zoom(recenterZoom)
                                 .bearing(if (is3dFollow && bearingDeg.isFinite()) bearingDeg else 0.0)
-                                .tilt(if (is3dFollow) 48.0 else 0.0)
+                                .tilt(recenterTilt)
                                 .build()
                         ),
                         300
                     )
+                    followTracker.lastZoom = recenterZoom
                 }
                 else -> {
                     if (cmd.zoomDelta != 0.0 && cmd.zoomDelta.isFinite()) {
+                        followTracker.manualZoomHoldUntilMs = SystemClock.uptimeMillis() + NavigationAutoZoomPolicy.MANUAL_ZOOM_HOLD_MS
                         map.animateCamera(CameraUpdateFactory.zoomBy(cmd.zoomDelta), 200)
                     }
                     if ((cmd.panDx != 0f || cmd.panDy != 0f) && cmd.panDx.isFinite() && cmd.panDy.isFinite()) {
@@ -889,6 +993,10 @@ fun KurveMapLibreView(
                         if (isDisposed || isMapViewDestroyed) return@getMapAsync
                         listenerRegistry.unregisterAll()
                         mapLibreMap = map
+                        if (currentLowMemoryMode) {
+                            map.setPrefetchZoomDelta(0)
+                            map.setPrefetchesTiles(false)
+                        }
                         map.uiSettings.apply {
                             isCompassEnabled = false
                             isLogoEnabled = false
@@ -949,6 +1057,9 @@ fun KurveMapLibreView(
                         // Immediately drop follow mode when user pans, drags, rotates, or pinches!
                         val cameraMoveStartedListener = MapLibreMap.OnCameraMoveStartedListener { reason ->
                             if (!isDisposed && !isMapViewDestroyed && reason == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) {
+                                if (currentFollowUser) {
+                                    followTracker.manualZoomHoldUntilMs = SystemClock.uptimeMillis() + NavigationAutoZoomPolicy.MANUAL_ZOOM_HOLD_MS
+                                }
                                 currentOnUserMapDrag?.invoke()
                             }
                         }
@@ -1779,6 +1890,38 @@ private fun ensureKurveSourcesAndLayers(style: Style, routeColorHex: String) {
         )
     }
 
+    if (style.getSource("active-route-traversed-src") == null) {
+        style.addSource(GeoJsonSource("active-route-traversed-src", EMPTY_FC))
+    }
+    if (style.getLayer("active-route-traversed-casing") == null) {
+        val traversedCasing = LineLayer("active-route-traversed-casing", "active-route-traversed-src").withProperties(
+            PropertyFactory.lineColor("#263238"),
+            PropertyFactory.lineWidth(8.0f),
+            PropertyFactory.lineOpacity(0.55f),
+            PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+            PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)
+        )
+        if (style.getLayer("active-route-casing") != null) {
+            style.addLayerBelow(traversedCasing, "active-route-casing")
+        } else {
+            style.addLayer(traversedCasing)
+        }
+    }
+    if (style.getLayer("active-route-traversed-line") == null) {
+        val traversedLine = LineLayer("active-route-traversed-line", "active-route-traversed-src").withProperties(
+            PropertyFactory.lineColor("#8D99AE"),
+            PropertyFactory.lineWidth(4.8f),
+            PropertyFactory.lineOpacity(0.75f),
+            PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+            PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)
+        )
+        if (style.getLayer("active-route-casing") != null) {
+            style.addLayerBelow(traversedLine, "active-route-casing")
+        } else {
+            style.addLayer(traversedLine)
+        }
+    }
+
     if (style.getSource("active-route-src") == null) {
         style.addSource(GeoJsonSource("active-route-src", EMPTY_FC))
     }
@@ -2109,6 +2252,7 @@ private fun ensureKurveSourcesAndLayers(style: Style, routeColorHex: String) {
 
 private data class PreparedRouteGeoJson(
     val altGeo: String,
+    val traversedGeo: String,
     val routeGeo: String,
     val showLoopDirectionArrows: Boolean,
     val terrainGeo: String,
@@ -2118,6 +2262,7 @@ private data class PreparedRouteGeoJson(
 
 private fun buildRouteGeoJson(
     routePoints: List<RoutePoint>,
+    traversedRoutePointIndex: Int = 0,
     routeTerrainSegments: List<RouteTerrainSegment>,
     showTerrainColors: Boolean,
     previewRoutes: List<ComputedRoute>,
@@ -2147,17 +2292,46 @@ private fun buildRouteGeoJson(
         safeRoutePts.size >= 5 &&
         outboundSplitPointIndex in 2 until safeRoutePts.lastIndex - 1
 
-    val routeGeo = if (safeRoutePts.size >= 2) {
-        val routeCoords = safeRoutePts.joinToString(",") { "[${it.longitude},${it.latitude}]" }
+    val splitIdx = if (traversedRoutePointIndex > 0 && safeRoutePts.size >= 2) {
+        traversedRoutePointIndex.coerceIn(0, safeRoutePts.lastIndex)
+    } else {
+        0
+    }
+
+    val traversedPts = if (splitIdx > 0 && safeRoutePts.size >= 2) {
+        safeRoutePts.subList(0, splitIdx + 1)
+    } else {
+        emptyList()
+    }
+    val traversedGeo = if (traversedPts.size >= 2) {
+        val coords = traversedPts.joinToString(",") { "[${it.longitude},${it.latitude}]" }
+        """{"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"LineString","coordinates":[$coords]}}]}"""
+    } else {
+        EMPTY_FC
+    }
+
+    val remainingPts = if (splitIdx > 0 && safeRoutePts.size >= 2) {
+        safeRoutePts.subList(splitIdx, safeRoutePts.size)
+    } else {
+        safeRoutePts
+    }
+    val routeGeo = if (remainingPts.size >= 2) {
+        val routeCoords = remainingPts.joinToString(",") { "[${it.longitude},${it.latitude}]" }
         """{"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"LineString","coordinates":[$routeCoords]}}]}"""
     } else {
         EMPTY_FC
     }
 
     // Terrain-colored segments on top of active-route-casing when enabled
+    val terrainSplitIdx = if (traversedRoutePointIndex > 0 && routePoints.size >= 2) {
+        traversedRoutePointIndex.coerceIn(0, routePoints.lastIndex)
+    } else {
+        0
+    }
     val terrainFeatures = if (showTerrainColors && routeTerrainSegments.isNotEmpty() && routePoints.size >= 2) {
         routeTerrainSegments.mapNotNull { seg ->
-            val startIdx = seg.startPointIndex.coerceIn(0, routePoints.lastIndex)
+            val rawStartIdx = seg.startPointIndex.coerceIn(0, routePoints.lastIndex)
+            val startIdx = maxOf(rawStartIdx, terrainSplitIdx)
             val endIdx = seg.endPointIndex.coerceIn(0, routePoints.lastIndex)
             if (endIdx <= startIdx) return@mapNotNull null
             val segPts = routePoints.subList(startIdx, endIdx + 1)
@@ -2187,6 +2361,7 @@ private fun buildRouteGeoJson(
 
     return PreparedRouteGeoJson(
         altGeo = altGeo,
+        traversedGeo = traversedGeo,
         routeGeo = routeGeo,
         showLoopDirectionArrows = showLoopDirectionArrows,
         terrainGeo = terrainGeo,
@@ -2204,6 +2379,7 @@ private fun applyRouteGeoJsonLayers(
     if (!style.isFullyLoaded) return
 
     style.getSourceAs<GeoJsonSource>("preview-alt-src")?.setGeoJson(prepared.altGeo)
+    style.getSourceAs<GeoJsonSource>("active-route-traversed-src")?.setGeoJson(prepared.traversedGeo)
     style.getSourceAs<GeoJsonSource>("active-route-src")?.setGeoJson(prepared.routeGeo)
     style.getLayerAs<LineLayer>("active-route-line")?.setProperties(PropertyFactory.lineColor(routeColorHex))
     style.getSourceAs<GeoJsonSource>("active-route-return-src")?.setGeoJson(EMPTY_FC)
@@ -2212,6 +2388,12 @@ private fun applyRouteGeoJsonLayers(
     )
     style.getSourceAs<GeoJsonSource>("active-route-terrain-src")?.setGeoJson(prepared.terrainGeo)
     if (isDirectBeelineRoute) {
+        style.getLayerAs<LineLayer>("active-route-traversed-casing")?.setProperties(
+            PropertyFactory.visibility(Property.NONE)
+        )
+        style.getLayerAs<LineLayer>("active-route-traversed-line")?.setProperties(
+            PropertyFactory.visibility(Property.NONE)
+        )
         style.getLayerAs<LineLayer>("active-route-casing")?.setProperties(
             PropertyFactory.visibility(Property.NONE)
         )
@@ -2225,6 +2407,12 @@ private fun applyRouteGeoJsonLayers(
             PropertyFactory.visibility(Property.VISIBLE)
         )
     } else {
+        style.getLayerAs<LineLayer>("active-route-traversed-casing")?.setProperties(
+            PropertyFactory.visibility(Property.VISIBLE)
+        )
+        style.getLayerAs<LineLayer>("active-route-traversed-line")?.setProperties(
+            PropertyFactory.visibility(Property.VISIBLE)
+        )
         style.getLayerAs<LineLayer>("active-route-beeline-line")?.setProperties(
             PropertyFactory.visibility(Property.NONE)
         )

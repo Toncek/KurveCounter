@@ -27,7 +27,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.car.app.connection.CarConnection
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Observer
 import androidx.navigation.NavController
 import com.motogeek.telemetry.R
 import com.motogeek.telemetry.domain.maps.PersistentStorageManager
@@ -38,6 +40,7 @@ import com.motogeek.telemetry.domain.toSafeDouble
 import com.motogeek.telemetry.domain.toSafeInt
 import com.motogeek.telemetry.service.*
 import com.motogeek.telemetry.ui.theme.*
+import com.motogeek.telemetry.worker.AutoWifiOfflineSyncScheduler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -77,7 +80,7 @@ fun SettingsScreen(viewModel: MainViewModel, navController: NavController) {
     ) {
         scope.launch {
             snackbarHostState.showSnackbar(
-                appLang.pick("Companion Bluetooth device updated.", "Párovanie Companion Bluetooth zariadenia dokončené.")
+                appLang.pick("Companion Bluetooth device updated.", "Párovanie Companion Bluetooth zariadenia dokončené.", "อัปเดตอุปกรณ์ Bluetooth Companion แล้ว")
             )
         }
     }
@@ -135,7 +138,8 @@ fun SettingsScreen(viewModel: MainViewModel, navController: NavController) {
                 Text(
                     text = tr(
                         "Database stores canonical metric SI values for GPX & Drive sync consistency.",
-                        "Databáza ukladá hodnoty interne v metrických SI jednotkách pre konzistenciu GPX a synchronizácie."
+                        "Databáza ukladá hodnoty interne v metrických SI jednotkách pre konzistenciu GPX a synchronizácie.",
+                        "ฐานข้อมูลเก็บค่าเป็นหน่วยเมตริก SI มาตรฐานเพื่อความสอดคล้องในการซิงค์ GPX และ Drive"
                     ),
                     color = Color.Gray,
                     fontSize = 11.sp
@@ -215,6 +219,23 @@ fun SettingsScreen(viewModel: MainViewModel, navController: NavController) {
                     checked = settings.downloadsWifiOnly,
                     onCheckedChange = { v -> viewModel.updateSettings { it.downloadsWifiOnly = v } }
                 )
+                SettingsSwitchRow(
+                    title = tr(
+                        "Auto-download local map & POIs to vault on Wi-Fi",
+                        "Automaticky sťahovať lokálnu mapu a POI na Wi-Fi",
+                        "ดาวน์โหลดแผนที่และ POI พื้นที่ปัจจุบันอัตโนมัติเมื่อต่อ Wi-Fi"
+                    ),
+                    checked = settings.autoDownloadOfflineOnWifi,
+                    onCheckedChange = { v ->
+                        viewModel.updateSettings { it.autoDownloadOfflineOnWifi = v }
+                        if (v) {
+                            AutoWifiOfflineSyncScheduler.schedulePeriodic(context)
+                            AutoWifiOfflineSyncScheduler.enqueueImmediateIfOnWifi(context, force = true)
+                        } else {
+                            AutoWifiOfflineSyncScheduler.cancelAll(context)
+                        }
+                    }
+                )
             }
 
             // 2. ACCOUNT, BACKUP & SYNC
@@ -235,14 +256,29 @@ fun SettingsScreen(viewModel: MainViewModel, navController: NavController) {
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 SettingsSwitchRow(
-                    title = tr("Auto-sync garage & planned routes", "Automatický sync garáže a trás", "ซิงค์โรงรถและเส้นทางอัตโนมัติ"),
+                    title = tr(
+                        "Auto-sync garage, routes & settings",
+                        "Automatický sync garáže, trás a nastavení",
+                        "ซิงค์โรงรถ เส้นทาง และการตั้งค่าอัตโนมัติ"
+                    ),
                     checked = settings.autoSyncGarageAndRoutes,
-                    onCheckedChange = { v -> viewModel.updateSettings { it.autoSyncGarageAndRoutes = v } }
+                    onCheckedChange = { v ->
+                        viewModel.updateSettings { it.autoSyncGarageAndRoutes = v }
+                        if (v) {
+                            DriveSyncScheduler.schedulePeriodic(context, replaceExisting = true)
+                            DriveSyncScheduler.enqueue(context)
+                        } else {
+                            DriveSyncScheduler.cancel(context)
+                        }
+                    }
                 )
                 SettingsSwitchRow(
                     title = tr("Sync on Wi-Fi only", "Synchronizovať len na Wi-Fi", "ซิงค์ผ่าน Wi-Fi เท่านั้น"),
                     checked = settings.syncWifiOnly,
-                    onCheckedChange = { v -> viewModel.updateSettings { it.syncWifiOnly = v } }
+                    onCheckedChange = { v ->
+                        viewModel.updateSettings { it.syncWifiOnly = v }
+                        DriveSyncScheduler.schedulePeriodic(context, replaceExisting = true)
+                    }
                 )
                 SettingsSwitchRow(
                     title = tr("Auto local safety backup before import", "Automatická lokálna záloha pred importom", "สำรองข้อมูลในเครื่องอัตโนมัติก่อนนำเข้า"),
@@ -323,11 +359,6 @@ fun SettingsScreen(viewModel: MainViewModel, navController: NavController) {
                     title = tr("Show one-tap start notification on BT connect", "Notifikácia jedným klikom pri BT pripojení", "แจ้งเตือนเริ่มขับขี่เมื่อเชื่อมต่อ BT"),
                     checked = settings.autoStartOnBluetooth,
                     onCheckedChange = { v -> viewModel.updateSettings { it.autoStartOnBluetooth = v } }
-                )
-                SettingsSwitchRow(
-                    title = tr("Auto-switch to Car profile on Android Auto", "Prepnúť profil na Auto pri Android Auto", "สลับเป็นโปรไฟล์รถยนต์อัตโนมัติบน Android Auto"),
-                    checked = settings.autoSwitchCarOnAndroidAuto,
-                    onCheckedChange = { v -> viewModel.updateSettings { it.autoSwitchCarOnAndroidAuto = v } }
                 )
 
                 var pauseSpeedText by remember(settings.autoPauseSpeedKmh) { mutableStateOf(settings.autoPauseSpeedKmh.toString()) }
@@ -411,6 +442,100 @@ fun SettingsScreen(viewModel: MainViewModel, navController: NavController) {
                 }
             }
 
+            // ANDROID AUTO
+            var carConnectionType by remember { mutableIntStateOf(CarConnection.CONNECTION_TYPE_NOT_CONNECTED) }
+            DisposableEffect(context) {
+                val liveData = CarConnection(context).type
+                val observer = Observer<Int> { value ->
+                    carConnectionType = value
+                }
+                liveData.observeForever(observer)
+                onDispose {
+                    liveData.removeObserver(observer)
+                }
+            }
+            val isSideloaded = remember(context) {
+                runCatching {
+                    val installer = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        context.packageManager.getInstallSourceInfo(context.packageName).installingPackageName
+                    } else {
+                        @Suppress("DEPRECATION")
+                        context.packageManager.getInstallerPackageName(context.packageName)
+                    }
+                    installer != "com.android.vending"
+                }.getOrDefault(false)
+            }
+            val isCarConnected = carConnectionType == CarConnection.CONNECTION_TYPE_PROJECTION ||
+                carConnectionType == CarConnection.CONNECTION_TYPE_NATIVE
+            val carStatusText = when (carConnectionType) {
+                CarConnection.CONNECTION_TYPE_PROJECTION -> tr(
+                    "Connected (Android Auto Projection)",
+                    "Pripojené (Android Auto Projection)",
+                    "เชื่อมต่อแล้ว (Android Auto Projection)"
+                )
+                CarConnection.CONNECTION_TYPE_NATIVE -> tr(
+                    "Connected (Automotive)",
+                    "Pripojené (Automotive OS)",
+                    "เชื่อมต่อแล้ว (Automotive OS)"
+                )
+                else -> tr("Not connected", "Nepripojené", "ไม่ได้เชื่อมต่อ")
+            }
+
+            SettingsSectionCard(
+                title = tr("Android Auto", "Android Auto", "Android Auto"),
+                icon = Icons.Default.DirectionsCar,
+                accent = if (isCarConnected) ApexEmeraldGreen else TelemetryIceCyan
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = tr("Connection status", "Stav pripojenia", "สถานะการเชื่อมต่อ"),
+                        color = Color.LightGray,
+                        fontSize = 12.sp
+                    )
+                    Text(
+                        text = carStatusText,
+                        color = if (isCarConnected) ApexEmeraldGreen else Color.Gray,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp
+                    )
+                }
+                if (isSideloaded) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Surface(
+                        color = WarningGold.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, WarningGold.copy(alpha = 0.5f)),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = tr(
+                                "Sideloaded APK detected: to show KurveCounter in your car launcher, open Android Auto Settings -> tap Version 10x -> Developer settings -> enable Unknown sources.",
+                                "Zistený sideload APK: pre zobrazenie KurveCounter v aute otvorte Nastavenia Android Auto -> 10x ťuknite na Verzia -> Vývojárske nastavenia -> povoľte Neznáme zdroje.",
+                                "ตรวจพบการติดตั้งแบบ Sideload: หากต้องการให้ KurveCounter แสดงในรถ ให้เปิด Android Auto Settings -> แตะ Version 10 ครั้ง -> Developer settings -> เปิด Unknown sources"
+                            ),
+                            color = WarningGold,
+                            fontSize = 11.sp,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                SettingsSwitchRow(
+                    title = tr("Auto-switch to Car profile on Android Auto", "Prepnúť profil na Auto pri Android Auto", "สลับเป็นโปรไฟล์รถยนต์อัตโนมัติบน Android Auto"),
+                    checked = settings.autoSwitchCarOnAndroidAuto,
+                    onCheckedChange = { v -> viewModel.updateSettings { it.autoSwitchCarOnAndroidAuto = v } }
+                )
+                SettingsSwitchRow(
+                    title = tr("Mute turn-by-turn voice guidance", "Stlmiť hlasové pokyny navigácie", "ปิดเสียงนำทางแบบเลี้ยวต่อเลี้ยว"),
+                    checked = settings.voiceGuidanceMuted,
+                    onCheckedChange = { v -> viewModel.updateSettings { it.voiceGuidanceMuted = v } }
+                )
+            }
+
             // 4. NAVIGATION, MAPS & GPX
             SettingsSectionCard(
                 title = trRes(R.string.settings_section_navigation),
@@ -465,6 +590,11 @@ fun SettingsScreen(viewModel: MainViewModel, navController: NavController) {
                     checked = settings.autoRecalculateRoute,
                     onCheckedChange = { v -> viewModel.updateSettings { it.autoRecalculateRoute = v } }
                 )
+                SettingsSwitchRow(
+                    title = tr("Auto-zoom by speed during navigation", "Automatický zoom podľa rýchlosti pri navigácii", "ซูมอัตโนมัติตามความเร็วระหว่างนำทาง"),
+                    checked = settings.autoZoomBySpeed,
+                    onCheckedChange = { v -> viewModel.updateSettings { it.autoZoomBySpeed = v } }
+                )
 
                 var poiCorridorText by remember(settings.poiDetourThresholdMeters) { mutableStateOf(settings.poiDetourThresholdMeters.toString()) }
                 OutlinedTextField(
@@ -507,7 +637,7 @@ fun SettingsScreen(viewModel: MainViewModel, navController: NavController) {
                         googleKey = it
                         viewModel.updateSettings { p -> p.googlePlacesApiKey = it }
                     },
-                    label = { Text(tr("Google Places / Routes API Key (Optional)", "Google Places / Routes API kľúč (Voliteľné)")) },
+                    label = { Text(tr("Google Places / Routes API Key (Optional)", "Google Places / Routes API kľúč (Voliteľné)", "คีย์ API Google Places / Routes (ไม่บังคับ)")) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -519,7 +649,7 @@ fun SettingsScreen(viewModel: MainViewModel, navController: NavController) {
                         otmKey = it
                         viewModel.updateSettings { p -> p.openTripMapApiKey = it }
                     },
-                    label = { Text(tr("OpenTripMap ODbL API Key (Optional)", "OpenTripMap ODbL API kľúč (Voliteľné)")) },
+                    label = { Text(tr("OpenTripMap ODbL API Key (Optional)", "OpenTripMap ODbL API kľúč (Voliteľné)", "คีย์ API OpenTripMap ODbL (ไม่บังคับ)")) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -531,7 +661,7 @@ fun SettingsScreen(viewModel: MainViewModel, navController: NavController) {
                         fsqKey = it
                         viewModel.updateSettings { p -> p.foursquareApiKey = it }
                     },
-                    label = { Text(tr("Foursquare Places API Key (Optional)", "Foursquare Places API kľúč (Voliteľné)")) },
+                    label = { Text(tr("Foursquare Places API Key (Optional)", "Foursquare Places API kľúč (Voliteľné)", "คีย์ API Foursquare Places (ไม่บังคับ)")) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -615,10 +745,10 @@ fun SettingsScreen(viewModel: MainViewModel, navController: NavController) {
         AlertDialog(
             onDismissRequest = { showBtBindDialog = false },
             containerColor = TftSurfaceDark,
-            title = { Text(tr("Bind Bluetooth Device to Vehicle", "Priradiť BT zariadenie k vozidlu"), color = Color.White) },
+            title = { Text(tr("Bind Bluetooth Device to Vehicle", "Priradiť BT zariadenie k vozidlu", "ผูกอุปกรณ์ Bluetooth กับรถ"), color = Color.White) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(tr("Select vehicle:", "Vyberte vozidlo:"), color = Color.Gray, fontSize = 12.sp)
+                    Text(tr("Select vehicle:", "Vyberte vozidlo:", "เลือกรถ:"), color = Color.Gray, fontSize = 12.sp)
                     allVehicles.forEach { v ->
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -629,9 +759,9 @@ fun SettingsScreen(viewModel: MainViewModel, navController: NavController) {
                         }
                     }
                     HorizontalDivider(color = TitaniumBorder)
-                    Text(tr("Paired Bluetooth Devices:", "Spárované BT zariadenia:"), color = Color.Gray, fontSize = 12.sp)
+                    Text(tr("Paired Bluetooth Devices:", "Spárované BT zariadenia:", "อุปกรณ์ Bluetooth ที่จับคู่แล้ว:"), color = Color.Gray, fontSize = 12.sp)
                     if (pairedDevices.isEmpty()) {
-                        Text(tr("No paired devices found (or permission missing).", "Žiadne spárované zariadenia."), color = Color.Gray, fontSize = 12.sp)
+                        Text(tr("No paired devices found (or permission missing).", "Žiadne spárované zariadenia.", "ไม่พบอุปกรณ์ที่จับคู่ (หรือยังไม่ได้รับสิทธิ์)"), color = Color.Gray, fontSize = 12.sp)
                     } else {
                         pairedDevices.forEach { dev ->
                             OutlinedButton(

@@ -42,12 +42,12 @@ private data class ActivityItem(
 )
 
 private fun localizedCategoryLabel(category: String, appLang: AppLang): String = when (category.uppercase()) {
-    "ALL" -> appLang.pick("ALL", "VŠETKO")
-    "RIDES" -> appLang.pick("RIDES", "JAZDY")
-    "SERVICE" -> appLang.pick("SERVICE", "SERVIS")
-    "FUEL" -> appLang.pick("FUEL", "PALIVO")
-    "PARTS" -> appLang.pick("PARTS", "DIELY")
-    "SYSTEM" -> appLang.pick("SYSTEM", "SYSTÉM")
+    "ALL" -> appLang.pick("ALL", "VŠETKO", "ทั้งหมด")
+    "RIDES" -> appLang.pick("RIDES", "JAZDY", "ทริป")
+    "SERVICE" -> appLang.pick("SERVICE", "SERVIS", "ซ่อมบำรุง")
+    "FUEL" -> appLang.pick("FUEL", "PALIVO", "เชื้อเพลิง")
+    "PARTS" -> appLang.pick("PARTS", "DIELY", "อะไหล่")
+    "SYSTEM" -> appLang.pick("SYSTEM", "SYSTÉM", "ระบบ")
     else -> category.uppercase()
 }
 
@@ -98,11 +98,12 @@ fun LogsScreen(viewModel: MainViewModel, navController: NavController) {
                     id = "ride_${ride.rideId}",
                     timestampMs = ride.startTimeEpochMs,
                     category = "RIDES",
-                    title = ride.name?.ifBlank { appLang.pick("Ride #${ride.rideId}", "Jazda #${ride.rideId}") }
-                        ?: appLang.pick("Ride #${ride.rideId}", "Jazda #${ride.rideId}"),
+                    title = ride.name?.ifBlank { appLang.pick("Ride #${ride.rideId}", "Jazda #${ride.rideId}", "ทริป #${ride.rideId}") }
+                        ?: appLang.pick("Ride #${ride.rideId}", "Jazda #${ride.rideId}", "ทริป #${ride.rideId}"),
                     details = appLang.pick(
                         "${String.format(java.util.Locale.US, "%.1f", ride.distanceKm)} km • Peak Lean: ${ride.maxLeanLeftDeg.toInt()}°L / ${ride.maxLeanRightDeg.toInt()}°R • ${ride.avgSpeedKmh.toInt()} km/h avg",
-                        "${String.format(java.util.Locale.US, "%.1f", ride.distanceKm)} km • Max náklon: ${ride.maxLeanLeftDeg.toInt()}°Ľ / ${ride.maxLeanRightDeg.toInt()}°P • ${ride.avgSpeedKmh.toInt()} km/h priem."
+                        "${String.format(java.util.Locale.US, "%.1f", ride.distanceKm)} km • Max náklon: ${ride.maxLeanLeftDeg.toInt()}°Ľ / ${ride.maxLeanRightDeg.toInt()}°P • ${ride.avgSpeedKmh.toInt()} km/h priem.",
+                        "${String.format(java.util.Locale.US, "%.1f", ride.distanceKm)} กม. • เอียงสูงสุด: ${ride.maxLeanLeftDeg.toInt()}°ซ้าย / ${ride.maxLeanRightDeg.toInt()}°ขวา • เฉลี่ย ${ride.avgSpeedKmh.toInt()} กม./ชม."
                     ),
                     dateDisplay = Instant.ofEpochMilli(ride.startTimeEpochMs).atZone(zoneId).format(TIMELINE_DATE_FORMATTER),
                     icon = Icons.Default.Speed,
@@ -125,7 +126,8 @@ fun LogsScreen(viewModel: MainViewModel, navController: NavController) {
                     title = s.serviceTitle,
                     details = appLang.pick(
                         "Odo: ${s.odometerAtServiceKm.toInt()} km • ${s.locationOrShop} ${if (s.costEur > 0) "• ${s.costEur.toInt()} $currency" else ""} • ${s.notes}",
-                        "Tach: ${s.odometerAtServiceKm.toInt()} km • ${s.locationOrShop} ${if (s.costEur > 0) "• ${s.costEur.toInt()} $currency" else ""} • ${s.notes}"
+                        "Tach: ${s.odometerAtServiceKm.toInt()} km • ${s.locationOrShop} ${if (s.costEur > 0) "• ${s.costEur.toInt()} $currency" else ""} • ${s.notes}",
+                        "เลขไมล์: ${s.odometerAtServiceKm.toInt()} กม. • ${s.locationOrShop} ${if (s.costEur > 0) "• ${s.costEur.toInt()} $currency" else ""} • ${s.notes}"
                     ),
                     dateDisplay = s.performedAtIsoDate,
                     icon = Icons.Default.Build,
@@ -145,10 +147,11 @@ fun LogsScreen(viewModel: MainViewModel, navController: NavController) {
                     id = "fuel_${f.fuelId}",
                     timestampMs = epoch,
                     category = "FUEL",
-                    title = appLang.pick("${f.liters} L Fill-up", "${f.liters} L Tankovanie"),
+                    title = appLang.pick("${f.liters} L Fill-up", "${f.liters} L Tankovanie", "เติมน้ำมัน ${f.liters} ลิตร"),
                     details = appLang.pick(
                         "Total: ${String.format(java.util.Locale.US, "%.2f", f.totalCost)} $currency • Odo: ${f.odometerKm.toInt()} km ${if (f.notes.isNotBlank()) "• ${f.notes}" else ""}",
-                        "Celkom: ${String.format(java.util.Locale.US, "%.2f", f.totalCost)} $currency • Tach: ${f.odometerKm.toInt()} km ${if (f.notes.isNotBlank()) "• ${f.notes}" else ""}"
+                        "Celkom: ${String.format(java.util.Locale.US, "%.2f", f.totalCost)} $currency • Tach: ${f.odometerKm.toInt()} km ${if (f.notes.isNotBlank()) "• ${f.notes}" else ""}",
+                        "รวม: ${String.format(java.util.Locale.US, "%.2f", f.totalCost)} $currency • เลขไมล์: ${f.odometerKm.toInt()} กม. ${if (f.notes.isNotBlank()) "• ${f.notes}" else ""}"
                     ),
                     dateDisplay = f.dateIso,
                     icon = Icons.Default.LocalGasStation,
@@ -168,10 +171,11 @@ fun LogsScreen(viewModel: MainViewModel, navController: NavController) {
                     id = "part_${p.partId}",
                     timestampMs = epoch,
                     category = "PARTS",
-                    title = appLang.pick("Part: ${p.partName}", "Diel: ${p.partName}"),
+                    title = appLang.pick("Part: ${p.partName}", "Diel: ${p.partName}", "อะไหล่: ${p.partName}"),
                     details = appLang.pick(
                         "${p.brand} ${p.partNumber} • ${p.cost.toInt()} $currency • Installed at ${p.odometerKm.toInt()} km",
-                        "${p.brand} ${p.partNumber} • ${p.cost.toInt()} $currency • Namontované pri ${p.odometerKm.toInt()} km"
+                        "${p.brand} ${p.partNumber} • ${p.cost.toInt()} $currency • Namontované pri ${p.odometerKm.toInt()} km",
+                        "${p.brand} ${p.partNumber} • ${p.cost.toInt()} $currency • ติดตั้งที่เลขไมล์ ${p.odometerKm.toInt()} กม."
                     ),
                     dateDisplay = p.dateIso,
                     icon = Icons.Default.Handyman,
@@ -197,7 +201,7 @@ fun LogsScreen(viewModel: MainViewModel, navController: NavController) {
             TopAppBar(
                 title = {
                     Text(
-                        text = tr("Activity Timeline & Logs", "Časová os & záznamy"),
+                        text = tr("Activity Timeline & Logs", "Časová os & záznamy", "ไทม์ไลน์กิจกรรมและบันทึก"),
                         color = Color.White,
                         fontWeight = FontWeight.Bold,
                         fontSize = 18.sp
@@ -211,7 +215,7 @@ fun LogsScreen(viewModel: MainViewModel, navController: NavController) {
                     }) {
                         Icon(
                             Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = tr("Back", "Späť"),
+                            contentDescription = tr("Back", "Späť", "กลับ"),
                             tint = RacingAmberPrimary
                         )
                     }
@@ -219,7 +223,7 @@ fun LogsScreen(viewModel: MainViewModel, navController: NavController) {
                 actions = {
                     if (selectedFilter == "ALL" || selectedFilter == "SYSTEM") {
                         IconButton(onClick = { showClearConfirmDialog = true }) {
-                            Icon(Icons.Default.DeleteSweep, contentDescription = tr("Clear", "Vymazať"), tint = Color.Gray)
+                            Icon(Icons.Default.DeleteSweep, contentDescription = tr("Clear", "Vymazať", "ล้าง"), tint = Color.Gray)
                         }
                     }
                 },
@@ -240,7 +244,7 @@ fun LogsScreen(viewModel: MainViewModel, navController: NavController) {
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
-                placeholder = { Text(tr("Search activity feed...", "Hľadať v záznamoch aktivity..."), color = Color.Gray, fontSize = 12.sp) },
+                placeholder = { Text(tr("Search activity feed...", "Hľadať v záznamoch aktivity...", "ค้นหาในบันทึกกิจกรรม..."), color = Color.Gray, fontSize = 12.sp) },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = Color.Gray, modifier = Modifier.size(18.dp)) },
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = RacingAmberPrimary,
@@ -276,7 +280,7 @@ fun LogsScreen(viewModel: MainViewModel, navController: NavController) {
 
             if (filtered.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(tr("No activities found.", "Nenašli sa žiadne aktivity."), color = Color.Gray)
+                    Text(tr("No activities found.", "Nenašli sa žiadne aktivity.", "ไม่พบรายการกิจกรรม"), color = Color.Gray)
                 }
             } else {
                 LazyColumn(
@@ -297,7 +301,7 @@ fun LogsScreen(viewModel: MainViewModel, navController: NavController) {
             containerColor = TftSurfaceDark,
             title = {
                 Text(
-                    text = tr("Clear System Logs", "Vymazať systémové záznamy"),
+                    text = tr("Clear System Logs", "Vymazať systémové záznamy", "ล้างบันทึกระบบ"),
                     color = Color.White,
                     fontWeight = FontWeight.Bold
                 )
@@ -306,7 +310,8 @@ fun LogsScreen(viewModel: MainViewModel, navController: NavController) {
                 Text(
                     text = tr(
                         "Are you sure you want to clear all system activity logs? Ride, service, fuel, and part records will remain untouched.",
-                        "Naozaj chcete vymazať všetky systémové záznamy aktivity? Záznamy jázd, servisu, tankovania a dielov zostanú zachované."
+                        "Naozaj chcete vymazať všetky systémové záznamy aktivity? Záznamy jázd, servisu, tankovania a dielov zostanú zachované.",
+                        "คุณแน่ใจหรือไม่ว่าต้องการล้างบันทึกกิจกรรมระบบทั้งหมด? ข้อมูลทริป การซ่อมบำรุง น้ำมัน และอะไหล่จะยังคงอยู่"
                     ),
                     color = Color.LightGray
                 )
@@ -317,16 +322,16 @@ fun LogsScreen(viewModel: MainViewModel, navController: NavController) {
                     showClearConfirmDialog = false
                     scope.launch {
                         snackbarHostState.showSnackbar(
-                            appLang.pick("Activity system logs cleared", "Systémové záznamy aktivity boli vymazané")
+                            appLang.pick("Activity system logs cleared", "Systémové záznamy aktivity boli vymazané", "ล้างบันทึกกิจกรรมระบบแล้ว")
                         )
                     }
                 }) {
-                    Text(tr("Clear Logs", "Vymazať záznamy"), color = RedlineCrimson, fontWeight = FontWeight.Bold)
+                    Text(tr("Clear Logs", "Vymazať záznamy", "ล้างบันทึก"), color = RedlineCrimson, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showClearConfirmDialog = false }) {
-                    Text(tr("Cancel", "Zrušiť"), color = Color.Gray)
+                    Text(tr("Cancel", "Zrušiť", "ยกเลิก"), color = Color.Gray)
                 }
             }
         )

@@ -86,7 +86,7 @@ fun GuidedImportDialog(
                         )
                         Column {
                             Text(
-                                text = tr("Guided Non-Destructive Import", "Sprievodca bezpečným importom"),
+                                text = tr("Guided Non-Destructive Import", "Sprievodca bezpečným importom", "ตัวช่วยนำเข้าข้อมูลอย่างปลอดภัย"),
                                 color = Color.White,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 16.sp
@@ -97,9 +97,9 @@ fun GuidedImportDialog(
                                 modifier = Modifier.padding(top = 2.dp)
                             ) {
                                 val (badgeLabel, badgeColor) = when (plan.format) {
-                                    ImportSourceFormat.MYBIKES_EXPORT -> tr("MyBikes v1 Export", "MyBikes v1 Export") to RacingAmberPrimary
-                                    ImportSourceFormat.KURVE_GARAGE_BACKUP -> tr("Kurve Counter Backup", "Kurve Counter Záloha") to TelemetryIceCyan
-                                    ImportSourceFormat.AI_MANUAL_SCHEDULE -> tr("AI Manual / Service Schedule", "AI Manuál / Plán údržby") to ApexEmeraldGreen
+                                    ImportSourceFormat.MYBIKES_EXPORT -> tr("MyBikes v1 Export", "MyBikes v1 Export", "ไฟล์ส่งออก MyBikes v1") to RacingAmberPrimary
+                                    ImportSourceFormat.KURVE_GARAGE_BACKUP -> tr("Kurve Counter Backup", "Kurve Counter Záloha", "ข้อมูลสำรอง Kurve Counter") to TelemetryIceCyan
+                                    ImportSourceFormat.AI_MANUAL_SCHEDULE -> tr("AI Manual / Service Schedule", "AI Manuál / Plán údržby", "คู่มือ AI / ตารางบำรุงรักษา") to ApexEmeraldGreen
                                 }
                                 Surface(
                                     color = badgeColor.copy(alpha = 0.18f),
@@ -153,7 +153,7 @@ fun GuidedImportDialog(
                         Spacer(modifier = Modifier.width(10.dp))
                         Column {
                             Text(
-                                text = tr("Safe & Non-Destructive", "Bezpečný & nedeštruktívny import"),
+                                text = tr("Safe & Non-Destructive", "Bezpečný & nedeštruktívny import", "ปลอดภัยและไม่ลบข้อมูลเดิม"),
                                 color = Color.White,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 12.sp
@@ -161,7 +161,8 @@ fun GuidedImportDialog(
                             Text(
                                 text = tr(
                                     "Existing garage records won't be wiped. You pick target motorcycles and selectively import history logs.",
-                                    "Existujúce záznamy garáže sa nezmažú. Zvoľte cieľové motocykle a vyberte konkrétne záznamy."
+                                    "Existujúce záznamy garáže sa nezmažú. Zvoľte cieľové motocykle a vyberte konkrétne záznamy.",
+                                    "ข้อมูลโรงรถที่มีอยู่จะไม่ถูกลบ คุณสามารถเลือกรถจักรยานยนต์ปลายทางและเลือกนำเข้าประวัติได้ตามต้องการ"
                                 ),
                                 color = Color(0xFFBAC5D5),
                                 fontSize = 11.sp
@@ -193,7 +194,8 @@ fun GuidedImportDialog(
                             Text(
                                 text = tr(
                                     "${plan.rawChangelogEntriesCount} raw changelog/audit events skipped (only bikes, maintenance, and logs imported).",
-                                    "${plan.rawChangelogEntriesCount} auditných záznamov preskočených (importujú sa len motocykle, servis a údržba)."
+                                    "${plan.rawChangelogEntriesCount} auditných záznamov preskočených (importujú sa len motocykle, servis a údržba).",
+                                    "ข้ามรายการบันทึกการเปลี่ยนแปลง/ตรวจสอบ ${plan.rawChangelogEntriesCount} รายการ (นำเข้าเฉพาะรถ การบำรุงรักษา และประวัติเท่านั้น)"
                                 ),
                                 color = Color.LightGray,
                                 fontSize = 11.sp
@@ -226,13 +228,17 @@ fun GuidedImportDialog(
                             Spacer(modifier = Modifier.width(6.dp))
                             Column {
                                 Text(
-                                    text = tr("Restore App Preferences & Units", "Obnoviť nastavenia aplikácie a jednotiek"),
+                                    text = tr("Restore App Preferences & Units", "Obnoviť nastavenia aplikácie a jednotiek", "กู้คืนการตั้งค่าแอปและหน่วยวัด"),
                                     color = Color.White,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Medium
                                 )
                                 Text(
-                                    text = tr("Telemetry units, tire pressure, temperature, and display settings.", "Jednotky telemetrie, tlaku, teploty a zobrazenia."),
+                                    text = tr(
+                                        "Telemetry units, tire pressure, temperature, and display settings.",
+                                        "Jednotky telemetrie, tlaku, teploty a zobrazenia.",
+                                        "หน่วยเทเลเมทรี แรงดันลมยาง อุณหภูมิ และการตั้งค่าการแสดงผล"
+                                    ),
                                     color = Color.Gray,
                                     fontSize = 10.sp
                                 )
@@ -307,7 +313,8 @@ fun GuidedImportDialog(
                                         Text(
                                             text = tr(
                                                 "Odometer: ${group.motorcycle.baseOdometerKm.toInt()} km → $totalOdo km",
-                                                "Tachometer: ${group.motorcycle.baseOdometerKm.toInt()} km → $totalOdo km"
+                                                "Tachometer: ${group.motorcycle.baseOdometerKm.toInt()} km → $totalOdo km",
+                                                "เลขไมล์: ${group.motorcycle.baseOdometerKm.toInt()} km → $totalOdo km"
                                             ),
                                             color = TelemetryIceCyan,
                                             fontSize = 11.sp,
@@ -324,7 +331,7 @@ fun GuidedImportDialog(
 
                                     // Destination Selector: Create New vs Merge Into Existing
                                     Text(
-                                        text = tr("To which motorbike?", "Do ktorého motocykla?"),
+                                        text = tr("To which motorbike?", "Do ktorého motocykla?", "นำเข้าสู่รถจักรยานยนต์คันไหน?"),
                                         color = Color(0xFF6B7A99),
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold,
@@ -350,7 +357,7 @@ fun GuidedImportDialog(
                                                     )
                                                 }
                                             },
-                                            label = { Text(tr("Create New Bike", "Vytvoriť nový motocykel"), fontSize = 11.sp) },
+                                            label = { Text(tr("Create New Bike", "Vytvoriť nový motocykel", "สร้างรถจักรยานยนต์ใหม่"), fontSize = 11.sp) },
                                             colors = FilterChipDefaults.filterChipColors(
                                                 selectedContainerColor = RacingAmberPrimary.copy(alpha = 0.2f),
                                                 selectedLabelColor = RacingAmberPrimary
@@ -369,7 +376,7 @@ fun GuidedImportDialog(
                                                     )
                                                 }
                                             },
-                                            label = { Text(tr("Merge Into Existing Bike", "Zlúčiť s existujúcim motocyklom"), fontSize = 11.sp) },
+                                            label = { Text(tr("Merge Into Existing Bike", "Zlúčiť s existujúcim motocyklom", "ผสานเข้ากับรถที่มีอยู่"), fontSize = 11.sp) },
                                             colors = FilterChipDefaults.filterChipColors(
                                                 selectedContainerColor = TelemetryIceCyan.copy(alpha = 0.2f),
                                                 selectedLabelColor = TelemetryIceCyan
@@ -389,7 +396,7 @@ fun GuidedImportDialog(
                                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
                                             Text(
-                                                text = tr("Currency:", "Mena:"),
+                                                text = tr("Currency:", "Mena:", "สกุลเงิน:"),
                                                 color = Color.LightGray,
                                                 fontSize = 11.sp
                                             )
@@ -436,7 +443,7 @@ fun GuidedImportDialog(
                                                 )
                                                 Spacer(modifier = Modifier.width(4.dp))
                                                 Text(
-                                                    text = tr("Load standard maintenance schedule", "Nahrať predvolený plán údržby"),
+                                                    text = tr("Load standard maintenance schedule", "Nahrať predvolený plán údržby", "โหลดตารางบำรุงรักษามาตรฐาน"),
                                                     color = Color.LightGray,
                                                     fontSize = 11.sp
                                                 )
@@ -467,7 +474,7 @@ fun GuidedImportDialog(
                                                 ) {
                                                     Column(modifier = Modifier.weight(1f)) {
                                                         Text(
-                                                            text = selectedExistingBike?.displayName ?: tr("Select motorcycle", "Vyberte motocykel"),
+                                                            text = selectedExistingBike?.displayName ?: tr("Select motorcycle", "Vyberte motocykel", "เลือกรถจักรยานยนต์"),
                                                             color = Color.White,
                                                             fontSize = 12.sp,
                                                             fontWeight = FontWeight.Medium
@@ -523,7 +530,7 @@ fun GuidedImportDialog(
                                                     modifier = Modifier.size(12.dp)
                                                 )
                                                 Text(
-                                                    text = tr("Suggested match by name/model", "Automatická zhoda podľa názvu/modelu"),
+                                                    text = tr("Suggested match by name/model", "Automatická zhoda podľa názvu/modelu", "จับคู่อัตโนมัติตามชื่อ/รุ่น"),
                                                     color = ApexEmeraldGreen,
                                                     fontSize = 10.sp
                                                 )
@@ -538,7 +545,7 @@ fun GuidedImportDialog(
 
                                     // Selective Data Checkboxes
                                     Text(
-                                        text = tr("SELECT DATA TO IMPORT", "VYBERTE DÁTA NA IMPORT"),
+                                        text = tr("SELECT DATA TO IMPORT", "VYBERTE DÁTA NA IMPORT", "เลือกข้อมูลที่ต้องการนำเข้า"),
                                         color = Color(0xFF6B7A99),
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold,
@@ -566,15 +573,23 @@ fun GuidedImportDialog(
                                         Spacer(modifier = Modifier.width(4.dp))
                                         Column {
                                             Text(
-                                                text = tr("Update bike profile & odometer", "Aktualizovať profil motocykla a tachometer"),
+                                                text = tr("Update bike profile & odometer", "Aktualizovať profil motocykla a tachometer", "อัปเดตโปรไฟล์รถและเลขไมล์"),
                                                 color = Color.White,
                                                 fontSize = 12.sp
                                             )
                                             Text(
                                                 text = if (bikeSelection.destination is ImportDestination.CreateNewBike) {
-                                                    tr("Sets make, model, displacement, start date & base odometer", "Uloží značku, model, objem, dátum a tachometer")
+                                                    tr(
+                                                        "Sets make, model, displacement, start date & base odometer",
+                                                        "Uloží značku, model, objem, dátum a tachometer",
+                                                        "ตั้งค่ายี่ห้อ รุ่น ความจุซีซี วันที่เริ่มใช้ และเลขไมล์เริ่มต้น"
+                                                    )
                                                 } else {
-                                                    tr("Overwrites existing bike specs and base odometer reading", "Prepíše existujúce parametre a počiatočný tachometer")
+                                                    tr(
+                                                        "Overwrites existing bike specs and base odometer reading",
+                                                        "Prepíše existujúce parametre a počiatočný tachometer",
+                                                        "เขียนทับสเปกรถที่มีอยู่และเลขไมล์เริ่มต้น"
+                                                    )
                                                 },
                                                 color = Color.Gray,
                                                 fontSize = 10.sp
@@ -601,7 +616,7 @@ fun GuidedImportDialog(
                                             )
                                             Spacer(modifier = Modifier.width(4.dp))
                                             Text(
-                                                text = tr("Technical specs & bolt torques", "Technické parametre & uťahovacie momenty"),
+                                                text = tr("Technical specs & bolt torques", "Technické parametre & uťahovacie momenty", "สเปกทางเทคนิคและค่าแรงขันน็อต"),
                                                 color = Color.White,
                                                 fontSize = 12.sp
                                             )
@@ -629,7 +644,8 @@ fun GuidedImportDialog(
                                             Text(
                                                 text = tr(
                                                     "Maintenance schedule (${group.maintenanceTasks.size} tasks)",
-                                                    "Plán údržby (${group.maintenanceTasks.size} úloh)"
+                                                    "Plán údržby (${group.maintenanceTasks.size} úloh)",
+                                                    "ตารางบำรุงรักษา (${group.maintenanceTasks.size} รายการ)"
                                                 ),
                                                 color = Color.White,
                                                 fontSize = 12.sp
@@ -663,7 +679,8 @@ fun GuidedImportDialog(
                                                 Text(
                                                     text = tr(
                                                         "Service history (${bikeSelection.selectedServiceLogKeys.size}/${group.serviceLogs.size})",
-                                                        "História servisu (${bikeSelection.selectedServiceLogKeys.size}/${group.serviceLogs.size})"
+                                                        "História servisu (${bikeSelection.selectedServiceLogKeys.size}/${group.serviceLogs.size})",
+                                                        "ประวัติการบริการ (${bikeSelection.selectedServiceLogKeys.size}/${group.serviceLogs.size})"
                                                     ),
                                                     color = Color.White,
                                                     fontSize = 12.sp,
@@ -759,7 +776,7 @@ fun GuidedImportDialog(
                                                                                 border = BorderStroke(0.5.dp, RedlineCrimson)
                                                                             ) {
                                                                                 Text(
-                                                                                    text = tr("Duplicate in file", "Duplikát v súbore"),
+                                                                                    text = tr("Duplicate in file", "Duplikát v súbore", "รายการซ้ำในไฟล์"),
                                                                                     color = RedlineCrimson,
                                                                                     fontSize = 9.sp,
                                                                                     fontWeight = FontWeight.Bold,
@@ -816,7 +833,8 @@ fun GuidedImportDialog(
                                                 Text(
                                                     text = tr(
                                                         "Fuel logs (${bikeSelection.selectedFuelLogKeys.size}/${group.fuelLogs.size})",
-                                                        "Záznamy tankovania (${bikeSelection.selectedFuelLogKeys.size}/${group.fuelLogs.size})"
+                                                        "Záznamy tankovania (${bikeSelection.selectedFuelLogKeys.size}/${group.fuelLogs.size})",
+                                                        "บันทึกการเติมเชื้อเพลิง (${bikeSelection.selectedFuelLogKeys.size}/${group.fuelLogs.size})"
                                                     ),
                                                     color = Color.White,
                                                     fontSize = 12.sp,
@@ -955,7 +973,8 @@ fun GuidedImportDialog(
                                             Text(
                                                 text = tr(
                                                     "Part replacement logs (${bikeSelection.selectedPartLogKeys.size}/${group.partLogs.size})",
-                                                    "Záznamy o dieloch (${bikeSelection.selectedPartLogKeys.size}/${group.partLogs.size})"
+                                                    "Záznamy o dieloch (${bikeSelection.selectedPartLogKeys.size}/${group.partLogs.size})",
+                                                    "บันทึกการเปลี่ยนอะไหล่ (${bikeSelection.selectedPartLogKeys.size}/${group.partLogs.size})"
                                                 ),
                                                 color = Color.White,
                                                 fontSize = 12.sp
@@ -987,7 +1006,8 @@ fun GuidedImportDialog(
                                             Text(
                                                 text = tr(
                                                     "Reminders (${bikeSelection.selectedReminderKeys.size}/${group.reminders.size})",
-                                                    "Pripomienky (${bikeSelection.selectedReminderKeys.size}/${group.reminders.size})"
+                                                    "Pripomienky (${bikeSelection.selectedReminderKeys.size}/${group.reminders.size})",
+                                                    "การแจ้งเตือน (${bikeSelection.selectedReminderKeys.size}/${group.reminders.size})"
                                                 ),
                                                 color = Color.White,
                                                 fontSize = 12.sp
@@ -1019,7 +1039,8 @@ fun GuidedImportDialog(
                                             Text(
                                                 text = tr(
                                                     "GPS rides (${bikeSelection.selectedRideKeys.size}/${group.rides.size})",
-                                                    "GPS jazdy (${bikeSelection.selectedRideKeys.size}/${group.rides.size})"
+                                                    "GPS jazdy (${bikeSelection.selectedRideKeys.size}/${group.rides.size})",
+                                                    "ทริป GPS (${bikeSelection.selectedRideKeys.size}/${group.rides.size})"
                                                 ),
                                                 color = Color.White,
                                                 fontSize = 12.sp
@@ -1048,7 +1069,8 @@ fun GuidedImportDialog(
                                             Text(
                                                 text = tr(
                                                     "Diagnostic / App logs (${group.appLogs.size})",
-                                                    "Diagnostické záznamy (${group.appLogs.size})"
+                                                    "Diagnostické záznamy (${group.appLogs.size})",
+                                                    "บันทึกการวินิจฉัย / แอป (${group.appLogs.size})"
                                                 ),
                                                 color = Color.White,
                                                 fontSize = 12.sp
@@ -1081,7 +1103,8 @@ fun GuidedImportDialog(
                         Text(
                             text = tr(
                                 "Selected: $selectedBikesCount bikes, $totalSvcCount services, $totalFuelCount fuel, $totalRidesCount rides",
-                                "Vybrané: $selectedBikesCount motocyklov, $totalSvcCount servisov, $totalFuelCount tankovaní, $totalRidesCount jázd"
+                                "Vybrané: $selectedBikesCount motocyklov, $totalSvcCount servisov, $totalFuelCount tankovaní, $totalRidesCount jázd",
+                                "เลือกแล้ว: รถ $selectedBikesCount คัน, บริการ $totalSvcCount, เชื้อเพลิง $totalFuelCount, การขี่ $totalRidesCount"
                             ),
                             color = Color.White,
                             fontSize = 11.sp,
@@ -1089,7 +1112,7 @@ fun GuidedImportDialog(
                         )
                         if (applyPreferences) {
                             Text(
-                                text = tr("+ App preferences & units", "+ Nastavenia aplikácie & jednotiek"),
+                                text = tr("+ App preferences & units", "+ Nastavenia aplikácie & jednotiek", "+ การตั้งค่าแอปและหน่วยวัด"),
                                 color = TelemetryIceCyan,
                                 fontSize = 10.sp
                             )
@@ -1107,7 +1130,7 @@ fun GuidedImportDialog(
                             border = BorderStroke(1.dp, TitaniumBorder),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.LightGray)
                         ) {
-                            Text(tr("Cancel", "Zrušiť"), fontSize = 12.sp)
+                            Text(tr("Cancel", "Zrušiť", "ยกเลิก"), fontSize = 12.sp)
                         }
 
                         Spacer(modifier = Modifier.width(8.dp))
@@ -1131,7 +1154,7 @@ fun GuidedImportDialog(
                                     strokeWidth = 2.dp
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text(tr("Importing…", "Importujem…"), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Text(tr("Importing…", "Importujem…", "กำลังนำเข้า…"), fontSize = 12.sp, fontWeight = FontWeight.Bold)
                             } else {
                                 Icon(
                                     imageVector = Icons.Default.Download,
@@ -1139,7 +1162,7 @@ fun GuidedImportDialog(
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text(tr("Import Selected", "Importovať vybrané"), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Text(tr("Import Selected", "Importovať vybrané", "นำเข้าที่เลือก"), fontSize = 12.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }

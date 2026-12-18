@@ -137,6 +137,9 @@ class NewBikeTutorialTest {
         override suspend fun deleteRideSession(rideId: Long) {
             rideSessions.removeAll { it.rideId == rideId }
         }
+        override suspend fun getZeroAvgSpeedFinishedRideIds(): List<Long> = emptyList()
+        override suspend fun deleteTrackPointsForRide(rideId: Long) {}
+        override suspend fun deleteCornerEventsForRide(rideId: Long) {}
         override suspend fun updateRideSessionDetails(rideId: Long, name: String?, notes: String?) {}
         override suspend fun insertCornerEvents(cornerEvents: List<CornerEventEntity>) {
             cornerEvents.forEach { this.cornerEvents.add(it.copy(cornerId = nextCornerId++)) }
@@ -152,6 +155,9 @@ class NewBikeTutorialTest {
             flowOf(trackPoints.filter { it.rideId == rideId })
         override suspend fun getTelemetryTrackPointsListForRide(rideId: Long): List<TelemetryTrackPointEntity> =
             trackPoints.filter { it.rideId == rideId }
+
+        override suspend fun getTrackPointsInTimeRange(startMs: Long, endMs: Long): List<TelemetryTrackPointEntity> =
+            emptyList()
 
         override suspend fun insertMaintenanceTask(task: MaintenanceTaskEntity) {
             maintenanceTasks.removeAll { it.taskId == task.taskId && it.motorcycleId == task.motorcycleId }

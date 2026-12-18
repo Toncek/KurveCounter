@@ -180,6 +180,7 @@ object SavedRouteHelper {
         }
 
         val resolvedPolyline = when {
+            route.points.isNotEmpty() -> PolylineCodec.encode(resolvedPoints)
             route.encodedPolyline.isNotBlank() -> route.encodedPolyline
             resolvedPoints.isNotEmpty() -> PolylineCodec.encode(resolvedPoints)
             else -> ""

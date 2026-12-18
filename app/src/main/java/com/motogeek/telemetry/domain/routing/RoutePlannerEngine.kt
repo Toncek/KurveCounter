@@ -3,6 +3,7 @@ package com.motogeek.telemetry.domain.routing
 import android.content.Context
 import com.motogeek.telemetry.domain.poi.PoiResultItem
 import com.motogeek.telemetry.service.TelemetryPreferences
+import com.motogeek.telemetry.ui.theme.AppLang
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -57,7 +58,10 @@ class RoutePlannerEngine(context: Context) {
                 singleRes
             } else {
                 Result.success(
-                    attachBorderAnalysis(buildDirectBeelineRoute(effectiveWaypoints, defaultProfile, routeName), effectiveWaypoints)
+                    attachBorderAnalysis(
+                        buildDirectBeelineRoute(effectiveWaypoints, defaultProfile, routeName, telemetryPrefs.appLanguageCode),
+                        effectiveWaypoints
+                    )
                 )
             }
         }
@@ -82,7 +86,10 @@ class RoutePlannerEngine(context: Context) {
             )
             if (legRes.isFailure) {
                 return@withContext Result.success(
-                    attachBorderAnalysis(buildDirectBeelineRoute(effectiveWaypoints, defaultProfile, routeName), effectiveWaypoints)
+                    attachBorderAnalysis(
+                        buildDirectBeelineRoute(effectiveWaypoints, defaultProfile, routeName, telemetryPrefs.appLanguageCode),
+                        effectiveWaypoints
+                    )
                 )
             }
             val leg = legRes.getOrThrow()
@@ -168,6 +175,7 @@ class RoutePlannerEngine(context: Context) {
                 terrainBreakdown = finalBreakdown,
                 optionLabelEn = "Custom Mixed",
                 optionLabelSk = "Vlastný mix",
+                optionLabelTh = "ผสมผสานกำหนดเอง",
                 borderAnalysis = borderAnalysis
             )
         )
@@ -334,7 +342,8 @@ class RoutePlannerEngine(context: Context) {
         bikeTypes: Set<MotorbikeType> = emptySet(),
         isCar: Boolean = false,
         avoidBorders: Boolean = false,
-        applyPreferredRoads: Boolean = true
+        applyPreferredRoads: Boolean = true,
+        onPartialRoutes: (suspend (List<ComputedRoute>) -> Unit)? = null
     ): Result<List<ComputedRoute>> = withContext(Dispatchers.Default) {
         if (waypoints.size < 2) {
             return@withContext Result.failure(IllegalArgumentException("Need at least 2 waypoints"))
@@ -346,13 +355,25 @@ class RoutePlannerEngine(context: Context) {
         } else {
             buildPreviewStyles(primaryProfile)
         }
+        val orderedStyles = orderStylesFastestFirst(previewStyles)
         val allowedCountries = if (avoidBorders) domesticAllowedCountryCodes(effectiveWaypoints) else null
+
+        fun snapshotForEmit(routes: List<ComputedRoute>): List<ComputedRoute> {
+            val sorted = if (avoidBorders) {
+                routes.sortedBy { it.borderAnalysis?.crossesBorder == true }
+            } else {
+                routes.toList()
+            }
+            return sorted.take(safeMax)
+        }
 
         val primaryTopRoutes = mutableListOf<ComputedRoute>()
         val primaryExtraCarAlts = mutableListOf<ComputedRoute>()
         val styleRoutes = mutableListOf<ComputedRoute>()
         var lastError: Throwable? = null
+        val firstStyle = orderedStyles.firstOrNull()
 
+        // Stage 1: Compute Fastest (or primary custom + first style) alone first for immediate display.
         coroutineScope {
             val primaryCustomJob = when {
                 !primaryProfile.usesBrouter -> async {
@@ -384,20 +405,36 @@ class RoutePlannerEngine(context: Context) {
                 else -> null
             }
 
-            val styleJobs = previewStyles.map { style ->
-                async {
-                    style to planRouteForStyle(
+            if (primaryCustomJob == null) {
+                if (firstStyle != null) {
+                    val firstRes = planRouteForStyle(
                         waypoints = effectiveWaypoints,
-                        style = style,
+                        style = firstStyle,
                         routeName = routeName,
                         scenicCandidates = scenicCandidates,
                         avoidBorders = avoidBorders,
                         applyPreferredRoads = false
                     )
+                    if (firstRes.isSuccess) {
+                        styleRoutes.add(firstRes.getOrThrow())
+                    } else if (lastError == null) {
+                        lastError = firstRes.exceptionOrNull()
+                    }
                 }
-            }
+            } else {
+                val firstStyleJob = firstStyle?.let { style ->
+                    async {
+                        planRouteForStyle(
+                            waypoints = effectiveWaypoints,
+                            style = style,
+                            routeName = routeName,
+                            scenicCandidates = scenicCandidates,
+                            avoidBorders = avoidBorders,
+                            applyPreferredRoads = false
+                        )
+                    }
+                }
 
-            if (primaryCustomJob != null) {
                 val res = primaryCustomJob.await()
                 if (res.isSuccess) {
                     val enriched = res.getOrThrow().map {
@@ -410,14 +447,14 @@ class RoutePlannerEngine(context: Context) {
                 } else if (lastError == null) {
                     lastError = res.exceptionOrNull()
                 }
-            }
 
-            val styleResults = styleJobs.awaitAll()
-            for ((_, res) in styleResults) {
-                if (res.isSuccess) {
-                    styleRoutes.add(res.getOrThrow())
-                } else if (lastError == null) {
-                    lastError = res.exceptionOrNull()
+                if (firstStyleJob != null) {
+                    val firstRes = firstStyleJob.await()
+                    if (firstRes.isSuccess) {
+                        styleRoutes.add(firstRes.getOrThrow())
+                    } else if (lastError == null) {
+                        lastError = firstRes.exceptionOrNull()
+                    }
                 }
             }
         }
@@ -434,8 +471,36 @@ class RoutePlannerEngine(context: Context) {
             }
         }
 
+        var totalRawCandidates = orderedInitial.size
         val distinct = deduplicateRoutes(orderedInitial).toMutableList()
-        val collapsed = distinct.size < orderedInitial.size
+        if (distinct.isNotEmpty()) {
+            onPartialRoutes?.invoke(snapshotForEmit(distinct))
+        }
+
+        // Stage 2: Stream remaining styles sequentially so BRouter passes don't thrash CPU/RAM.
+        for (style in orderedStyles.drop(1)) {
+            if (distinct.size >= safeMax) break
+            val res = planRouteForStyle(
+                waypoints = effectiveWaypoints,
+                style = style,
+                routeName = routeName,
+                scenicCandidates = scenicCandidates,
+                avoidBorders = avoidBorders,
+                applyPreferredRoads = false
+            )
+            if (res.isSuccess) {
+                val candidate = res.getOrThrow()
+                totalRawCandidates++
+                if (distinct.none { existing -> isNearDuplicateRoute(existing, candidate) }) {
+                    distinct.add(candidate)
+                    onPartialRoutes?.invoke(snapshotForEmit(distinct))
+                }
+            } else if (lastError == null) {
+                lastError = res.exceptionOrNull()
+            }
+        }
+
+        val collapsed = distinct.size < totalRawCandidates
         val targetDistinctCount = minOf(safeMax, 4)
 
         if (!isCar &&
@@ -449,10 +514,11 @@ class RoutePlannerEngine(context: Context) {
                 primaryProfile != RoutingProfile.OFFROAD_ENDURO &&
                     primaryProfile != RoutingProfile.BICYCLE_TREKKING
             }
+            val beforeSecondPassSize = distinct.size
             val secondPassError = runDistinctnessSecondPass(
                 waypoints = effectiveWaypoints,
                 routeName = routeName,
-                previewStyles = previewStyles,
+                previewStyles = orderedStyles,
                 isStrictRoadMode = isStrictRoadMode,
                 scenicCandidates = scenicCandidates,
                 safeMax = safeMax,
@@ -462,6 +528,9 @@ class RoutePlannerEngine(context: Context) {
             )
             if (lastError == null && secondPassError != null) {
                 lastError = secondPassError
+            }
+            if (distinct.size > beforeSecondPassSize) {
+                onPartialRoutes?.invoke(snapshotForEmit(distinct))
             }
         }
 
@@ -484,7 +553,12 @@ class RoutePlannerEngine(context: Context) {
 
         if (distinct.isEmpty()) {
             return@withContext Result.success(
-                listOf(attachBorderAnalysis(buildDirectBeelineRoute(effectiveWaypoints, primaryProfile, routeName), effectiveWaypoints))
+                listOf(
+                    attachBorderAnalysis(
+                        buildDirectBeelineRoute(effectiveWaypoints, primaryProfile, routeName, telemetryPrefs.appLanguageCode),
+                        effectiveWaypoints
+                    )
+                )
             )
         }
         val sortedOptions = if (avoidBorders) {
@@ -648,6 +722,7 @@ class RoutePlannerEngine(context: Context) {
                 enrichRoute(rawRoute, style.profile, style = null, scenicCandidates = scenicCandidates).copy(
                     optionLabelEn = "${style.labelEn} (Alt)",
                     optionLabelSk = "${style.labelSk} (Alt)",
+                    optionLabelTh = "${style.labelTh} (ทางเลือก)",
                     styleCode = ""
                 )
             }
@@ -816,6 +891,7 @@ class RoutePlannerEngine(context: Context) {
         return route.copy(
             optionLabelEn = style?.labelEn ?: route.optionLabelEn.ifBlank { profile.labelEn },
             optionLabelSk = style?.labelSk ?: route.optionLabelSk.ifBlank { profile.labelSk },
+            optionLabelTh = style?.labelTh ?: route.optionLabelTh.ifBlank { profile.labelTh },
             styleCode = style?.code ?: route.styleCode,
             curveCount = curves,
             durationSeconds = durationSec.coerceAtLeast(1L),
@@ -1023,6 +1099,11 @@ class RoutePlannerEngine(context: Context) {
             waypoints: List<RouteWaypoint>,
             maxAirKm: Double = MAX_BROUTER_LEG_KM
         ): List<RouteWaypoint> = BrouterRoutingEngine.splitLongLegWaypoints(waypoints, maxAirKm)
+
+        fun orderStylesFastestFirst(styles: List<RoutePreviewStyle>): List<RoutePreviewStyle> {
+            val (fastest, rest) = styles.partition { it == RoutePreviewStyle.FASTEST }
+            return fastest + rest
+        }
 
         fun stylesForMotorbikeTypes(
             bikeTypes: Set<MotorbikeType>,
@@ -1477,8 +1558,10 @@ class RoutePlannerEngine(context: Context) {
         fun buildDirectBeelineRoute(
             waypoints: List<RouteWaypoint>,
             profile: RoutingProfile,
-            routeName: String = "Direct Route"
+            routeName: String = "Direct Route",
+            langCode: String = "en"
         ): ComputedRoute {
+            val lang = AppLang.fromCode(langCode)
             if (waypoints.size < 2) {
                 val pts = waypoints.map { RoutePoint(it.latitude, it.longitude) }
                 return ComputedRoute(
@@ -1497,6 +1580,7 @@ class RoutePlannerEngine(context: Context) {
                     terrainBreakdown = TerrainBreakdown(),
                     optionLabelEn = "Direct (No Road)",
                     optionLabelSk = "Priamo (Bez cesty)",
+                    optionLabelTh = "ตรงไป (ไม่มีถนน)",
                     isDirectBeeline = true
                 )
             }
@@ -1547,23 +1631,43 @@ class RoutePlannerEngine(context: Context) {
             val totalDuration = if (totalDistance > 200.0) rawTotalSec.coerceAtLeast(60L) else rawTotalSec.coerceAtLeast(1L)
             val startWp = waypoints.first()
             val endWp = waypoints.last()
-            val destLabel = endWp.name.ifBlank { "Destination" }
+            val defaultDest = when (lang) {
+                AppLang.SK -> "Cieľ"
+                AppLang.TH -> "จุดหมาย"
+                AppLang.EN -> "Destination"
+            }
+            val destLabel = endWp.name.ifBlank { defaultDest }
+            val departText = when (lang) {
+                AppLang.SK -> "Choďte priamo smer $destLabel"
+                AppLang.TH -> "มุ่งหน้าตรงไปยัง $destLabel"
+                AppLang.EN -> "Head directly toward $destLabel"
+            }
+            val arriveText = when (lang) {
+                AppLang.SK -> "Dorazili ste do: $destLabel"
+                AppLang.TH -> "ถึง $destLabel แล้ว"
+                AppLang.EN -> "Arrive at $destLabel"
+            }
+            val beelineRoad = when (lang) {
+                AppLang.SK -> "Vzdušná čiara"
+                AppLang.TH -> "เส้นทางตรง"
+                AppLang.EN -> "Direct Beeline"
+            }
             val instructions = listOf(
                 RouteInstruction(
                     index = 0,
                     latitude = startWp.latitude,
                     longitude = startWp.longitude,
-                    text = "Head directly toward $destLabel",
+                    text = departText,
                     turnType = "DEPART",
                     distanceFromStartMeters = 0.0,
                     distanceToNextMeters = totalDistance,
-                    roadName = "Direct Beeline"
+                    roadName = beelineRoad
                 ),
                 RouteInstruction(
                     index = 1,
                     latitude = endWp.latitude,
                     longitude = endWp.longitude,
-                    text = "Arrive at $destLabel",
+                    text = arriveText,
                     turnType = "ARRIVE",
                     distanceFromStartMeters = totalDistance,
                     distanceToNextMeters = 0.0,
@@ -1587,6 +1691,7 @@ class RoutePlannerEngine(context: Context) {
                 terrainBreakdown = TerrainBreakdown(),
                 optionLabelEn = "Direct (No Road)",
                 optionLabelSk = "Priamo (Bez cesty)",
+                optionLabelTh = "ตรงไป (ไม่มีถนน)",
                 isDirectBeeline = true
             )
         }

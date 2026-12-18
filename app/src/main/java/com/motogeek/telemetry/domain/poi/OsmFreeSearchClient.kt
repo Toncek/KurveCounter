@@ -5,6 +5,7 @@ import com.motogeek.telemetry.domain.routing.PolylineCodec
 import com.motogeek.telemetry.domain.routing.PreferredRoadHelper
 import com.motogeek.telemetry.domain.routing.PreferredRoadSegment
 import com.motogeek.telemetry.domain.routing.RoutePoint
+import com.motogeek.telemetry.ui.theme.AppLang
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
@@ -39,21 +40,24 @@ enum class OsmPoiCategory(
     val code: String,
     val labelEn: String,
     val labelSk: String,
+    val labelTh: String,
     val overpassTagKey: String,
     val overpassTagValue: String,
     val fallbackQuery: String
 ) {
-    FUEL("FUEL", "Fuel", "Palivo", "amenity", "fuel", "fuel"),
-    CAFE("CAFE", "Coffee / Cafe", "Káva", "amenity", "cafe", "cafe"),
-    RESTAURANT("RESTAURANT", "Food", "Jedlo", "amenity", "restaurant", "restaurant"),
-    HOTEL("HOTEL", "Hotel", "Hotel", "tourism", "hotel", "hotel"),
-    VIEWPOINT("VIEWPOINT", "Viewpoint", "Vyhliadka", "tourism", "viewpoint", "viewpoint"),
-    SIGHTS("SIGHTS", "Sights & Monuments", "Pamiatky", "tourism", "attraction", "attraction"),
-    MOTO_SHOP("MOTO_SHOP", "Shop", "Moto/Servis", "shop", "motorcycle", "motorcycle"),
-    PARKING("PARKING", "Parking", "Parkovanie", "amenity", "parking", "parking"),
-    HOSPITAL("HOSPITAL", "Medical", "Nemocnica", "amenity", "hospital", "hospital");
+    FUEL("FUEL", "Fuel", "Palivo", "ปั๊มน้ำมัน", "amenity", "fuel", "fuel"),
+    CAFE("CAFE", "Coffee / Cafe", "Káva", "กาแฟ / คาเฟ่", "amenity", "cafe", "cafe"),
+    RESTAURANT("RESTAURANT", "Food", "Jedlo", "อาหาร", "amenity", "restaurant", "restaurant"),
+    HOTEL("HOTEL", "Hotel", "Hotel", "โรงแรม", "tourism", "hotel", "hotel"),
+    VIEWPOINT("VIEWPOINT", "Viewpoint", "Vyhliadka", "จุดชมวิว", "tourism", "viewpoint", "viewpoint"),
+    SIGHTS("SIGHTS", "Sights & Monuments", "Pamiatky", "สถานที่ท่องเที่ยว", "tourism", "attraction", "attraction"),
+    MOTO_SHOP("MOTO_SHOP", "Shop", "Moto/Servis", "ร้านมอเตอร์ไซค์", "shop", "motorcycle", "motorcycle"),
+    PARKING("PARKING", "Parking", "Parkovanie", "ที่จอดรถ", "amenity", "parking", "parking"),
+    HOSPITAL("HOSPITAL", "Medical", "Nemocnica", "โรงพยาบาล", "amenity", "hospital", "hospital");
 
-    fun label(isSk: Boolean): String = if (isSk) labelSk else labelEn
+    fun label(appLang: AppLang): String = appLang.pick(labelEn, labelSk, labelTh)
+
+    fun label(isSk: Boolean): String = label(if (isSk) AppLang.SK else AppLang.EN)
 
     /**
      * Broad, accurate Overpass tag selectors for each category (covers cafe + coffee shop + cuisine,
@@ -603,6 +607,10 @@ class OsmFreeSearchClient(
                 ttlMs = ttlForCategory(category, isDownloadedArea = false)
             )
         }
+    }
+
+    fun reloadDiskCache() {
+        loadDiskCache()
     }
 
     private fun loadDiskCache() {
@@ -1303,7 +1311,7 @@ class OsmFreeSearchClient(
                             radiusMeters = safeRadius,
                             limit = safeLimit,
                             routePolyline = emptyList(),
-                            categoryLabelOverride = inferredCat.label(false)
+                            categoryLabelOverride = inferredCat.labelEn
                         )
                         addAndEmit(localNom)
                     }
@@ -1694,7 +1702,7 @@ class OsmFreeSearchClient(
                         radiusMeters = maxRadius.coerceAtMost(50_000),
                         limit = safeLimit.coerceAtMost(40),
                         routePolyline = emptyList(),
-                        categoryLabelOverride = category.label(false)
+                        categoryLabelOverride = category.labelEn
                     )
                     addAndEmit(nom)
                 }
@@ -1730,7 +1738,7 @@ class OsmFreeSearchClient(
                         radiusMeters = maxRadius.coerceAtMost(50_000),
                         limit = safeLimit.coerceAtMost(40),
                         routePolyline = emptyList(),
-                        categoryLabelOverride = category.label(false)
+                        categoryLabelOverride = category.labelEn
                     )
                     addAndEmit(localNom)
                 }
@@ -2066,7 +2074,7 @@ class OsmFreeSearchClient(
                                 radiusMeters = subRadius,
                                 limit = 25,
                                 routePolyline = emptyList(),
-                                categoryLabelOverride = cat.label(false)
+                                categoryLabelOverride = cat.labelEn
                             )
                             val within = filterToRadius(nomItems)
                             if (within.isNotEmpty()) {
@@ -2112,7 +2120,7 @@ class OsmFreeSearchClient(
                                             nearLon = ptLon,
                                             limit = 25,
                                             osmTag = "${cat.overpassTagKey}:${cat.overpassTagValue}",
-                                            categoryLabelOverride = cat.label(false)
+                                            categoryLabelOverride = cat.labelEn
                                         )
                                         val within = filterToRadius(photonItems)
                                         if (err == null || within.isNotEmpty()) {
@@ -2392,7 +2400,7 @@ class OsmFreeSearchClient(
                     forwardSlice = forwardSlice,
                     corridorMeters = safeCorridor,
                     limit = safeLimit.coerceAtMost(15),
-                    categoryLabelOverride = resolvedCategory?.label(false)
+                    categoryLabelOverride = resolvedCategory?.labelEn
                 )
                 addAndEmit(nom)
             }
@@ -2477,7 +2485,7 @@ class OsmFreeSearchClient(
             nearLon = centerLon,
             limit = limit,
             osmTag = "${category.overpassTagKey}:${category.overpassTagValue}",
-            categoryLabelOverride = category.label(false)
+            categoryLabelOverride = category.labelEn
         )
         val maxPhotonDist = maxRadiusMeters * 1.35
         return items.filter { (it.distanceMeters ?: Double.MAX_VALUE) <= maxPhotonDist }

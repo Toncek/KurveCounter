@@ -74,10 +74,10 @@ fun MaintenanceServiceScreen(viewModel: MainViewModel, navController: NavControl
         val bikeId = activeBike?.id ?: return@LaunchedEffect
         val merged = viewModel.repository.deduplicateMaintenanceTasksForBike(bikeId)
         if (merged > 0) {
-            val message = if (appLang == AppLang.SK) {
-                "Zlúčených $merged duplicitných servisných úloh"
-            } else {
-                "Merged $merged duplicate service task${if (merged > 1) "s" else ""}"
+            val message = when (appLang) {
+                AppLang.SK -> "Zlúčených $merged duplicitných servisných úloh"
+                AppLang.TH -> "รวมรายการบำรุงรักษาที่ซ้ำกัน $merged รายการแล้ว"
+                AppLang.EN -> "Merged $merged duplicate service task${if (merged > 1) "s" else ""}"
             }
             snackbarHostState.showSnackbar(message)
         }
@@ -227,7 +227,7 @@ fun MaintenanceServiceScreen(viewModel: MainViewModel, navController: NavControl
                     allTasks = allTasks,
                     onNewInspection = {
                         editingServiceLog = null
-                        prefilledTaskName = if (appLang == AppLang.SK) "16-bodová kontrola" else "16-Point Inspection"
+                        prefilledTaskName = appLang.pick("16-Point Inspection", "16-bodová kontrola", "ตรวจเช็ก 16 จุด")
                         prefilledTaskId = "INSPECTION_16_POINT"
                         prefilledLimitKm = 5000.0
                         prefilledNotes = ""
@@ -253,13 +253,13 @@ fun MaintenanceServiceScreen(viewModel: MainViewModel, navController: NavControl
                             viewModel.repository.insertMaintenanceTask(newTask)
                             val merged = viewModel.repository.deduplicateMaintenanceTasksForBike(newTask.motorcycleId)
                             val message = if (merged > 0) {
-                                if (appLang == AppLang.SK) {
-                                    "Úloha uložená a zlúčených $merged duplikátov"
-                                } else {
-                                    "Task saved and $merged duplicate${if (merged > 1) "s" else ""} merged"
+                                when (appLang) {
+                                    AppLang.SK -> "Úloha uložená a zlúčených $merged duplikátov"
+                                    AppLang.TH -> "บันทึกรายการและรวมรายการซ้ำ $merged รายการแล้ว"
+                                    AppLang.EN -> "Task saved and $merged duplicate${if (merged > 1) "s" else ""} merged"
                                 }
                             } else {
-                                appLang.pick("Schedule updated", "Servisný plán aktualizovaný")
+                                appLang.pick("Schedule updated", "Servisný plán aktualizovaný", "อัปเดตตารางบำรุงรักษาแล้ว")
                             }
                             snackbarHostState.showSnackbar(message)
                         }
@@ -269,17 +269,17 @@ fun MaintenanceServiceScreen(viewModel: MainViewModel, navController: NavControl
                             viewModel.repository.insertMaintenanceTasks(standardTasks)
                             val merged = viewModel.repository.deduplicateMaintenanceTasksForBike(activeBike!!.id)
                             val message = if (merged > 0) {
-                                if (appLang == AppLang.SK) {
-                                    "Štandardný plán načítaný (zlúčených $merged duplikátov)"
-                                } else {
-                                    "Standard schedule loaded ($merged duplicate${if (merged > 1) "s" else ""} merged)"
+                                when (appLang) {
+                                    AppLang.SK -> "Štandardný plán načítaný (zlúčených $merged duplikátov)"
+                                    AppLang.TH -> "โหลดตารางบำรุงรักษามาตรฐานแล้ว (รวมรายการซ้ำ $merged รายการ)"
+                                    AppLang.EN -> "Standard schedule loaded ($merged duplicate${if (merged > 1) "s" else ""} merged)"
                                 }
                             } else {
-                                if (appLang == AppLang.SK) {
-                                    "Štandardný servisný plán načítaný"
-                                } else {
-                                    "Standard factory schedule loaded"
-                                }
+                                appLang.pick(
+                                    "Standard factory schedule loaded",
+                                    "Štandardný servisný plán načítaný",
+                                    "โหลดตารางบำรุงรักษามาตรฐานจากโรงงานแล้ว"
+                                )
                             }
                             snackbarHostState.showSnackbar(message)
                         }
@@ -288,7 +288,7 @@ fun MaintenanceServiceScreen(viewModel: MainViewModel, navController: NavControl
                         scope.launch {
                             viewModel.deleteMaintenanceTask(task.taskId, activeBike!!.id)
                             snackbarHostState.showSnackbar(
-                                appLang.pick("Removed %s from schedule", "%s odstránený z plánu").format(task.taskName)
+                                appLang.pick("Removed %s from schedule", "%s odstránený z plánu", "ลบ %s ออกจากตารางแล้ว").format(task.taskName)
                             )
                         }
                     }
@@ -309,7 +309,7 @@ fun MaintenanceServiceScreen(viewModel: MainViewModel, navController: NavControl
                     onDelete = { logId ->
                         scope.launch {
                             viewModel.deleteServiceLog(logId)
-                            snackbarHostState.showSnackbar(appLang.pick("Service record deleted", "Servisný záznam zmazaný"))
+                            snackbarHostState.showSnackbar(appLang.pick("Service record deleted", "Servisný záznam zmazaný", "ลบบันทึกการบริการแล้ว"))
                         }
                     }
                 )
@@ -337,10 +337,10 @@ fun MaintenanceServiceScreen(viewModel: MainViewModel, navController: NavControl
             onSave = { entity ->
                 if (editingServiceLog != null) {
                     viewModel.updateServiceLog(entity)
-                    scope.launch { snackbarHostState.showSnackbar(appLang.pick("Service record updated", "Servisný záznam aktualizovaný")) }
+                    scope.launch { snackbarHostState.showSnackbar(appLang.pick("Service record updated", "Servisný záznam aktualizovaný", "อัปเดตบันทึกการบริการแล้ว")) }
                 } else {
                     viewModel.addServiceLog(entity)
-                    scope.launch { snackbarHostState.showSnackbar(appLang.pick("Service recorded successfully", "Servis úspešne zaznamenaný")) }
+                    scope.launch { snackbarHostState.showSnackbar(appLang.pick("Service recorded successfully", "Servis úspešne zaznamenaný", "บันทึกการบริการสำเร็จแล้ว")) }
                 }
                 showServiceDialog = false
                 editingServiceLog = null
@@ -423,19 +423,19 @@ private fun ChecklistAndLastServiceTab(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = tr("Serviced: %d km", "Servis: %d km").format(servicedKm.toInt()),
+                            text = tr("Serviced: %d km", "Servis: %d km", "บริการที่: %d กม.").format(servicedKm.toInt()),
                             color = ApexEmeraldGreen,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = tr("Interval: %d km", "Interval: %d km").format(limitKm.toInt()),
+                            text = tr("Interval: %d km", "Interval: %d km", "ระยะ: %d กม.").format(limitKm.toInt()),
                             color = TelemetryIceCyan,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = tr("Next: %d km", "Ďalší: %d km").format(nextDueKm.toInt()),
+                            text = tr("Next: %d km", "Ďalší: %d km", "ถัดไป: %d กม.").format(nextDueKm.toInt()),
                             color = if (currentKm >= nextDueKm) RedlineCrimson else WarningGold,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
@@ -794,7 +794,7 @@ private fun ScheduledTaskCard(
                         fontSize = 15.sp
                     )
                     Text(
-                        text = "${status.task.category.uppercase()} • " + tr("ACTION: %s", "ÚKON: %s").format(status.task.actionType.uppercase()),
+                        text = "${status.task.category.uppercase()} • " + tr("ACTION: %s", "ÚKON: %s", "การดำเนินการ: %s").format(status.task.actionType.uppercase()),
                         color = Color.Gray,
                         fontSize = 11.sp
                     )
@@ -823,15 +823,15 @@ private fun ScheduledTaskCard(
             Spacer(modifier = Modifier.height(8.dp))
 
             val remainingKmStr = status.remainingKm?.let { "${it.toInt()} km" } ?: "N/A"
-            val remainingDaysStr = status.remainingDays?.let { tr("$it days", "$it dní") } ?: "N/A"
-            val dueAt = status.nextDueOdometerKm?.let { tr("Due at %d km", "Termín pri %d km").format(it.toInt()) } ?: ""
+            val remainingDaysStr = status.remainingDays?.let { tr("$it days", "$it dní", "$it วัน") } ?: "N/A"
+            val dueAt = status.nextDueOdometerKm?.let { tr("Due at %d km", "Termín pri %d km", "ครบกำหนดที่ %d กม.").format(it.toInt()) } ?: ""
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = tr("Remaining: %s / %s", "Zostáva: %s / %s").format(remainingKmStr, remainingDaysStr),
+                    text = tr("Remaining: %s / %s", "Zostáva: %s / %s", "เหลืออีก: %s / %s").format(remainingKmStr, remainingDaysStr),
                     color = Color.LightGray,
                     fontSize = 12.sp
                 )
@@ -946,7 +946,7 @@ private fun ServiceHistoryTab(
         OutlinedTextField(
             value = searchQuery,
             onValueChange = { searchQuery = it },
-            placeholder = { Text(tr("Search service history...", "Hľadať v histórii servisu..."), color = Color.Gray) },
+            placeholder = { Text(tr("Search service history...", "Hľadať v histórii servisu...", "ค้นหาประวัติการบริการ..."), color = Color.Gray) },
             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = Color.Gray) },
             colors = OutlinedTextFieldDefaults.colors(
                 focusedBorderColor = RacingAmberPrimary,
@@ -1004,7 +1004,7 @@ private fun ServiceHistoryTab(
                                     }
                                     if (log.costEur > 0) {
                                         Text(
-                                            text = tr("Cost: %s %s", "Cena: %s %s").format(log.costEur, currency),
+                                            text = tr("Cost: %s %s", "Cena: %s %s", "ค่าใช้จ่าย: %s %s").format(log.costEur, currency),
                                             color = RacingAmberPrimary,
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.Bold
@@ -1040,7 +1040,8 @@ private fun ServiceHistoryTab(
                                     Text(
                                         text = tr(
                                             "${checklistItems.size} checklist items recorded",
-                                            "${checklistItems.size} zaznamenaných úkonov"
+                                            "${checklistItems.size} zaznamenaných úkonov",
+                                            "บันทึกรายการตรวจเช็ก ${checklistItems.size} รายการ"
                                         ),
                                         color = TelemetryIceCyan,
                                         fontSize = 11.sp,
@@ -1149,7 +1150,7 @@ private fun RecordServiceDialog(
     var odoText by remember { mutableStateOf((existingLog?.odometerAtServiceKm ?: activeBike.totalOdometerKm).toInt().toString()) }
     var limitKmText by remember { mutableStateOf((existingLog?.limitKm ?: initialLimitKm).toInt().toString()) }
     var costText by remember { mutableStateOf((existingLog?.costEur ?: 0.0).toString()) }
-    var location by remember { mutableStateOf(existingLog?.locationOrShop ?: if (appLang == AppLang.SK) "Domáca garáž" else "Home Garage") }
+    var location by remember { mutableStateOf(existingLog?.locationOrShop ?: appLang.pick("Home Garage", "Domáca garáž", "โรงรถบ้าน")) }
     var notes by remember { mutableStateOf(existingLog?.notes ?: (if (launchedFromCompleteTask) "" else initialNotes)) }
 
     // Section 1: Sorted evaluated tasks (pre-focused initialTaskId or OVERDUE first, then DUE_SOON, then OK)
@@ -1358,7 +1359,7 @@ private fun RecordServiceDialog(
                                 OutlinedTextField(
                                     value = title,
                                     onValueChange = { title = it },
-                                    label = { Text(tr("Service Title", "Názov servisu"), fontSize = 11.sp) },
+                                    label = { Text(tr("Service Title", "Názov servisu", "ชื่องานบริการ"), fontSize = 11.sp) },
                                     colors = OutlinedTextFieldDefaults.colors(
                                         focusedBorderColor = RacingAmberPrimary,
                                         unfocusedBorderColor = TitaniumBorder,
@@ -1376,7 +1377,7 @@ private fun RecordServiceDialog(
                                     OutlinedTextField(
                                         value = odoText,
                                         onValueChange = { odoText = it },
-                                        label = { Text(tr("Odometer (km)", "Stav tachometra (km)"), fontSize = 11.sp) },
+                                        label = { Text(tr("Odometer (km)", "Stav tachometra (km)", "เลขไมล์ (กม.)"), fontSize = 11.sp) },
                                         colors = OutlinedTextFieldDefaults.colors(
                                             focusedBorderColor = RacingAmberPrimary,
                                             unfocusedBorderColor = TitaniumBorder,
@@ -1389,7 +1390,7 @@ private fun RecordServiceDialog(
                                     OutlinedTextField(
                                         value = limitKmText,
                                         onValueChange = { limitKmText = it },
-                                        label = { Text(tr("Next Interval (km)", "Ďalší interval (km)"), fontSize = 11.sp) },
+                                        label = { Text(tr("Next Interval (km)", "Ďalší interval (km)", "รอบถัดไป (กม.)"), fontSize = 11.sp) },
                                         colors = OutlinedTextFieldDefaults.colors(
                                             focusedBorderColor = RacingAmberPrimary,
                                             unfocusedBorderColor = TitaniumBorder,
@@ -1408,7 +1409,7 @@ private fun RecordServiceDialog(
                                     OutlinedTextField(
                                         value = costText,
                                         onValueChange = { costText = it },
-                                        label = { Text(tr("Cost (%s)", "Cena (%s)").format(activeBike.currencySymbol), fontSize = 11.sp) },
+                                        label = { Text(tr("Cost (%s)", "Cena (%s)", "ค่าใช้จ่าย (%s)").format(activeBike.currencySymbol), fontSize = 11.sp) },
                                         colors = OutlinedTextFieldDefaults.colors(
                                             focusedBorderColor = RacingAmberPrimary,
                                             unfocusedBorderColor = TitaniumBorder,
@@ -1421,7 +1422,7 @@ private fun RecordServiceDialog(
                                     OutlinedTextField(
                                         value = location,
                                         onValueChange = { location = it },
-                                        label = { Text(tr("Shop / Location", "Dielňa / Miesto"), fontSize = 11.sp) },
+                                        label = { Text(tr("Shop / Location", "Dielňa / Miesto", "อู่ / สถานที่"), fontSize = 11.sp) },
                                         colors = OutlinedTextFieldDefaults.colors(
                                             focusedBorderColor = RacingAmberPrimary,
                                             unfocusedBorderColor = TitaniumBorder,
@@ -1436,7 +1437,7 @@ private fun RecordServiceDialog(
                                 OutlinedTextField(
                                     value = notes,
                                     onValueChange = { notes = it },
-                                    label = { Text(tr("General Service Notes & Summary", "Všeobecné poznámky k servisu"), fontSize = 11.sp) },
+                                    label = { Text(tr("General Service Notes & Summary", "Všeobecné poznámky k servisu", "หมายเหตุและสรุปการบริการทั่วไป"), fontSize = 11.sp) },
                                     colors = OutlinedTextFieldDefaults.colors(
                                         focusedBorderColor = RacingAmberPrimary,
                                         unfocusedBorderColor = TitaniumBorder,
@@ -1468,7 +1469,7 @@ private fun RecordServiceDialog(
                                 letterSpacing = 0.5.sp
                             )
                             Text(
-                                text = tr("${sortedTasks.size} tasks", "${sortedTasks.size} úkonov"),
+                                text = tr("${sortedTasks.size} tasks", "${sortedTasks.size} úkonov", "${sortedTasks.size} รายการ"),
                                 color = Color.Gray,
                                 fontSize = 10.sp
                             )
@@ -1487,9 +1488,9 @@ private fun RecordServiceDialog(
                         val isGuideExpanded = guideExpandedMap[task.taskId] == true
 
                         val statusPillText = when (taskStatus.status) {
-                            TaskStatus.OVERDUE -> tr("OVERDUE", "PO TERMÍNE")
-                            TaskStatus.DUE_SOON -> tr("DUE SOON", "ČOSKORO")
-                            TaskStatus.OK -> tr("OK", "V PORIADKU")
+                            TaskStatus.OVERDUE -> tr("OVERDUE", "PO TERMÍNE", "เกินกำหนด")
+                            TaskStatus.DUE_SOON -> tr("DUE SOON", "ČOSKORO", "ใกล้ครบกำหนด")
+                            TaskStatus.OK -> tr("OK", "V PORIADKU", "ปกติ")
                         }
                         val statusColor = when (taskStatus.status) {
                             TaskStatus.OVERDUE -> RedlineCrimson
@@ -1501,11 +1502,11 @@ private fun RecordServiceDialog(
                         val effectChipInfo = when {
                             !isActive -> null
                             completes -> when (taskStatus.status) {
-                                TaskStatus.OVERDUE -> Pair(tr("✓ CLEARS OVERDUE", "✓ VYRIEŠI PO TERMÍNE"), ApexEmeraldGreen)
-                                TaskStatus.DUE_SOON -> Pair(tr("✓ CLEARS OVERDUE", "✓ VYRIEŠI PO TERMÍNE"), ApexEmeraldGreen)
-                                TaskStatus.OK -> Pair(tr("✓ RESETS INTERVAL", "✓ RESETUJE INTERVAL"), ApexEmeraldGreen)
+                                TaskStatus.OVERDUE -> Pair(tr("✓ CLEARS OVERDUE", "✓ VYRIEŠI PO TERMÍNE", "✓ ล้างสถานะเกินกำหนด"), ApexEmeraldGreen)
+                                TaskStatus.DUE_SOON -> Pair(tr("✓ CLEARS OVERDUE", "✓ VYRIEŠI PO TERMÍNE", "✓ ล้างสถานะเกินกำหนด"), ApexEmeraldGreen)
+                                TaskStatus.OK -> Pair(tr("✓ RESETS INTERVAL", "✓ RESETUJE INTERVAL", "✓ รีเซ็ตระยะเวลา"), ApexEmeraldGreen)
                             }
-                            else -> Pair(tr("CHECKED ONLY", "LEN KONTROLA"), WarningGold)
+                            else -> Pair(tr("CHECKED ONLY", "LEN KONTROLA", "ตรวจเช็กเท่านั้น"), WarningGold)
                         }
 
                         val guideText = remember(task, specs, appLang) {
@@ -1519,21 +1520,21 @@ private fun RecordServiceDialog(
                                 emptyList()
                             }
                             val oemPartsText = if (oemPartsList.isNotEmpty()) {
-                                (if (appLang == AppLang.SK) "OEM diely: " else "OEM Parts: ") + oemPartsList.joinToString(", ")
+                                appLang.pick("OEM Parts: ", "OEM diely: ", "อะไหล่แท้ OEM: ") + oemPartsList.joinToString(", ")
                             } else ""
 
                             buildString {
                                 if (procedure.isNotBlank()) append(procedure)
                                 if (customNotes.isNotBlank() && customNotes != procedure) {
                                     if (isNotEmpty()) append("\n\n")
-                                    append(if (appLang == AppLang.SK) "Pokyny k úkonu: " else "Task Instructions: ").append(customNotes)
+                                    append(appLang.pick("Task Instructions: ", "Pokyny k úkonu: ", "คำแนะนำงานบริการ: ")).append(customNotes)
                                 }
                                 if (oemPartsText.isNotBlank()) {
                                     if (isNotEmpty()) append("\n\n")
                                     append(oemPartsText)
                                 }
                                 if (isEmpty()) {
-                                    append(if (appLang == AppLang.SK) "Pre tento úkon nie je dostupný postup." else "No repair guide available for this task.")
+                                    append(appLang.pick("No repair guide available for this task.", "Pre tento úkon nie je dostupný postup.", "ไม่มีคู่มือซ่อมสำหรับรายการนี้"))
                                 }
                             }
                         }
@@ -1582,7 +1583,7 @@ private fun RecordServiceDialog(
                                     letterSpacing = 0.5.sp
                                 )
                                 Text(
-                                    text = tr("${remainingGeneralChecks.size} checks", "${remainingGeneralChecks.size} kontrol"),
+                                    text = tr("${remainingGeneralChecks.size} checks", "${remainingGeneralChecks.size} kontrol", "${remainingGeneralChecks.size} รายการ"),
                                     color = Color.Gray,
                                     fontSize = 10.sp
                                 )
@@ -1601,25 +1602,25 @@ private fun RecordServiceDialog(
                             val isActive = completes || subKeys.isNotEmpty() || checkNote.isNotBlank()
                             val effectChipInfo = when {
                                 !isActive -> null
-                                completes -> Pair(tr("✓ COMPLETED", "✓ HOTOVO"), ApexEmeraldGreen)
-                                else -> Pair(tr("CHECKED ONLY", "LEN KONTROLA"), WarningGold)
+                                completes -> Pair(tr("✓ COMPLETED", "✓ HOTOVO", "✓ เสร็จสิ้น"), ApexEmeraldGreen)
+                                else -> Pair(tr("CHECKED ONLY", "LEN KONTROLA", "ตรวจเช็กเท่านั้น"), WarningGold)
                             }
 
                             val guideText = remember(tpl, specs, appLang) {
                                 val procedure = MotorcycleTemplateCatalog.getProcedureGuideForTask(tpl.nameEn, tpl.category, specs, appLang.code)
                                 if (procedure.isNotBlank()) procedure
-                                else if (appLang == AppLang.SK) {
-                                    "Štandardná dielenská kontrola bezpečnosti a uťahovacích momentov. Skontrolujte spoje, vôľu, netesnosti a opotrebovanie."
-                                } else {
-                                    "Standard workshop safety & torque inspection. Check fasteners, play, leaks, and general wear and tear."
-                                }
+                                else appLang.pick(
+                                    "Standard workshop safety & torque inspection. Check fasteners, play, leaks, and general wear and tear.",
+                                    "Štandardná dielenská kontrola bezpečnosti a uťahovacích momentov. Skontrolujte spoje, vôľu, netesnosti a opotrebovanie.",
+                                    "การตรวจเช็กความปลอดภัยและค่าแรงขันมาตรฐาน ตรวจสอบนอตและจุดยึด ระยะฟรี การรั่วซึม และการสึกหรอทั่วไป"
+                                )
                             }
 
                             ServiceTaskCheckCard(
                                 taskName = tpl.name(appLang.code),
                                 category = tpl.category,
                                 actionType = tpl.actionType,
-                                statusPillText = tr("GENERAL", "VŠEOBECNÉ"),
+                                statusPillText = tr("GENERAL", "VŠEOBECNÉ", "ทั่วไป"),
                                 statusColor = TelemetryIceCyan,
                                 effectChipText = effectChipInfo?.first,
                                 effectChipColor = effectChipInfo?.second ?: ApexEmeraldGreen,
@@ -1669,7 +1670,7 @@ private fun RecordServiceDialog(
                     }
 
                     Text(
-                        text = tr("${completedCount.value} completed", "${completedCount.value} hotových"),
+                        text = tr("${completedCount.value} completed", "${completedCount.value} hotových", "เสร็จแล้ว ${completedCount.value} รายการ"),
                         color = if (completedCount.value > 0) ApexEmeraldGreen else Color.Gray,
                         fontWeight = FontWeight.Bold,
                         fontSize = 12.sp
@@ -1872,7 +1873,7 @@ private fun ServiceTaskCheckCard(
                     }
 
                     Text(
-                        text = "${category.uppercase()} • " + tr("ACTION: %s", "ÚKON: %s").format(actionType.uppercase()),
+                        text = "${category.uppercase()} • " + tr("ACTION: %s", "ÚKON: %s", "การดำเนินการ: %s").format(actionType.uppercase()),
                         color = Color.Gray,
                         fontSize = 10.sp
                     )
@@ -1912,7 +1913,7 @@ private fun ServiceTaskCheckCard(
                                 modifier = Modifier.size(14.dp)
                             )
                             Text(
-                                text = tr("REPAIR GUIDE, TORQUES & OEM", "POSTUP, MOMENTY A OEM"),
+                                text = tr("REPAIR GUIDE, TORQUES & OEM", "POSTUP, MOMENTY A OEM", "คู่มือซ่อม แรงขัน และอะไหล่ OEM"),
                                 color = TelemetryIceCyan,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 10.sp,
@@ -1978,7 +1979,7 @@ private fun ServiceTaskCheckCard(
                         onValueChange = onNoteChange,
                         placeholder = {
                             Text(
-                                tr("Task notes & torques...", "Poznámka a momenty..."),
+                                tr("Task notes & torques...", "Poznámka a momenty...", "บันทึกงานและค่าแรงขัน..."),
                                 fontSize = 10.sp,
                                 color = Color.Gray
                             )
@@ -2019,7 +2020,7 @@ private fun AddScheduleTaskDialog(
         containerColor = TftSurfaceDark,
         title = {
             Text(
-                text = if (existingTask != null) tr("Edit Maintenance Task", "Upraviť úkon údržby") else tr("Add Maintenance Task", "Pridať úkon údržby"),
+                text = if (existingTask != null) tr("Edit Maintenance Task", "Upraviť úkon údržby", "แก้ไขรายการบำรุงรักษา") else tr("Add Maintenance Task", "Pridať úkon údržby", "เพิ่มรายการบำรุงรักษา"),
                 color = Color.White,
                 fontWeight = FontWeight.Bold
             )
@@ -2029,7 +2030,7 @@ private fun AddScheduleTaskDialog(
                 OutlinedTextField(
                     value = taskName,
                     onValueChange = { taskName = it },
-                    label = { Text(tr("Task Name", "Názov úkonu")) },
+                    label = { Text(tr("Task Name", "Názov úkonu", "ชื่องานบริการ")) },
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = RacingAmberPrimary,
                         unfocusedBorderColor = TitaniumBorder,
@@ -2042,7 +2043,7 @@ private fun AddScheduleTaskDialog(
                 OutlinedTextField(
                     value = category,
                     onValueChange = { category = it },
-                    label = { Text(tr("Category (Engine, Brakes, Tires)", "Kategória (Motor, Brzdy, Pneu)")) },
+                    label = { Text(tr("Category (Engine, Brakes, Tires)", "Kategória (Motor, Brzdy, Pneu)", "หมวดหมู่ (เครื่องยนต์, เบรก, ยาง)")) },
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = RacingAmberPrimary,
                         unfocusedBorderColor = TitaniumBorder,
@@ -2055,7 +2056,7 @@ private fun AddScheduleTaskDialog(
                 OutlinedTextField(
                     value = actionType,
                     onValueChange = { actionType = it },
-                    label = { Text(tr("Action (Replace, Inspect, Lube)", "Úkon (Výmena, Kontrola, Mazanie)")) },
+                    label = { Text(tr("Action (Replace, Inspect, Lube)", "Úkon (Výmena, Kontrola, Mazanie)", "การดำเนินการ (เปลี่ยน, ตรวจเช็ก, หล่อลื่น)")) },
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = RacingAmberPrimary,
                         unfocusedBorderColor = TitaniumBorder,
@@ -2069,7 +2070,7 @@ private fun AddScheduleTaskDialog(
                     OutlinedTextField(
                         value = intervalKm,
                         onValueChange = { intervalKm = it },
-                        label = { Text(tr("Interval (km)", "Interval (km)")) },
+                        label = { Text(tr("Interval (km)", "Interval (km)", "ระยะทาง (กม.)")) },
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = RacingAmberPrimary,
                             unfocusedBorderColor = TitaniumBorder,
@@ -2081,7 +2082,7 @@ private fun AddScheduleTaskDialog(
                     OutlinedTextField(
                         value = intervalMonths,
                         onValueChange = { intervalMonths = it },
-                        label = { Text(tr("Interval (mo)", "Interval (mes.)")) },
+                        label = { Text(tr("Interval (mo)", "Interval (mes.)", "ระยะเวลา (เดือน)")) },
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = RacingAmberPrimary,
                             unfocusedBorderColor = TitaniumBorder,
@@ -2095,7 +2096,7 @@ private fun AddScheduleTaskDialog(
                 OutlinedTextField(
                     value = notes,
                     onValueChange = { notes = it },
-                    label = { Text(tr("Notes / Torques (Nm)", "Poznámky / momenty (Nm)")) },
+                    label = { Text(tr("Notes / Torques (Nm)", "Poznámky / momenty (Nm)", "หมายเหตุ / ค่าแรงขัน (Nm)")) },
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = RacingAmberPrimary,
                         unfocusedBorderColor = TitaniumBorder,
@@ -2128,13 +2129,13 @@ private fun AddScheduleTaskDialog(
                 colors = ButtonDefaults.buttonColors(containerColor = RacingAmberPrimary)
             ) {
                 Text(
-                    text = if (existingTask != null) tr("Save Changes", "Uložiť zmeny") else tr("Add Task", "Pridať úkon"),
+                    text = if (existingTask != null) tr("Save Changes", "Uložiť zmeny", "บันทึกการเปลี่ยนแปลง") else tr("Add Task", "Pridať úkon", "เพิ่มรายการ"),
                     fontWeight = FontWeight.Bold
                 )
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(tr("Cancel", "Zrušiť"), color = Color.Gray) }
+            TextButton(onClick = onDismiss) { Text(tr("Cancel", "Zrušiť", "ยกเลิก"), color = Color.Gray) }
         }
     )
 }

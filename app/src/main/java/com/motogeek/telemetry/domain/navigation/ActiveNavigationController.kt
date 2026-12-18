@@ -17,10 +17,14 @@ import com.motogeek.telemetry.domain.routing.ComputedRoute
 import com.motogeek.telemetry.domain.routing.GeoUtils
 import com.motogeek.telemetry.domain.routing.PolylineCodec
 import com.motogeek.telemetry.domain.routing.RouteInstruction
+import com.motogeek.telemetry.domain.routing.RouteInstructionLocalization
 import com.motogeek.telemetry.domain.routing.RoutePlannerEngine
 import com.motogeek.telemetry.domain.routing.RoutePoint
+import com.motogeek.telemetry.domain.routing.RouteTerrainClassifier
+import com.motogeek.telemetry.domain.routing.RouteTerrainSegment
 import com.motogeek.telemetry.domain.routing.RouteWaypoint
 import com.motogeek.telemetry.domain.routing.RoutingProfile
+import com.motogeek.telemetry.domain.routing.TerrainBreakdown
 import com.motogeek.telemetry.service.TelemetryForegroundService
 import com.motogeek.telemetry.service.TelemetryPreferences
 import com.motogeek.telemetry.ui.theme.AppLang
@@ -35,9 +39,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.io.File
 import java.util.UUID
+import kotlin.math.abs
 import kotlin.math.max
 
 enum class OffRouteAction {
@@ -57,6 +65,9 @@ data class ActiveNavigationUiState(
     val waypoints: List<NavWaypointState> = emptyList(),
     val currentWaypointIndex: Int = 0,
     val routePoints: List<RoutePoint> = emptyList(),
+    val currentRoutePointIndex: Int = 0,
+    val terrainSegments: List<RouteTerrainSegment> = emptyList(),
+    val terrainBreakdown: TerrainBreakdown = TerrainBreakdown(),
     val instructions: List<RouteInstruction> = emptyList(),
     val nextInstruction: RouteInstruction? = null,
     val distanceToNextManeuverMeters: Double = 0.0,
@@ -92,6 +103,8 @@ class ActiveNavigationController(
     private val routePlanner = RoutePlannerEngine(context)
     private val voiceSpeaker = VoiceNavigationSpeaker(context)
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private val sessionStore = ActiveNavigationSessionStore(File(context.filesDir, "active_navigation_session.json"))
+    private val restoreMutex = Mutex()
 
     private val _state = MutableStateFlow(ActiveNavigationUiState())
     val state: StateFlow<ActiveNavigationUiState> = _state.asStateFlow()
@@ -107,45 +120,95 @@ class ActiveNavigationController(
     @Volatile
     private var originalPlannedPoints: List<RoutePoint> = emptyList()
     @Volatile
+    private var originalPlannedTerrainSegments: List<RouteTerrainSegment> = emptyList()
+    @Volatile
     private var lastRouteProgressIndex: Int = 0
+    @Volatile
+    private var lastPersistAtMs: Long = 0L
+    @Volatile
+    private var lastPersistedProgressIndex: Int = 0
     private var offRouteMutedUntilMs: Long = 0L
     private var offRouteDetectedAtMs: Long = 0L
     private var offRouteCountdownJob: Job? = null
 
-    suspend fun restoreFromDatabaseIfActive() {
-        if (_state.value.isNavigating) return
-        val saved = repository.getActiveNavigationState() ?: return
-        if (!saved.isNavigating) return
+    suspend fun restoreFromDatabaseIfActive() = restoreMutex.withLock {
+        if (_state.value.isNavigating) return@withLock
+        val langCode = TelemetryPreferences(context).appLanguageCode
+        val lang = AppLang.fromCode(langCode)
+        val restored = sessionStore.load()?.let {
+            ActiveNavigationSessionRestoreHelper.restoreFromSnapshot(it)
+        }
+        if (restored != null) {
+            offRouteMutedUntilMs = 0L
+            offRouteDetectedAtMs = 0L
+            offRouteCountdownJob?.cancel()
+            offRouteCountdownJob = null
+            originalPlannedPoints = restored.originalPlannedPoints
+            originalPlannedTerrainSegments = restored.originalPlannedTerrainSegments
+            lastRouteProgressIndex = restored.lastRouteProgressIndex
+            lastPersistedProgressIndex = restored.lastRouteProgressIndex
+            val localizedInstructions = RouteInstructionLocalization.localizeList(restored.uiState.instructions, lang)
+            val localizedNext = restored.uiState.nextInstruction?.let {
+                RouteInstructionLocalization.localizeInstruction(it, lang)
+            }
+            _state.value = restored.uiState.copy(
+                instructions = localizedInstructions,
+                nextInstruction = localizedNext
+            )
+            maybeStartGpxTelemetryService(restored.uiState.vehicleId)
+            return@withLock
+        }
+
+        val saved = repository.getActiveNavigationState() ?: return@withLock
+        if (!saved.isNavigating) return@withLock
         val waypoints = try {
             json.decodeFromString<List<NavWaypointState>>(saved.waypointsJson)
         } catch (_: Exception) {
             emptyList()
         }
         val pts = PolylineCodec.decode(saved.remainingPolylineEncoded)
-        if (pts.isEmpty() && waypoints.size < 2) return
-        val instructions = BrouterRoutingEngine.buildGeometryInstructions(pts)
+        if (pts.isEmpty() && waypoints.size < 2) return@withLock
+        val instructions = BrouterRoutingEngine.buildGeometryInstructions(pts, langCode)
         val totalDist = computePolylineLengthMeters(pts)
+        val (restoredTerrainSegments, restoredTerrainBreakdown) = RouteTerrainClassifier.buildFallbackSegments(
+            pts,
+            RoutingProfile.fromCode(saved.activeRoutingProfile)
+        )
         originalPlannedPoints = pts
+        originalPlannedTerrainSegments = restoredTerrainSegments
         lastRouteProgressIndex = 0
+        lastPersistedProgressIndex = 0
         offRouteMutedUntilMs = 0L
         offRouteDetectedAtMs = 0L
         offRouteCountdownJob?.cancel()
         offRouteCountdownJob = null
-        _state.value = ActiveNavigationUiState(
+        val restoredFallbackTitle = when (lang) {
+            AppLang.SK -> "Obnovená trasa"
+            AppLang.TH -> "เส้นทางที่กู้คืน"
+            AppLang.EN -> "Restored Route"
+        }
+        val fallbackState = ActiveNavigationUiState(
             isNavigating = true,
             routeId = saved.routeId,
-            routeName = waypoints.lastOrNull()?.name?.ifBlank { "Restored Route" } ?: "Restored Route",
+            routeName = waypoints.lastOrNull()?.name?.ifBlank { restoredFallbackTitle } ?: restoredFallbackTitle,
             vehicleId = saved.vehicleId,
             activeProfileCode = saved.activeRoutingProfile,
             waypoints = waypoints,
             currentWaypointIndex = saved.currentWaypointIndex.coerceIn(0, maxOf(0, waypoints.size - 1)),
             routePoints = pts,
+            terrainSegments = restoredTerrainSegments,
+            terrainBreakdown = restoredTerrainBreakdown,
             instructions = instructions,
             nextInstruction = instructions.firstOrNull(),
             distanceToNextManeuverMeters = instructions.firstOrNull()?.distanceToNextMeters ?: totalDist,
             remainingDistanceMeters = totalDist,
             remainingDurationSeconds = (totalDist / 16.6).toLong().coerceAtLeast(1L)
         )
+        _state.value = fallbackState
+        if (fallbackState.routePoints.size >= 2) {
+            sessionStore.save(buildSessionSnapshot(fallbackState))
+            lastPersistAtMs = System.currentTimeMillis()
+        }
         maybeStartGpxTelemetryService(saved.vehicleId)
     }
 
@@ -153,12 +216,23 @@ class ActiveNavigationController(
         route: ComputedRoute,
         vehicleId: String
     ) {
+        val lang = AppLang.fromCode(TelemetryPreferences(context).appLanguageCode)
+        val startFallback = when (lang) {
+            AppLang.SK -> "Štart"
+            AppLang.TH -> "จุดเริ่มต้น"
+            AppLang.EN -> "Start"
+        }
+        val destFallback = when (lang) {
+            AppLang.SK -> "Cieľ"
+            AppLang.TH -> "จุดหมาย"
+            AppLang.EN -> "Destination"
+        }
         val sourceWaypoints = if (route.waypoints.isNotEmpty()) {
             route.waypoints
         } else if (route.points.size >= 2) {
             listOf(
-                RouteWaypoint("${route.routeId}_start", route.points.first().latitude, route.points.first().longitude, "Start", legProfileCode = route.profileCode),
-                RouteWaypoint("${route.routeId}_end", route.points.last().latitude, route.points.last().longitude, route.name.ifBlank { "Destination" }, legProfileCode = route.profileCode)
+                RouteWaypoint("${route.routeId}_start", route.points.first().latitude, route.points.first().longitude, startFallback, legProfileCode = route.profileCode),
+                RouteWaypoint("${route.routeId}_end", route.points.last().latitude, route.points.last().longitude, route.name.ifBlank { destFallback }, legProfileCode = route.profileCode)
             )
         } else {
             emptyList()
@@ -175,7 +249,10 @@ class ActiveNavigationController(
             )
         }
         lastSpokenInstructionIndex = -1
+        val (resolvedTerrainSegments, resolvedTerrainBreakdown) = resolveTerrainForRoute(route)
+        val localizedInstructions = RouteInstructionLocalization.localizeList(route.instructions, lang)
         originalPlannedPoints = route.points
+        originalPlannedTerrainSegments = resolvedTerrainSegments
         lastRouteProgressIndex = 0
         offRouteMutedUntilMs = 0L
         offRouteDetectedAtMs = 0L
@@ -190,16 +267,18 @@ class ActiveNavigationController(
             waypoints = navWaypoints,
             currentWaypointIndex = if (navWaypoints.size > 1) 1 else 0,
             routePoints = route.points,
-            instructions = route.instructions,
-            nextInstruction = route.instructions.getOrNull(1) ?: route.instructions.firstOrNull(),
-            distanceToNextManeuverMeters = route.instructions.firstOrNull()?.distanceToNextMeters ?: route.distanceMeters,
+            terrainSegments = resolvedTerrainSegments,
+            terrainBreakdown = resolvedTerrainBreakdown,
+            instructions = localizedInstructions,
+            nextInstruction = localizedInstructions.getOrNull(1) ?: localizedInstructions.firstOrNull(),
+            distanceToNextManeuverMeters = localizedInstructions.firstOrNull()?.distanceToNextMeters ?: route.distanceMeters,
             remainingDistanceMeters = route.distanceMeters,
             remainingDurationSeconds = route.durationSeconds,
             isDirectBeeline = route.isDirectBeeline
         )
         persistState()
         maybeStartGpxTelemetryService(vehicleId)
-        route.instructions.firstOrNull()?.let { voiceSpeaker.speak(it.text) }
+        localizedInstructions.firstOrNull()?.let { voiceSpeaker.speak(it.text) }
     }
 
     suspend fun stopNavigation(stopTelemetryRecording: Boolean = true) {
@@ -208,7 +287,10 @@ class ActiveNavigationController(
         offRouteDetectedAtMs = 0L
         offRouteMutedUntilMs = 0L
         originalPlannedPoints = emptyList()
+        originalPlannedTerrainSegments = emptyList()
         lastRouteProgressIndex = 0
+        lastPersistedProgressIndex = 0
+        sessionStore.clear()
         _state.update {
             ActiveNavigationUiState(
                 isRainLockEnabled = false,
@@ -255,10 +337,16 @@ class ActiveNavigationController(
             currentLon = currentLon
         )
 
+        val lang = AppLang.fromCode(TelemetryPreferences(context).appLanguageCode)
+        val originLabel = when (lang) {
+            AppLang.SK -> "Aktuálna poloha"
+            AppLang.TH -> "ตำแหน่งปัจจุบัน"
+            AppLang.EN -> "Current Position"
+        }
         val originLat = currentLat ?: updatedWaypoints.firstOrNull()?.latitude ?: lat
         val originLon = currentLon ?: updatedWaypoints.firstOrNull()?.longitude ?: lon
         val remainingWps = listOf(
-            RouteWaypoint("cur_pos", originLat, originLon, "Current Position", legProfileCode = current.activeProfileCode)
+            RouteWaypoint("cur_pos", originLat, originLon, originLabel, legProfileCode = current.activeProfileCode)
         ) + updatedWaypoints.drop(current.currentWaypointIndex).map {
             RouteWaypoint(it.id, it.latitude, it.longitude, it.name, it.isShapingPoint, it.isReached, it.legProfile)
         }
@@ -267,14 +355,20 @@ class ActiveNavigationController(
         val res = routePlanner.planMixedRoute(remainingWps, RoutingProfile.fromCode(current.activeProfileCode), current.routeName)
         if (res.isSuccess) {
             val newRoute = res.getOrThrow()
+            val (resolvedTerrainSegments, resolvedTerrainBreakdown) = resolveTerrainForRoute(newRoute)
+            val localizedInstructions = RouteInstructionLocalization.localizeList(newRoute.instructions, lang)
             originalPlannedPoints = newRoute.points
+            originalPlannedTerrainSegments = resolvedTerrainSegments
             lastRouteProgressIndex = 0
+            lastSpokenInstructionIndex = -1
             _state.update {
                 it.copy(
                     isRecalculating = false,
                     routePoints = newRoute.points,
-                    instructions = newRoute.instructions,
-                    nextInstruction = newRoute.instructions.firstOrNull(),
+                    terrainSegments = resolvedTerrainSegments,
+                    terrainBreakdown = resolvedTerrainBreakdown,
+                    instructions = localizedInstructions,
+                    nextInstruction = localizedInstructions.firstOrNull(),
                     remainingDistanceMeters = newRoute.distanceMeters,
                     remainingDurationSeconds = newRoute.durationSeconds,
                     lastError = null,
@@ -386,9 +480,11 @@ class ActiveNavigationController(
         }
 
         // O(instructions) lookup using distanceFromStartMeters instead of O(instructions * points) geometry scans
-        val nextInst = cur.instructions.firstOrNull { inst ->
+        val lang = AppLang.fromCode(prefs.appLanguageCode)
+        val rawNextInst = cur.instructions.firstOrNull { inst ->
             inst.distanceFromStartMeters >= traveledMeters - 25.0
         } ?: cur.instructions.lastOrNull()
+        val nextInst = rawNextInst?.let { RouteInstructionLocalization.localizeInstruction(it, lang) }
         val distToInst = if (nextInst != null) {
             GeoUtils.distanceMeters(lat, lon, nextInst.latitude, nextInst.longitude)
         } else remainingDistM
@@ -397,8 +493,19 @@ class ActiveNavigationController(
             offRouteCountdownJob?.cancel()
             offRouteCountdownJob = null
             offRouteDetectedAtMs = 0L
-            val arriveInst = cur.instructions.lastOrNull()
-            voiceSpeaker.speak(arriveInst?.text ?: "Arrive at destination")
+            val rawArrive = cur.instructions.lastOrNull()
+            val arriveInst = RouteInstructionLocalization.localizeInstruction(
+                rawArrive ?: RouteInstruction(
+                    index = cur.instructions.size,
+                    latitude = lat,
+                    longitude = lon,
+                    text = "Arrive at destination",
+                    turnType = "ARRIVE",
+                    distanceFromStartMeters = totalRouteMeters
+                ),
+                lang
+            )
+            voiceSpeaker.speak(arriveInst.text)
             _state.update {
                 it.copy(
                     isNavigating = false,
@@ -490,6 +597,7 @@ class ActiveNavigationController(
                 trip2Km = it.trip2Km + deltaKm,
                 waypoints = updatedWaypoints,
                 currentWaypointIndex = wpIdx,
+                currentRoutePointIndex = nearestIdx,
                 offTrackMeters = offTrackM,
                 isOffRoute = isOffRoute,
                 showOffRouteOptions = showOffRoute,
@@ -510,6 +618,8 @@ class ActiveNavigationController(
 
         if (waypointAdvanced) {
             scope.launch { persistState(remainingPts.takeIf { it.size >= 2 }) }
+        } else if (now - lastPersistAtMs >= 10_000L && abs(nearestIdx - lastPersistedProgressIndex) >= 3) {
+            scope.launch { persistState() }
         }
 
         if (startCountdown) {
@@ -653,16 +763,32 @@ class ActiveNavigationController(
         stitchIdx: Int
     ) {
         val cur = _state.value
+        val langCode = TelemetryPreferences(context).appLanguageCode
+        val lang = AppLang.fromCode(langCode)
+        val currentLabel = when (lang) {
+            AppLang.SK -> "Aktuálna"
+            AppLang.TH -> "ปัจจุบัน"
+            AppLang.EN -> "Current"
+        }
         val connectorWps = listOf(
-            RouteWaypoint("rejoin_cur", currentLat, currentLon, "Current", legProfileCode = cur.activeProfileCode),
+            RouteWaypoint("rejoin_cur", currentLat, currentLon, currentLabel, legProfileCode = cur.activeProfileCode),
             RouteWaypoint("rejoin_target", targetLat, targetLon, targetName, legProfileCode = cur.activeProfileCode)
         )
         _state.update { it.copy(isRecalculating = true) }
-        val res = routePlanner.planMixedRoute(connectorWps, RoutingProfile.fromCode(cur.activeProfileCode), cur.routeName)
+        voiceSpeaker.speak(localizedRecalcAnnouncement(lang))
+        val profile = RoutingProfile.fromCode(cur.activeProfileCode)
+        val res = routePlanner.planMixedRoute(connectorWps, profile, cur.routeName)
         if (res.isSuccess) {
             val connector = res.getOrThrow()
             val stitched = stitchRouteWithOriginalTail(connector.points, basePoints, stitchIdx)
-            val instructions = BrouterRoutingEngine.buildGeometryInstructions(stitched)
+            val (stitchedTerrainSegments, stitchedTerrainBreakdown) = stitchTerrainWithOriginalTail(
+                connector = connector,
+                stitchedPoints = stitched,
+                basePoints = basePoints,
+                stitchIdx = stitchIdx,
+                profile = profile
+            )
+            val instructions = BrouterRoutingEngine.buildGeometryInstructions(stitched, langCode)
             val totalDist = computePolylineLengthMeters(stitched)
             val avgSpeedMs = if (connector.durationSeconds > 0L && connector.distanceMeters > 0.0) {
                 (connector.distanceMeters / connector.durationSeconds).coerceIn(8.0, 25.0)
@@ -671,10 +797,14 @@ class ActiveNavigationController(
             }
             val totalDur = (totalDist / avgSpeedMs).toLong().coerceAtLeast(1L)
             lastRouteProgressIndex = 0
+            lastSpokenInstructionIndex = -1
             _state.update {
                 it.copy(
                     isRecalculating = false,
                     routePoints = stitched,
+                    currentRoutePointIndex = 0,
+                    terrainSegments = stitchedTerrainSegments,
+                    terrainBreakdown = stitchedTerrainBreakdown,
                     instructions = instructions,
                     nextInstruction = instructions.firstOrNull(),
                     distanceToNextManeuverMeters = instructions.firstOrNull()?.distanceToNextMeters ?: totalDist,
@@ -693,25 +823,39 @@ class ActiveNavigationController(
 
     private suspend fun recalculateFromPosition(lat: Double, lon: Double) {
         val cur = _state.value
+        val lang = AppLang.fromCode(TelemetryPreferences(context).appLanguageCode)
+        val currentLabel = when (lang) {
+            AppLang.SK -> "Aktuálna"
+            AppLang.TH -> "ปัจจุบัน"
+            AppLang.EN -> "Current"
+        }
         val remainingWps = listOf(
-            RouteWaypoint("recalc_cur", lat, lon, "Current", legProfileCode = cur.activeProfileCode)
+            RouteWaypoint("recalc_cur", lat, lon, currentLabel, legProfileCode = cur.activeProfileCode)
         ) + cur.waypoints.drop(cur.currentWaypointIndex).map {
             RouteWaypoint(it.id, it.latitude, it.longitude, it.name, it.isShapingPoint, it.isReached, it.legProfile)
         }
         if (remainingWps.size < 2) return
         _state.update { it.copy(isRecalculating = true) }
+        voiceSpeaker.speak(localizedRecalcAnnouncement(lang))
         val res = routePlanner.planMixedRoute(remainingWps, RoutingProfile.fromCode(cur.activeProfileCode), cur.routeName)
         if (res.isSuccess) {
             val route = res.getOrThrow()
+            val (resolvedTerrainSegments, resolvedTerrainBreakdown) = resolveTerrainForRoute(route)
+            val localizedInstructions = RouteInstructionLocalization.localizeList(route.instructions, lang)
             originalPlannedPoints = route.points
+            originalPlannedTerrainSegments = resolvedTerrainSegments
             lastRouteProgressIndex = 0
+            lastSpokenInstructionIndex = -1
             _state.update {
                 it.copy(
                     isRecalculating = false,
                     routePoints = route.points,
-                    instructions = route.instructions,
-                    nextInstruction = route.instructions.firstOrNull(),
-                    distanceToNextManeuverMeters = route.instructions.firstOrNull()?.distanceToNextMeters ?: route.distanceMeters,
+                    currentRoutePointIndex = 0,
+                    terrainSegments = resolvedTerrainSegments,
+                    terrainBreakdown = resolvedTerrainBreakdown,
+                    instructions = localizedInstructions,
+                    nextInstruction = localizedInstructions.firstOrNull(),
+                    distanceToNextManeuverMeters = localizedInstructions.firstOrNull()?.distanceToNextMeters ?: route.distanceMeters,
                     remainingDistanceMeters = route.distanceMeters,
                     remainingDurationSeconds = route.durationSeconds,
                     missedTrackPointLat = null,
@@ -726,12 +870,31 @@ class ActiveNavigationController(
         }
     }
 
+    private fun localizedRecalcAnnouncement(lang: AppLang): String = when (lang) {
+        AppLang.SK -> "Prepočítavam trasu"
+        AppLang.TH -> "กำลังคำนวณเส้นทางใหม่"
+        AppLang.EN -> "Recalculating route"
+    }
+
     fun toggleRainLock() {
         _state.update { it.copy(isRainLockEnabled = !it.isRainLockEnabled) }
     }
 
     fun setRainLock(enabled: Boolean) {
         _state.update { it.copy(isRainLockEnabled = enabled) }
+    }
+
+    fun setVoiceGuidanceMuted(muted: Boolean) {
+        TelemetryPreferences(context).voiceGuidanceMuted = muted
+        if (muted) {
+            voiceSpeaker.stopImmediately()
+        }
+    }
+
+    fun toggleVoiceGuidanceMuted(): Boolean {
+        val nextMuted = !TelemetryPreferences(context).voiceGuidanceMuted
+        setVoiceGuidanceMuted(nextMuted)
+        return nextMuted
     }
 
     fun resetTrip1() {
@@ -809,8 +972,49 @@ class ActiveNavigationController(
         return if (fullDist < winDist) fullDist to fullIdx else winDist to winAbsIdx
     }
 
+    fun persistStateImmediately() {
+        val cur = _state.value
+        if (cur.isNavigating && cur.routePoints.size >= 2) {
+            sessionStore.save(buildSessionSnapshot(cur))
+            lastPersistAtMs = System.currentTimeMillis()
+            lastPersistedProgressIndex = lastRouteProgressIndex
+            scope.launch { persistState() }
+        }
+    }
+
+    private fun buildSessionSnapshot(cur: ActiveNavigationUiState): ActiveNavigationSessionSnapshot {
+        val now = System.currentTimeMillis()
+        return ActiveNavigationSessionSnapshot(
+            isNavigating = cur.isNavigating,
+            routeId = cur.routeId,
+            routeName = cur.routeName,
+            vehicleId = cur.vehicleId,
+            activeProfileCode = cur.activeProfileCode,
+            waypoints = cur.waypoints,
+            currentWaypointIndex = cur.currentWaypointIndex,
+            routePointsEncoded = PolylineCodec.encode(cur.routePoints),
+            originalPlannedPolylineEncoded = PolylineCodec.encode(originalPlannedPoints.ifEmpty { cur.routePoints }),
+            terrainSegments = cur.terrainSegments,
+            originalPlannedTerrainSegments = originalPlannedTerrainSegments,
+            instructions = cur.instructions,
+            lastRouteProgressIndex = lastRouteProgressIndex,
+            remainingDistanceMeters = cur.remainingDistanceMeters,
+            remainingDurationSeconds = cur.remainingDurationSeconds,
+            isDirectBeeline = cur.isDirectBeeline,
+            trip1Km = cur.trip1Km,
+            trip2Km = cur.trip2Km,
+            updatedAtEpochMs = now
+        )
+    }
+
     private suspend fun persistState(remainingOverride: List<RoutePoint>? = null) {
         val cur = _state.value
+        val now = System.currentTimeMillis()
+        if (cur.isNavigating && cur.routePoints.size >= 2) {
+            sessionStore.save(buildSessionSnapshot(cur))
+        } else if (!cur.isNavigating) {
+            sessionStore.clear()
+        }
         val ptsToPersist = remainingOverride ?: cur.routePoints
         val entity = ActiveNavigationStateEntity(
             id = ActiveNavigationStateEntity.SINGLETON_ID,
@@ -821,9 +1025,11 @@ class ActiveNavigationController(
             remainingPolylineEncoded = PolylineCodec.encode(ptsToPersist),
             activeRoutingProfile = cur.activeProfileCode,
             isNavigating = cur.isNavigating,
-            updatedAtEpochMs = System.currentTimeMillis()
+            updatedAtEpochMs = now
         )
         repository.upsertActiveNavigationState(entity)
+        lastPersistAtMs = now
+        lastPersistedProgressIndex = lastRouteProgressIndex
     }
 
     private fun maybeStartGpxTelemetryService(vehicleId: String) {
@@ -850,6 +1056,113 @@ class ActiveNavigationController(
         try {
             context.startService(intent)
         } catch (_: Exception) {
+        }
+    }
+
+    private fun resolveTerrainForRoute(route: ComputedRoute): Pair<List<RouteTerrainSegment>, TerrainBreakdown> {
+        val segs = if (route.terrainSegments.isNotEmpty()) {
+            route.terrainSegments
+        } else {
+            RouteTerrainClassifier.buildFallbackSegments(
+                route.points,
+                RoutingProfile.fromCode(route.profileCode)
+            ).first
+        }
+        val breakdown = if (route.terrainBreakdown.hasData()) {
+            route.terrainBreakdown
+        } else {
+            RouteTerrainClassifier.summarizeBreakdown(segs)
+        }
+        return segs to breakdown
+    }
+
+    private fun stitchTerrainWithOriginalTail(
+        connector: ComputedRoute,
+        stitchedPoints: List<RoutePoint>,
+        basePoints: List<RoutePoint>,
+        stitchIdx: Int,
+        profile: RoutingProfile
+    ): Pair<List<RouteTerrainSegment>, TerrainBreakdown> {
+        if (stitchedPoints.size < 2) {
+            return emptyList<RouteTerrainSegment>() to TerrainBreakdown()
+        }
+        val baseSegments = originalPlannedTerrainSegments.ifEmpty {
+            RouteTerrainClassifier.buildFallbackSegments(basePoints, profile).first
+        }
+        if (basePoints.isEmpty()) {
+            val connSegs = resolveTerrainForRoute(connector).first
+            val merged = RouteTerrainClassifier.mergeAdjacentSegments(connSegs)
+            return if (merged.isNotEmpty()) {
+                merged to RouteTerrainClassifier.summarizeBreakdown(merged)
+            } else {
+                RouteTerrainClassifier.buildFallbackSegments(stitchedPoints, profile)
+            }
+        }
+
+        val safeIdx = stitchIdx.coerceIn(0, basePoints.lastIndex)
+        val connectorPoints = connector.points
+        val connectorSegments = if (connectorPoints.size >= 2) {
+            resolveTerrainForRoute(connector).first
+        } else {
+            emptyList()
+        }
+
+        val deduped = if (connectorPoints.isNotEmpty()) {
+            val lastConn = connectorPoints.last()
+            val firstTail = basePoints[safeIdx]
+            GeoUtils.distanceMeters(
+                lastConn.latitude, lastConn.longitude,
+                firstTail.latitude, firstTail.longitude
+            ) < 5.0
+        } else {
+            false
+        }
+
+        val tailShift = when {
+            connectorPoints.isEmpty() -> -safeIdx
+            deduped -> connectorPoints.lastIndex - safeIdx
+            else -> connectorPoints.size - safeIdx
+        }
+
+        val combined = ArrayList<RouteTerrainSegment>(connectorSegments.size + baseSegments.size + 1)
+        combined.addAll(connectorSegments)
+
+        val tailSegments = mutableListOf<RouteTerrainSegment>()
+        for (seg in baseSegments) {
+            val clippedStart = maxOf(seg.startPointIndex, safeIdx)
+            val clippedEnd = minOf(seg.endPointIndex, basePoints.lastIndex)
+            if (clippedEnd <= clippedStart) continue
+            val newStart = clippedStart + tailShift
+            val newEnd = clippedEnd + tailShift
+            if (newStart < 0 || newEnd > stitchedPoints.lastIndex || newEnd <= newStart) continue
+            val dist = if (clippedStart == seg.startPointIndex && clippedEnd == seg.endPointIndex) {
+                seg.distanceMeters
+            } else {
+                computePolylineLengthMeters(stitchedPoints.subList(newStart, newEnd + 1))
+            }
+            tailSegments.add(RouteTerrainSegment(newStart, newEnd, seg.terrain, dist))
+        }
+
+        if (connectorPoints.isNotEmpty() && !deduped && tailSegments.isNotEmpty()) {
+            val bridgeStart = connectorPoints.lastIndex
+            val bridgeEnd = connectorPoints.size
+            if (bridgeEnd <= stitchedPoints.lastIndex && tailSegments.first().startPointIndex == bridgeEnd) {
+                val bridgeTerrain = connectorSegments.lastOrNull()?.terrain ?: tailSegments.first().terrain
+                val bridgeDist = GeoUtils.distanceMeters(
+                    stitchedPoints[bridgeStart].latitude, stitchedPoints[bridgeStart].longitude,
+                    stitchedPoints[bridgeEnd].latitude, stitchedPoints[bridgeEnd].longitude
+                )
+                combined.add(RouteTerrainSegment(bridgeStart, bridgeEnd, bridgeTerrain, bridgeDist))
+            }
+        }
+
+        combined.addAll(tailSegments)
+
+        val merged = RouteTerrainClassifier.mergeAdjacentSegments(combined)
+        return if (merged.isNotEmpty()) {
+            merged to RouteTerrainClassifier.summarizeBreakdown(merged)
+        } else {
+            RouteTerrainClassifier.buildFallbackSegments(stitchedPoints, profile)
         }
     }
 

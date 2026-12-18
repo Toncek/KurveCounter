@@ -11,8 +11,11 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.motogeek.telemetry.BuildConfig
 import com.motogeek.telemetry.domain.routing.GeoUtils
 import com.motogeek.telemetry.domain.routing.PreferredRoadSegment
+import com.motogeek.telemetry.domain.sync.DriveSyncScheduler
+import com.motogeek.telemetry.domain.sync.SettingsSyncMerge
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -23,6 +26,13 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.floatOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlin.math.abs
 
 private val Context.kurveSettingsDataStore: DataStore<Preferences> by preferencesDataStore(name = "kurve_settings_ds")
@@ -47,11 +57,18 @@ data class SettingsSnapshot(
     val hasChosenInitialLanguage: Boolean = false,
     val autoSyncGarageAndRoutes: Boolean = true,
     val syncWifiOnly: Boolean = false,
-    val downloadsWifiOnly: Boolean = false,
+    val downloadsWifiOnly: Boolean = BuildConfig.IS_DVR_LAUNCHER,
+    val autoDownloadOfflineOnWifi: Boolean = true,
     val fullOfflineMode: Boolean = false,
     val autoBackupBeforeImport: Boolean = true,
     val autoStartAbove5Kmh: Boolean = true,
-    val startOnBoot: Boolean = false,
+    val startOnBoot: Boolean = BuildConfig.IS_DVR_LAUNCHER,
+    val dvrBootSoundsEnabled: Boolean = false,
+    val dvrBrightnessPreset: String = "AUTO",
+    val dvrHomeLayoutMode: String = com.motogeek.telemetry.launcher.DvrHomeLayoutMode.ADVENTURE.code,
+    val dvrHomeWifiSsid: String = "",
+    val dvrTpmsSwapped: Boolean = false,
+    val dvrAutoSaveRecordVideos: Boolean = BuildConfig.IS_DVR_LAUNCHER,
     val autoStartOnBluetooth: Boolean = true,
     val autoSwitchCarOnAndroidAuto: Boolean = true,
     val autoPauseSpeedKmh: Double = 1.5,
@@ -62,6 +79,8 @@ data class SettingsSnapshot(
     val poiDetourThresholdMeters: Int = 500,
     val offTrackAlertMeters: Int = 50,
     val autoRecalculateRoute: Boolean = true,
+    val autoZoomBySpeed: Boolean = true,
+    val voiceGuidanceMuted: Boolean = false,
     val avoidBorderCrossings: Boolean = false,
     val orientationLock: OrientationLockMode = OrientationLockMode.AUTO,
     val keepScreenOnDuringRide: Boolean = true,
@@ -106,6 +125,19 @@ class TelemetryPreferences(context: Context) {
     private fun notifyUpdated() {
         val snap = snapshot()
         mutableSnapshot.value = snap
+        val current = exportSyncedSettings()
+        val previous = synchronized(syncStateLock) {
+            val prev = lastSyncedSettings
+            lastSyncedSettings = current
+            prev
+        }
+        if (!isApplyingRemoteSync && previous != null && previous != current) {
+            DriveSyncScheduler.notifySettingsChanged(appContext)
+        }
+        syncDataStore(snap)
+    }
+
+    private fun syncDataStore(snap: SettingsSnapshot) {
         dsScope.launch {
             try {
                 appContext.kurveSettingsDataStore.edit { ds ->
@@ -121,10 +153,17 @@ class TelemetryPreferences(context: Context) {
                     ds[booleanPreferencesKey("autoSyncGarageAndRoutes")] = snap.autoSyncGarageAndRoutes
                     ds[booleanPreferencesKey("syncWifiOnly")] = snap.syncWifiOnly
                     ds[booleanPreferencesKey("downloadsWifiOnly")] = snap.downloadsWifiOnly
+                    ds[booleanPreferencesKey("autoDownloadOfflineOnWifi")] = snap.autoDownloadOfflineOnWifi
                     ds[booleanPreferencesKey("fullOfflineMode")] = snap.fullOfflineMode
                     ds[booleanPreferencesKey("autoBackupBeforeImport")] = snap.autoBackupBeforeImport
                     ds[booleanPreferencesKey("autoStartAbove5Kmh")] = snap.autoStartAbove5Kmh
                     ds[booleanPreferencesKey("startOnBoot")] = snap.startOnBoot
+                    ds[booleanPreferencesKey("dvrBootSoundsEnabled")] = snap.dvrBootSoundsEnabled
+                    ds[stringPreferencesKey("dvrBrightnessPreset")] = snap.dvrBrightnessPreset
+                    ds[stringPreferencesKey("dvrHomeLayoutMode")] = snap.dvrHomeLayoutMode
+                    ds[stringPreferencesKey("dvrHomeWifiSsid")] = snap.dvrHomeWifiSsid
+                    ds[booleanPreferencesKey("dvrTpmsSwapped")] = snap.dvrTpmsSwapped
+                    ds[booleanPreferencesKey("dvrAutoSaveRecordVideos")] = snap.dvrAutoSaveRecordVideos
                     ds[booleanPreferencesKey("autoStartOnBluetooth")] = snap.autoStartOnBluetooth
                     ds[booleanPreferencesKey("autoSwitchCarOnAndroidAuto")] = snap.autoSwitchCarOnAndroidAuto
                     ds[doublePreferencesKey("autoPauseSpeedKmh")] = snap.autoPauseSpeedKmh
@@ -135,6 +174,8 @@ class TelemetryPreferences(context: Context) {
                     ds[intPreferencesKey("poiDetourThresholdMeters")] = snap.poiDetourThresholdMeters
                     ds[intPreferencesKey("offTrackAlertMeters")] = snap.offTrackAlertMeters
                     ds[booleanPreferencesKey("autoRecalculateRoute")] = snap.autoRecalculateRoute
+                    ds[booleanPreferencesKey("autoZoomBySpeed")] = snap.autoZoomBySpeed
+                    ds[booleanPreferencesKey("voiceGuidanceMuted")] = snap.voiceGuidanceMuted
                     ds[booleanPreferencesKey("avoidBorderCrossings")] = snap.avoidBorderCrossings
                     ds[stringPreferencesKey("orientationLock")] = snap.orientationLock.code
                     ds[booleanPreferencesKey("keepScreenOnDuringRide")] = snap.keepScreenOnDuringRide
@@ -174,13 +215,69 @@ class TelemetryPreferences(context: Context) {
         get() = prefs.getBoolean("autoStartAbove5Kmh", true)
         set(value) { prefs.edit().putBoolean("autoStartAbove5Kmh", value).apply(); notifyUpdated() }
 
+    var voiceGuidanceMuted: Boolean
+        get() = prefs.getBoolean("voiceGuidanceMuted", false)
+        set(value) { prefs.edit().putBoolean("voiceGuidanceMuted", value).apply(); notifyUpdated() }
+
+    var autoDownloadOfflineOnWifi: Boolean
+        get() = prefs.getBoolean("autoDownloadOfflineOnWifi", true)
+        set(value) { prefs.edit().putBoolean("autoDownloadOfflineOnWifi", value).apply(); notifyUpdated() }
+
     var autoStartAbove20Kmh: Boolean
         get() = autoStartAbove5Kmh
         set(value) { autoStartAbove5Kmh = value }
 
     var startOnBoot: Boolean
-        get() = prefs.getBoolean("startOnBoot", false)
+        get() = prefs.getBoolean("startOnBoot", BuildConfig.IS_DVR_LAUNCHER)
         set(value) { prefs.edit().putBoolean("startOnBoot", value).apply(); notifyUpdated() }
+
+    var dvrBootSoundsEnabled: Boolean
+        get() = prefs.getBoolean("dvrBootSoundsEnabled", false)
+        set(value) { prefs.edit().putBoolean("dvrBootSoundsEnabled", value).apply(); notifyUpdated() }
+
+    var dvrBrightnessPreset: String
+        get() = com.motogeek.telemetry.launcher.DvrBrightnessPolicy.fromCode(
+            prefs.getString("dvrBrightnessPreset", "AUTO")
+        ).code
+        set(value) {
+            val normalized = com.motogeek.telemetry.launcher.DvrBrightnessPolicy.fromCode(value).code
+            prefs.edit().putString("dvrBrightnessPreset", normalized).apply()
+            notifyUpdated()
+        }
+
+    var dvrHomeLayoutMode: String
+        get() = com.motogeek.telemetry.launcher.DvrHomeLayoutPolicy.fromCode(
+            prefs.getString(
+                "dvrHomeLayoutMode",
+                com.motogeek.telemetry.launcher.DvrHomeLayoutMode.ADVENTURE.code
+            )
+        ).code
+        set(value) {
+            val normalized = com.motogeek.telemetry.launcher.DvrHomeLayoutPolicy.fromCode(value).code
+            prefs.edit().putString("dvrHomeLayoutMode", normalized).apply()
+            notifyUpdated()
+        }
+
+    var dvrHomeWifiSsid: String
+        get() = prefs.getString("dvrHomeWifiSsid", "")?.trim().orEmpty()
+        set(value) {
+            prefs.edit().putString("dvrHomeWifiSsid", value.trim()).apply()
+            notifyUpdated()
+        }
+
+    var dvrTpmsSwapped: Boolean
+        get() = prefs.getBoolean("dvrTpmsSwapped", false)
+        set(value) {
+            prefs.edit().putBoolean("dvrTpmsSwapped", value).apply()
+            notifyUpdated()
+        }
+
+    var dvrAutoSaveRecordVideos: Boolean
+        get() = prefs.getBoolean("dvrAutoSaveRecordVideos", BuildConfig.IS_DVR_LAUNCHER)
+        set(value) {
+            prefs.edit().putBoolean("dvrAutoSaveRecordVideos", value).apply()
+            notifyUpdated()
+        }
 
     var manualLeanOffsetDeg: Double
         get() = Double.fromBits(prefs.getLong("manualLeanOffsetDeg", java.lang.Double.doubleToRawLongBits(0.0)))
@@ -234,7 +331,7 @@ class TelemetryPreferences(context: Context) {
         set(value) { prefs.edit().putBoolean("syncWifiOnly", value).apply(); notifyUpdated() }
 
     var downloadsWifiOnly: Boolean
-        get() = prefs.getBoolean("downloadsWifiOnly", false)
+        get() = prefs.getBoolean("downloadsWifiOnly", BuildConfig.IS_DVR_LAUNCHER)
         set(value) { prefs.edit().putBoolean("downloadsWifiOnly", value).apply(); notifyUpdated() }
 
     var fullOfflineMode: Boolean
@@ -289,6 +386,10 @@ class TelemetryPreferences(context: Context) {
     var autoRecalculateRoute: Boolean
         get() = prefs.getBoolean("autoRecalculateRoute", true)
         set(value) { prefs.edit().putBoolean("autoRecalculateRoute", value).apply(); notifyUpdated() }
+
+    var autoZoomBySpeed: Boolean
+        get() = prefs.getBoolean("autoZoomBySpeed", true)
+        set(value) { prefs.edit().putBoolean("autoZoomBySpeed", value).apply(); notifyUpdated() }
 
     var avoidBorderCrossings: Boolean
         get() = prefs.getBoolean("avoidBorderCrossings", false)
@@ -540,10 +641,17 @@ class TelemetryPreferences(context: Context) {
         autoSyncGarageAndRoutes = autoSyncGarageAndRoutes,
         syncWifiOnly = syncWifiOnly,
         downloadsWifiOnly = downloadsWifiOnly,
+        autoDownloadOfflineOnWifi = autoDownloadOfflineOnWifi,
         fullOfflineMode = fullOfflineMode,
         autoBackupBeforeImport = autoBackupBeforeImport,
         autoStartAbove5Kmh = autoStartAbove5Kmh,
         startOnBoot = startOnBoot,
+        dvrBootSoundsEnabled = dvrBootSoundsEnabled,
+        dvrBrightnessPreset = dvrBrightnessPreset,
+        dvrHomeLayoutMode = dvrHomeLayoutMode,
+        dvrHomeWifiSsid = dvrHomeWifiSsid,
+        dvrTpmsSwapped = dvrTpmsSwapped,
+        dvrAutoSaveRecordVideos = dvrAutoSaveRecordVideos,
         autoStartOnBluetooth = autoStartOnBluetooth,
         autoSwitchCarOnAndroidAuto = autoSwitchCarOnAndroidAuto,
         autoPauseSpeedKmh = autoPauseSpeedKmh,
@@ -554,6 +662,8 @@ class TelemetryPreferences(context: Context) {
         poiDetourThresholdMeters = poiDetourThresholdMeters,
         offTrackAlertMeters = offTrackAlertMeters,
         autoRecalculateRoute = autoRecalculateRoute,
+        autoZoomBySpeed = autoZoomBySpeed,
+        voiceGuidanceMuted = voiceGuidanceMuted,
         avoidBorderCrossings = avoidBorderCrossings,
         orientationLock = orientationLock,
         keepScreenOnDuringRide = keepScreenOnDuringRide,
@@ -592,7 +702,152 @@ class TelemetryPreferences(context: Context) {
     )
 
     fun refreshFlow() {
-        mutableSnapshot.value = snapshot()
+        val snap = snapshot()
+        mutableSnapshot.value = snap
+        val exported = exportSyncedSettings()
+        synchronized(syncStateLock) {
+            lastSyncedSettings = exported
+        }
+    }
+
+    fun exportSyncedSettings(): Map<String, JsonElement> = linkedMapOf<String, JsonElement>(
+        "distanceUnit" to JsonPrimitive(distanceUnit.code),
+        "speedUnit" to JsonPrimitive(speedUnit.code),
+        "consumptionUnit" to JsonPrimitive(consumptionUnit.code),
+        "pressureUnit" to JsonPrimitive(pressureUnit.code),
+        "altitudeUnit" to JsonPrimitive(altitudeUnit.code),
+        "temperatureUnit" to JsonPrimitive(temperatureUnit.code),
+        "currencySymbol" to JsonPrimitive(currencySymbol.ifBlank { "€" }),
+        "appLanguageCode" to JsonPrimitive(appLanguageCode.ifBlank { "en" }),
+        "autoStartAbove5Kmh" to JsonPrimitive(autoStartAbove5Kmh),
+        "autoStartOnBluetooth" to JsonPrimitive(autoStartOnBluetooth),
+        "autoSwitchCarOnAndroidAuto" to JsonPrimitive(autoSwitchCarOnAndroidAuto),
+        "autoPauseSpeedKmh" to JsonPrimitive(autoPauseSpeedKmh),
+        "autoPauseDelaySeconds" to JsonPrimitive(autoPauseDelaySeconds),
+        "autoRecordGpxOnNav" to JsonPrimitive(autoRecordGpxOnNav),
+        "defaultRoutingProfile" to JsonPrimitive(defaultRoutingProfile),
+        "poiDetourThresholdMeters" to JsonPrimitive(poiDetourThresholdMeters),
+        "offTrackAlertMeters" to JsonPrimitive(offTrackAlertMeters),
+        "autoRecalculateRoute" to JsonPrimitive(autoRecalculateRoute),
+        "autoZoomBySpeed" to JsonPrimitive(autoZoomBySpeed),
+        "voiceGuidanceMuted" to JsonPrimitive(voiceGuidanceMuted),
+        "avoidBorderCrossings" to JsonPrimitive(avoidBorderCrossings),
+        "keepScreenOnDuringRide" to JsonPrimitive(keepScreenOnDuringRide),
+        "themeMode" to JsonPrimitive(themeMode.code),
+        "crashDetectionEnabled" to JsonPrimitive(crashDetectionEnabled),
+        "sosContactNumber" to JsonPrimitive(sosContactNumber),
+        "selectedMotoTypesJson" to JsonPrimitive(selectedMotoTypesJson),
+        "preferredRoadsJson" to JsonPrimitive(preferredRoadsJson),
+        "bluetoothBindingsJson" to JsonPrimitive(json.encodeToString(bluetoothBindings)),
+        "googlePlacesApiKey" to JsonPrimitive(googlePlacesApiKey),
+        "openTripMapApiKey" to JsonPrimitive(openTripMapApiKey),
+        "foursquareApiKey" to JsonPrimitive(foursquareApiKey),
+        "selectedMapSourceId" to JsonPrimitive(selectedMapSourceId),
+        "mapColorPreset" to JsonPrimitive(mapColorPreset),
+        "routeLineColorHex" to JsonPrimitive(routeLineColorHex),
+        "mapHueRotateDeg" to JsonPrimitive(mapHueRotateDeg),
+        "mapSaturation" to JsonPrimitive(mapSaturation),
+        "mapContrast" to JsonPrimitive(mapContrast),
+        "mapBrightness" to JsonPrimitive(mapBrightness),
+        "mapLabelLanguage" to JsonPrimitive(mapLabelLanguage),
+        "mapTextScale" to JsonPrimitive(mapTextScale),
+        "mapsforgeRenderTheme" to JsonPrimitive(mapsforgeRenderTheme),
+        "mapsforgeThemeStyleId" to JsonPrimitive(mapsforgeThemeStyleId),
+        "mapsforgeDisabledOverlaysJson" to JsonPrimitive(mapsforgeDisabledOverlaysJson),
+        "showMapBuildings" to JsonPrimitive(showMapBuildings),
+        "showMapPois" to JsonPrimitive(showMapPois),
+        "showMapContours" to JsonPrimitive(showMapContours),
+        "showMapLabels" to JsonPrimitive(showMapLabels),
+        "autoShowPoiCategoriesJson" to JsonPrimitive(autoShowPoiCategoriesJson),
+        "autoShowPoiRadiusMeters" to JsonPrimitive(autoShowPoiRadiusMeters),
+        "poiCacheMaxMb" to JsonPrimitive(poiCacheMaxMb),
+        "poiOfflineDownloadRadiusKm" to JsonPrimitive(poiOfflineDownloadRadiusKm)
+    ).filterKeys { it in SettingsSyncMerge.SYNCED_SETTINGS_KEYS }
+
+    fun applySyncedSettings(values: Map<String, JsonElement>) {
+        isApplyingRemoteSync = true
+        try {
+            val editor = prefs.edit()
+            values.forEach { (key, element) ->
+                if (key !in SettingsSyncMerge.SYNCED_SETTINGS_KEYS) return@forEach
+                val primitive = element as? JsonPrimitive ?: return@forEach
+                val str = primitive.takeIf { it.isString }?.contentOrNull
+                val boolVal = if (!primitive.isString) primitive.booleanOrNull else null
+                val intVal = if (!primitive.isString) primitive.intOrNull else null
+                val floatVal = if (!primitive.isString) primitive.floatOrNull else null
+                val doubleVal = if (!primitive.isString) primitive.doubleOrNull else null
+                when (key) {
+                    "distanceUnit" -> str?.let { editor.putString(key, DistanceUnit.fromCode(it).code) }
+                    "speedUnit" -> str?.let { editor.putString(key, SpeedUnit.fromCode(it).code) }
+                    "consumptionUnit" -> str?.let { editor.putString(key, ConsumptionUnit.fromCode(it).code) }
+                    "pressureUnit" -> str?.let { editor.putString(key, PressureUnit.fromCode(it).code) }
+                    "altitudeUnit" -> str?.let { editor.putString(key, AltitudeUnit.fromCode(it).code) }
+                    "temperatureUnit" -> str?.let { editor.putString(key, TemperatureUnit.fromCode(it).code) }
+                    "currencySymbol" -> str?.let { editor.putString(key, it.ifBlank { "€" }) }
+                    "appLanguageCode" -> str?.let { editor.putString(key, it.trim().ifBlank { "en" }) }
+                    "autoStartAbove5Kmh",
+                    "autoStartOnBluetooth",
+                    "autoSwitchCarOnAndroidAuto",
+                    "autoRecordGpxOnNav",
+                    "autoRecalculateRoute",
+                    "autoZoomBySpeed",
+                    "voiceGuidanceMuted",
+                    "avoidBorderCrossings",
+                    "keepScreenOnDuringRide",
+                    "crashDetectionEnabled",
+                    "showMapBuildings",
+                    "showMapPois",
+                    "showMapContours",
+                    "showMapLabels" -> boolVal?.let { editor.putBoolean(key, it) }
+                    "autoPauseSpeedKmh" -> doubleVal?.let { v ->
+                        val safe = v.takeIf { it.isFinite() && it >= 0.0 } ?: 1.5
+                        editor.putLong(key, java.lang.Double.doubleToRawLongBits(safe))
+                    }
+                    "autoPauseDelaySeconds" -> intVal?.let { editor.putInt(key, it.coerceIn(2, 120)) }
+                    "defaultRoutingProfile" -> str?.let { editor.putString(key, it.ifBlank { "MOTO_TWISTY" }) }
+                    "poiDetourThresholdMeters" -> intVal?.let { editor.putInt(key, it.coerceIn(100, 10_000)) }
+                    "offTrackAlertMeters" -> intVal?.let { editor.putInt(key, it.coerceIn(15, 1000)) }
+                    "themeMode" -> str?.let { editor.putString(key, ThemeMode.fromCode(it).code) }
+                    "sosContactNumber",
+                    "googlePlacesApiKey",
+                    "openTripMapApiKey",
+                    "foursquareApiKey",
+                    "selectedMapSourceId",
+                    "mapsforgeThemeStyleId" -> str?.let { editor.putString(key, it.trim()) }
+                    "selectedMotoTypesJson",
+                    "preferredRoadsJson",
+                    "mapsforgeDisabledOverlaysJson",
+                    "autoShowPoiCategoriesJson" -> str?.let { editor.putString(key, it.ifBlank { "[]" }) }
+                    "bluetoothBindingsJson" -> str?.let { raw ->
+                        val safe = if (raw.isBlank()) {
+                            "[]"
+                        } else {
+                            runCatching {
+                                json.encodeToString(json.decodeFromString<List<BluetoothVehicleBinding>>(raw))
+                            }.getOrNull()
+                        }
+                        if (safe != null) editor.putString(key, safe)
+                    }
+                    "mapColorPreset" -> str?.let { editor.putString(key, sanitizeMapColorPreset(it)) }
+                    "routeLineColorHex" -> str?.let { editor.putString(key, sanitizeRouteColorHex(it)) }
+                    "mapHueRotateDeg" -> floatVal?.let { editor.putFloat(key, sanitizeMapHueRotateDeg(it)) }
+                    "mapSaturation" -> floatVal?.let { editor.putFloat(key, sanitizeMapSaturation(it)) }
+                    "mapContrast" -> floatVal?.let { editor.putFloat(key, sanitizeMapContrast(it)) }
+                    "mapBrightness" -> floatVal?.let { editor.putFloat(key, sanitizeMapBrightness(it)) }
+                    "mapLabelLanguage" -> str?.let { editor.putString(key, sanitizeMapLabelLanguage(it)) }
+                    "mapTextScale" -> floatVal?.let { editor.putFloat(key, sanitizeMapTextScale(it)) }
+                    "mapsforgeRenderTheme" -> str?.let { editor.putString(key, sanitizeMapsforgeRenderTheme(it)) }
+                    "autoShowPoiRadiusMeters" -> intVal?.let { editor.putInt(key, sanitizeAutoShowPoiRadiusMeters(it)) }
+                    "poiCacheMaxMb" -> intVal?.let { editor.putInt(key, sanitizePoiCacheMaxMb(it)) }
+                    "poiOfflineDownloadRadiusKm" -> intVal?.let { editor.putInt(key, sanitizePoiOfflineDownloadRadiusKm(it)) }
+                }
+            }
+            editor.commit()
+            refreshFlow()
+            syncDataStore(mutableSnapshot.value)
+        } finally {
+            isApplyingRemoteSync = false
+        }
     }
 
     companion object {
@@ -701,5 +956,8 @@ class TelemetryPreferences(context: Context) {
         private val dsScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         private val mutableSnapshot = MutableStateFlow(SettingsSnapshot())
         val settingsFlow: StateFlow<SettingsSnapshot> = mutableSnapshot.asStateFlow()
+        @Volatile var isApplyingRemoteSync = false
+        private val syncStateLock = Any()
+        @Volatile private var lastSyncedSettings: Map<String, JsonElement>? = null
     }
 }

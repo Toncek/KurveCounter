@@ -25,7 +25,7 @@ class GoogleAuthManager(private val context: Context) {
 
     private val signInOptions: GoogleSignInOptions = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
         .requestEmail()
-        .requestScopes(Scope(DriveScopes.DRIVE_APPDATA))
+        .requestScopes(Scope(DriveScopes.DRIVE_APPDATA), Scope(DriveScopes.DRIVE_FILE))
         .build()
 
     private val signInClient: GoogleSignInClient = GoogleSignIn.getClient(context, signInOptions)
@@ -45,6 +45,7 @@ class GoogleAuthManager(private val context: Context) {
             prefs.edit().putString("signed_in_account_email", pickedEmail).putBoolean("signed_out", false).apply()
             refreshAccount()
             com.motogeek.telemetry.domain.sync.DriveSyncScheduler.enqueue(context)
+            com.motogeek.telemetry.domain.sync.DriveSyncScheduler.schedulePeriodic(context)
             return
         }
 
@@ -57,17 +58,24 @@ class GoogleAuthManager(private val context: Context) {
             prefs.edit().putString("signed_in_account_email", googleAccount.email).putBoolean("signed_out", false).apply()
             refreshAccount()
             com.motogeek.telemetry.domain.sync.DriveSyncScheduler.enqueue(context)
+            com.motogeek.telemetry.domain.sync.DriveSyncScheduler.schedulePeriodic(context)
             return
         }
 
         refreshAccount()
     }
 
-    fun hasDriveAccess(account: SignedInGoogleAccount? = getSignedInAccount()): Boolean {
+    fun hasDriveAccess(account: SignedInGoogleAccount? = getSignedInAccount()): Boolean =
+        hasScope(account, Scope(DriveScopes.DRIVE_APPDATA))
+
+    fun hasDriveFileAccess(account: SignedInGoogleAccount? = getSignedInAccount()): Boolean =
+        hasScope(account, Scope(DriveScopes.DRIVE_FILE))
+
+    private fun hasScope(account: SignedInGoogleAccount?, scope: Scope): Boolean {
         if (account == null) return false
         val googleAccount = GoogleSignIn.getLastSignedInAccount(context) ?: return false
         if (!googleAccount.email.equals(account.email, ignoreCase = true)) return false
-        return GoogleSignIn.hasPermissions(googleAccount, Scope(DriveScopes.DRIVE_APPDATA))
+        return GoogleSignIn.hasPermissions(googleAccount, scope)
     }
 
     fun getSignInIntent(): Intent {

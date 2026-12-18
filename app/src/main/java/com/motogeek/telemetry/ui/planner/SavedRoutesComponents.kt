@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -20,6 +22,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bookmark
@@ -101,8 +104,8 @@ fun SaveRouteSheetDialog(
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var nameInput by remember(initialName, route.routeId) { mutableStateOf(initialName) }
-    var noteInput by remember(initialNote, route.routeId) { mutableStateOf(initialNote) }
+    var nameInput by remember(initialName, existingSavedId, route.routeId) { mutableStateOf(initialName) }
+    var noteInput by remember(initialNote, existingSavedId, route.routeId) { mutableStateOf(initialNote) }
     var overwriteExisting by remember(existingSavedId) { mutableStateOf(existingSavedId != null) }
 
     val isRoundTrip = remember(route.waypoints) { PlannerWaypointHelper.isRoundTrip(route.waypoints) }
@@ -119,6 +122,9 @@ fun SaveRouteSheetDialog(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .imePadding()
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)

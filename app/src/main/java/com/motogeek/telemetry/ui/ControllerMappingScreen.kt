@@ -34,40 +34,9 @@ import com.motogeek.telemetry.domain.offroad.ControllerKeyBinding
 import com.motogeek.telemetry.domain.offroad.KeyEventMapper
 import com.motogeek.telemetry.ui.theme.*
 
-private fun ControllerContext.localizedLabel(appLang: AppLang): String = when (appLang) {
-    AppLang.EN -> labelEn
-    AppLang.SK -> labelSk
-    AppLang.TH -> when (this) {
-        ControllerContext.GLOBAL_LONG_PRESS -> "ทั้งหมด (กดค้างเท่านั้น)"
-        ControllerContext.MAP_VIEW -> "มุมมองแผนที่"
-        ControllerContext.ROADBOOK -> "โร้ดบุ๊กและทริปมาสเตอร์"
-        ControllerContext.MENUS_DIALOGS -> "เมนูและหน้าต่างโต้ตอบ"
-    }
-}
+private fun ControllerContext.localizedLabel(appLang: AppLang): String = label(appLang)
 
-private fun ControllerAction.localizedLabel(appLang: AppLang): String = when (appLang) {
-    AppLang.EN -> labelEn
-    AppLang.SK -> labelSk
-    AppLang.TH -> when (this) {
-        ControllerAction.ZOOM_IN -> "ซูมเข้า"
-        ControllerAction.ZOOM_OUT -> "ซูมออก"
-        ControllerAction.PAN_UP -> "เลื่อนขึ้น"
-        ControllerAction.PAN_DOWN -> "เลื่อนลง"
-        ControllerAction.PAN_LEFT -> "เลื่อนซ้าย"
-        ControllerAction.PAN_RIGHT -> "เลื่อนขวา"
-        ControllerAction.RECENTER -> "จัดกึ่งกลางแผนที่"
-        ControllerAction.RAIN_LOCK_TOGGLE -> "สลับล็อกกันฝน"
-        ControllerAction.ROADBOOK_NEXT -> "เลื่อนโร้ดบุ๊กลง"
-        ControllerAction.ROADBOOK_PREV -> "เลื่อนโร้ดบุ๊กขึ้น"
-        ControllerAction.TRIP1_RESET -> "รีเซ็ต Trip 1"
-        ControllerAction.TRIP2_PLUS -> "Trip 2 +0.1 กม."
-        ControllerAction.TRIP2_MINUS -> "Trip 2 -0.1 กม."
-        ControllerAction.MENU_NEXT -> "เมนูถัดไป / ลง"
-        ControllerAction.MENU_PREV -> "เมนูก่อนหน้า / ขึ้น"
-        ControllerAction.MENU_CONFIRM -> "ยืนยัน / ตกลง"
-        ControllerAction.MENU_BACK -> "กลับ / ยกเลิก"
-    }
-}
+private fun ControllerAction.localizedLabel(appLang: AppLang): String = label(appLang)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

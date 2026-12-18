@@ -44,7 +44,7 @@ object RideSocialCardGenerator {
         }
 
         // Header - Bike Title
-        val fallbackBikeName = if (lang == AppLang.SK) "MOTOCYKEL" else "MOTORCYCLE"
+        val fallbackBikeName = lang.pick("MOTORCYCLE", "MOTOCYKEL", "รถจักรยานยนต์")
         val bikeName = bikeDisplayName?.takeIf { it.isNotBlank() }
             ?: (if (ride.motorcycleId.length > 20 || ride.motorcycleId.contains("-")) fallbackBikeName else ride.motorcycleId)
         val bikeHeader = bikeName.uppercase(Locale.US)
@@ -56,7 +56,11 @@ object RideSocialCardGenerator {
         canvas.drawText(makeModelStr, 80f, 110f, textPaint)
 
         // Ride Date / Time & Custom Name
-        val dateLocale = if (lang == AppLang.SK) Locale("sk", "SK") else Locale.US
+        val dateLocale = when (lang) {
+            AppLang.SK -> Locale("sk", "SK")
+            AppLang.TH -> Locale("th", "TH")
+            AppLang.EN -> Locale.US
+        }
         val sdf = SimpleDateFormat("MMM dd, yyyy - HH:mm", dateLocale)
         val formattedDate = sdf.format(Date(ride.startTimeEpochMs))
 
@@ -189,7 +193,11 @@ object RideSocialCardGenerator {
                 textSize = 34f
                 textAlign = Paint.Align.CENTER
             }
-            val emptyMsg = if (lang == AppLang.SK) "Nie sú k dispozícii žiadne GPS údaje" else "No GPS trajectory recorded"
+            val emptyMsg = lang.pick(
+                "No GPS trajectory recorded",
+                "Nie sú k dispozícii žiadne GPS údaje",
+                "ไม่มีบันทึกเส้นทาง GPS"
+            )
             canvas.drawText(emptyMsg, mapRect.centerX(), mapRect.centerY(), emptyPaint)
         }
 
@@ -218,12 +226,12 @@ object RideSocialCardGenerator {
         val col2 = width * 0.50f
         val col3 = width * 0.78f
 
-        val distLabel = if (lang == AppLang.SK) "VZDIALENOSŤ" else "DISTANCE"
-        val leanLabel = if (lang == AppLang.SK) "MAX NÁKLON (Ľ|P)" else "MAX LEAN (L|R)"
-        val cornersLabel = if (lang == AppLang.SK) "ZÁKRUTY" else "CORNERS"
-        val gLabel = if (lang == AppLang.SK) "MAX G (BOČ|BRZ)" else "MAX G (LAT|BRK)"
-        val styleLabel = if (lang == AppLang.SK) "ŠTÝL" else "STYLE"
-        val scoreLabel = if (lang == AppLang.SK) "PRIEM. SKÓRE" else "AVG SCORE"
+        val distLabel = lang.pick("DISTANCE", "VZDIALENOSŤ", "ระยะทาง")
+        val leanLabel = lang.pick("MAX LEAN (L|R)", "MAX NÁKLON (Ľ|P)", "เอียงสูงสุด (ซ้าย|ขวา)")
+        val cornersLabel = lang.pick("CORNERS", "ZÁKRUTY", "จำนวนโค้ง")
+        val gLabel = lang.pick("MAX G (LAT|BRK)", "MAX G (BOČ|BRZ)", "แรง G สูงสุด (ข้าง|เบรก)")
+        val styleLabel = lang.pick("STYLE", "ŠTÝL", "สไตล์การขี่")
+        val scoreLabel = lang.pick("AVG SCORE", "PRIEM. SKÓRE", "คะแนนเฉลี่ย")
 
         val distanceSafe = ride.distanceKm.takeIf { it.isFinite() } ?: 0.0
         val leanLeftSafe = ride.maxLeanLeftDeg.takeIf { it.isFinite() } ?: 0.0
@@ -233,12 +241,12 @@ object RideSocialCardGenerator {
         val scoreSafe = ride.avgCornerScore.takeIf { it.isFinite() } ?: 0.0
 
         val localizedStyle = when (ride.ridingStyleBadge.trim().uppercase(Locale.US)) {
-            "RACER" -> if (lang == AppLang.SK) "PRETEKÁR" else "RACER"
-            "TOURER" -> if (lang == AppLang.SK) "TURISTA" else "TOURER"
-            "TECHNICIAN" -> if (lang == AppLang.SK) "TECHNIK" else "TECHNICIAN"
-            "BALANCED" -> if (lang == AppLang.SK) "VYVÁŽENÝ" else "BALANCED"
-            "CANYON CARVER" -> if (lang == AppLang.SK) "ZÁKRUTÁR" else "CANYON CARVER"
-            "UNKNOWN" -> if (lang == AppLang.SK) "NEZNÁMY" else "UNKNOWN"
+            "RACER" -> lang.pick("RACER", "PRETEKÁR", "นักแข่ง")
+            "TOURER" -> lang.pick("TOURER", "TURISTA", "ทัวริ่ง")
+            "TECHNICIAN" -> lang.pick("TECHNICIAN", "TECHNIK", "เทคนิค")
+            "BALANCED" -> lang.pick("BALANCED", "VYVÁŽENÝ", "สมดุล")
+            "CANYON CARVER" -> lang.pick("CANYON CARVER", "ZÁKRUTÁR", "นักเล่นโค้ง")
+            "UNKNOWN" -> lang.pick("UNKNOWN", "NEZNÁMY", "ไม่ระบุ")
             else -> ride.ridingStyleBadge
         }
 

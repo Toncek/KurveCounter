@@ -1,10 +1,11 @@
 # KurveCounter (MotoGeekTelemetry) — Prioritized Engineering & Localization Backlog
 
-**Last Updated**: December 1, 2026  
+**Last Updated**: December 17, 2026  
 **Audit Sources**:
 - [01 — Missing Features, Bugs, Architecture & Test Gaps](audits/01_missing_features_and_bugs_audit.md)
 - [02 — Slovak (`sk`) Translation & Localization Gaps](audits/02_slovak_localization_audit.md)
 - [03 — Full Deep Codebase & Live Emulator Audit](audits/03_full_app_audit_and_roadmap.md)
+- [V-Strom 650 DVR Post-Implementation Audit V2](file:///home/toncek/work/projects/moto-dvr/docs/AUDIT_V2.md) (`CHG-001`–`CHG-034`, `192.168.1.106:5555`)
 
 ---
 
@@ -326,3 +327,11 @@
 - [ ] **`BACKLOG-044` Sync Project Documentation & Clean Root Artifacts** *(Partial: deleted root `build_output.log`, removed duplicate `:app` Car manifest entries, updated `README.md`, `docs/GOOGLE_ACCOUNT_SYNC.md`, `audits/03_full_app_audit_and_roadmap.md`, and `BACKLOG.md`; `docs/MASTER_SPEC_AND_PLAN.md` sync remains open)*
   - **Files**: `README.md`, `docs/MASTER_SPEC_AND_PLAN.md`, `docs/GOOGLE_ACCOUNT_SYNC.md`, `app/src/main/AndroidManifest.xml`, root `build_output.log`
   - **Acceptance Criteria**: Update docs to reflect Room schema v4 (14 entities), EN/SK/TH, Adventure Navigation, and Android Auto; remove stale root `build_output.log` and duplicate `:app` Car manifest entries.
+
+- [ ] **`BACKLOG-045` `MOTO50_610EYT4GSL` (`"V-Strom 650"`) `dvrLauncher` Integration & Post-Audit Backlog (`AUDIT_V2.md`)** *(Deployed & Verified Live on `192.168.1.106:5555` & S22 — see [AUDIT_V2.md](file:///home/toncek/work/projects/moto-dvr/docs/AUDIT_V2.md))*
+  - **Files**: `app/build.gradle.kts`, `app/src/dvrLauncher/`, `app/src/main/java/com/motogeek/telemetry/MainActivity.kt`, `app/src/main/java/com/motogeek/telemetry/MotoGeekApplication.kt`, `app/src/main/java/com/motogeek/telemetry/launcher/`, `app/src/main/java/com/motogeek/telemetry/domain/dsp/`, `app/src/main/java/com/motogeek/telemetry/data/local/MotoGeekDatabase.kt`, `app/src/main/java/com/motogeek/telemetry/ui/components/KurveMapLibreView.kt`, `app/src/main/java/com/motogeek/telemetry/domain/maps/MapsforgeTileServer.kt`, `app/src/main/java/com/motogeek/telemetry/domain/navigation/VoiceNavigationSpeaker.kt`, `app/src/main/java/com/motogeek/telemetry/domain/routing/RoutePlannerEngine.kt`, `app/src/main/java/com/motogeek/telemetry/domain/sync/DriveSyncManager.kt`, `app/src/main/java/com/motogeek/telemetry/domain/sync/SettingsSyncDocument.kt`, `app/src/main/java/com/motogeek/telemetry/domain/sync/DriveSyncScheduler.kt`, `app/src/main/java/com/motogeek/telemetry/service/TelemetryPreferences.kt`
+  - **Verified Live (`CHG-001`–`CHG-034`):** `app-dvrLauncher-debug.apk` promoted to default Android `HOME`, whole-OS V-Strom 650 theme (`#FFD100`, Dark Mode, real `WallpaperManager` wallpaper, `"V-Strom 650"` device/BT name, TARDIS chimes, `Screen: AUTO/SUN/NIGHT`, `/product/media/bootanimation.zip` RO without root), `MemAvailable` `957 MB -> 1.14–1.46 GB` (`Kurve` `324 MB` PSS, Mapsforge 4-thread cap + `trimAllMemoryCaches`, 95s soak `PASS` at `70.0°C` peak, `0` crashes), `cam_id=0` 1080p25 `rec=1` at `6:6:6:6`, lossless `173M` `.ts -> .mp4` remux verified, `5.41 MB -> 141 KB` Drive sync (`51` synced / `16` local settings) + Thailand `178M` vector maps / `8` BRouter `.rd5` (`189M`), `MotoKeyAccessibilityService` (`capabilities=8`) + `persist.sys.line.control.type=-1`, `dmd2launcher` notification listener disallowed + optional `--disable-google-app` + `clean_sd_debian_leftovers.sh` staged (`1:1` rollback via `restore_device_defaults.sh`).
+  - **Aligned Post-Audit Remaining Backlog (`AUDIT_V2.md §8`):**
+    - **`[P0]` User Hardware & Storage Actions:** Run `clean_sd_debian_leftovers.sh --apply` (`823 MB` Debian ISO leftovers) and `wifi_pitstop_sync.sh --apply --prune-synced` (`17 GB` `LockVideo` archive/prune); physically inspect front camera `isVideo1Plugin=false` harness; press physical `F1`/`F2`/`F3` on `/dev/input/event0` and cut ACC ignition to verify key-off TARDIS chime + `ACTION_EMERGENCY_FLUSH`.
+    - **`[P1]` Optional Optimizations:** Optional `--disable-google-app` (`~233 MB` RSS), 2-hour bench thermal soak (`bench_soak_monitor.sh --duration-sec 7200`), offline Spotify/Audioteka/Maps UI packs, and optional NetGuard local egress firewall.
+    - **`[P2]` Future Enhancements:** High-endurance 128/256 GB microSD upgrade, optional 5–10 Hz BT GNSS / BLE 6-axis IMU, and remaining `KurveCounter` modularization/test debt (`BACKLOG-030`, `BACKLOG-038`, `BACKLOG-040`, `BACKLOG-042`, `BACKLOG-043`).

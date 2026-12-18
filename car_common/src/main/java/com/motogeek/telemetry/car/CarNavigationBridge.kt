@@ -9,6 +9,11 @@ data class CarRoutePoint(
     val longitude: Double
 )
 
+data class CarTerrainSegment(
+    val points: List<CarRoutePoint>,
+    val colorHex: String
+)
+
 data class CarSavedRouteItem(
     val routeId: String,
     val title: String,
@@ -25,6 +30,29 @@ data class CarPoiItem(
     val detourKm: Double? = null
 )
 
+data class CarStepItem(
+    val instructionText: String,
+    val turnType: String,
+    val roadName: String,
+    val distanceMeters: Double
+)
+
+data class CarRouteOptionItem(
+    val optionId: String,
+    val title: String,
+    val profileCode: String,
+    val profileLabel: String,
+    val distanceMeters: Double,
+    val durationSeconds: Long,
+    val points: List<CarRoutePoint>
+)
+
+data class CarRoutingProfileItem(
+    val code: String,
+    val label: String,
+    val isSelected: Boolean
+)
+
 data class CarNavSnapshot(
     val isNavigating: Boolean = false,
     val isSimulationMode: Boolean = false,
@@ -39,7 +67,26 @@ data class CarNavSnapshot(
     val currentLon: Double = 17.1077,
     val bearingDeg: Double = 0.0,
     val routePoints: List<CarRoutePoint> = emptyList(),
-    val languageCode: String = "en"
+    val languageCode: String = "en",
+    val speedKmh: Double = 0.0,
+    val autoZoomBySpeed: Boolean = true,
+    val isRecalculating: Boolean = false,
+    val isOffRoute: Boolean = false,
+    val nextStepInstructionText: String = "",
+    val nextStepTurnType: String = "STRAIGHT",
+    val routeVersion: Long = 0L,
+    val routeLineColorHex: String = "#00E5FF",
+    val terrainSegments: List<CarTerrainSegment> = emptyList(),
+    val traversedRoutePoints: List<CarRoutePoint> = emptyList(),
+    val upcomingSteps: List<CarStepItem> = emptyList(),
+    val isVoiceMuted: Boolean = false,
+    val activeProfileCode: String = "MOTO_TWISTY",
+    val canSkipWaypoint: Boolean = false,
+    val showOffRouteOptions: Boolean = false,
+    val lowFuelAlertText: String? = null,
+    val sharpCurveAlertText: String? = null,
+    val destinationLat: Double? = null,
+    val destinationLon: Double? = null
 )
 
 interface CarNavigationDelegate {
@@ -52,6 +99,17 @@ interface CarNavigationDelegate {
     suspend fun navigateToPoi(poi: CarPoiItem)
     suspend fun handleVoiceDestinationQuery(query: String)
     fun toggleSimulationMode(enabled: Boolean)
+
+    suspend fun searchPlaces(query: String): List<CarPoiItem> = searchNearbyPois(query)
+    suspend fun searchPoisByCategory(categoryCode: String): List<CarPoiItem> = searchNearbyPois(categoryCode)
+    suspend fun getSavedPlaces(): List<CarPoiItem> = emptyList()
+    suspend fun previewRoutesToPoi(poi: CarPoiItem): List<CarRouteOptionItem> = emptyList()
+    suspend fun startPreviewOption(optionId: String): Boolean = false
+    suspend fun addStopToActiveRoute(poi: CarPoiItem): Boolean = false
+    fun toggleVoiceMuted(): Boolean = false
+    fun setRoutingProfile(profileCode: String) {}
+    fun getRoutingProfiles(): List<CarRoutingProfileItem> = emptyList()
+    fun triggerOffRouteAction(actionCode: String) {}
 }
 
 object CarNavigationBridge {

@@ -35,7 +35,11 @@ import kotlin.math.abs
 import kotlin.math.max
 
 private val AltitudePurple = Color(0xFFB388FF)
+private val RpmVStromYellow = Color(0xFFFFD100)
+private val ThrottleOrange = Color(0xFFFF6D00)
+private val CoolantAmber = Color(0xFFFFAB40)
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SynchronizedTelemetryChart(
     trackPoints: List<TelemetryTrackPointEntity>,
@@ -56,7 +60,7 @@ fun SynchronizedTelemetryChart(
             contentAlignment = Alignment.Center
         ) {
             Text(
-                text = tr("No telemetry data to chart.", "Nie sú k dispozícii žiadne telemetrické údaje pre graf."),
+                text = tr("No telemetry data to chart.", "Nie sú k dispozícii žiadne telemetrické údaje pre graf.", "ไม่มีข้อมูลขับขี่สำหรับสร้างกราฟ"),
                 color = Color.LightGray,
                 style = MaterialTheme.typography.bodyMedium
             )
@@ -68,6 +72,11 @@ fun SynchronizedTelemetryChart(
     var showLean by remember { mutableStateOf(true) }
     var showGForce by remember { mutableStateOf(true) }
     var showElev by remember { mutableStateOf(true) }
+    val hasObdData = remember(validPoints) {
+        validPoints.any { it.engineRpm != null || it.throttlePct != null }
+    }
+    var showRpm by remember { mutableStateOf(true) }
+    var showThrottle by remember { mutableStateOf(true) }
 
     var localScrubTimestamp by remember { mutableStateOf<Long?>(null) }
     val activeTimestamp = scrubbedTimestampMs ?: localScrubTimestamp
@@ -92,6 +101,9 @@ fun SynchronizedTelemetryChart(
         validPoints.maxOfOrNull { it.altitudeMeters }?.takeIf { it.isFinite() && it > minAlt } ?: (minAlt + 10.0)
     }
     val altSpan = (maxAlt - minAlt).coerceAtLeast(1.0)
+    val maxRpm = remember(validPoints) {
+        (validPoints.mapNotNull { it.engineRpm }.maxOrNull() ?: 0).coerceAtLeast(6000).toDouble()
+    }
 
     val scrubbedPoint = remember(activeTimestamp, validPoints) {
         activeTimestamp?.let { t ->
@@ -106,16 +118,17 @@ fun SynchronizedTelemetryChart(
 
     Column(modifier = modifier.fillMaxWidth()) {
         // Channel Toggle Chips
-        Row(
+        FlowRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(bottom = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             FilterChip(
                 selected = showSpeed,
                 onClick = { showSpeed = !showSpeed },
-                label = { Text(tr("Speed", "Rýchlosť"), fontSize = 11.sp) },
+                label = { Text(tr("Speed", "Rýchlosť", "ความเร็ว"), fontSize = 11.sp) },
                 colors = FilterChipDefaults.filterChipColors(
                     selectedContainerColor = TelemetryIceCyan.copy(alpha = 0.25f),
                     selectedLabelColor = TelemetryIceCyan
@@ -124,7 +137,7 @@ fun SynchronizedTelemetryChart(
             FilterChip(
                 selected = showLean,
                 onClick = { showLean = !showLean },
-                label = { Text(tr("Lean", "Náklon"), fontSize = 11.sp) },
+                label = { Text(tr("Lean", "Náklon", "องศาเอียง"), fontSize = 11.sp) },
                 colors = FilterChipDefaults.filterChipColors(
                     selectedContainerColor = WarningGold.copy(alpha = 0.25f),
                     selectedLabelColor = WarningGold
@@ -133,7 +146,7 @@ fun SynchronizedTelemetryChart(
             FilterChip(
                 selected = showGForce,
                 onClick = { showGForce = !showGForce },
-                label = { Text(tr("G-Force", "Preťaženie"), fontSize = 11.sp) },
+                label = { Text(tr("G-Force", "Preťaženie", "แรง G"), fontSize = 11.sp) },
                 colors = FilterChipDefaults.filterChipColors(
                     selectedContainerColor = RedlineCrimson.copy(alpha = 0.25f),
                     selectedLabelColor = RedlineCrimson
@@ -142,12 +155,32 @@ fun SynchronizedTelemetryChart(
             FilterChip(
                 selected = showElev,
                 onClick = { showElev = !showElev },
-                label = { Text(tr("Elev", "Výška"), fontSize = 11.sp) },
+                label = { Text(tr("Elev", "Výška", "ความสูง"), fontSize = 11.sp) },
                 colors = FilterChipDefaults.filterChipColors(
                     selectedContainerColor = AltitudePurple.copy(alpha = 0.25f),
                     selectedLabelColor = AltitudePurple
                 )
             )
+            if (hasObdData) {
+                FilterChip(
+                    selected = showRpm,
+                    onClick = { showRpm = !showRpm },
+                    label = { Text("RPM", fontSize = 11.sp) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = RpmVStromYellow.copy(alpha = 0.25f),
+                        selectedLabelColor = RpmVStromYellow
+                    )
+                )
+                FilterChip(
+                    selected = showThrottle,
+                    onClick = { showThrottle = !showThrottle },
+                    label = { Text("TPS", fontSize = 11.sp) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = ThrottleOrange.copy(alpha = 0.25f),
+                        selectedLabelColor = ThrottleOrange
+                    )
+                )
+            }
         }
 
         // Live Scrub Readout HUD / Legend Strip
@@ -172,40 +205,81 @@ fun SynchronizedTelemetryChart(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(timeOffsetStr, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                    FlowRow(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(timeOffsetStr, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 11.sp)
 
-                    if (showSpeed) {
-                        Text(
-                            "${String.format(Locale.US, "%.0f", scrubbedPoint.speedKmh)} km/h",
-                            color = TelemetryIceCyan,
-                            fontSize = 11.sp
-                        )
-                    }
-                    if (showLean) {
-                        Text(
-                            "${String.format(Locale.US, "%.0f", scrubbedPoint.leanAngleDeg)}°",
-                            color = WarningGold,
-                            fontSize = 11.sp
-                        )
-                    }
-                    if (showGForce) {
-                        Text(
-                            "L:${String.format(Locale.US, "%.2f", scrubbedPoint.lateralG)}g",
-                            color = RedlineCrimson,
-                            fontSize = 11.sp
-                        )
-                        Text(
-                            "A:${String.format(Locale.US, "%.2f", scrubbedPoint.longitudinalG)}g",
-                            color = ApexEmeraldGreen,
-                            fontSize = 11.sp
-                        )
-                    }
-                    if (showElev) {
-                        Text(
-                            "${String.format(Locale.US, "%.0f", scrubbedPoint.altitudeMeters)}m",
-                            color = AltitudePurple,
-                            fontSize = 11.sp
-                        )
+                        if (showSpeed) {
+                            Text(
+                                "${String.format(Locale.US, "%.0f", scrubbedPoint.speedKmh)} km/h",
+                                color = TelemetryIceCyan,
+                                fontSize = 11.sp
+                            )
+                        }
+                        if (showLean) {
+                            Text(
+                                "${String.format(Locale.US, "%.0f", scrubbedPoint.leanAngleDeg)}°",
+                                color = WarningGold,
+                                fontSize = 11.sp
+                            )
+                        }
+                        if (showGForce) {
+                            Text(
+                                "L:${String.format(Locale.US, "%.2f", scrubbedPoint.lateralG)}g",
+                                color = RedlineCrimson,
+                                fontSize = 11.sp
+                            )
+                            Text(
+                                "A:${String.format(Locale.US, "%.2f", scrubbedPoint.longitudinalG)}g",
+                                color = ApexEmeraldGreen,
+                                fontSize = 11.sp
+                            )
+                        }
+                        if (showElev) {
+                            Text(
+                                "${String.format(Locale.US, "%.0f", scrubbedPoint.altitudeMeters)}m",
+                                color = AltitudePurple,
+                                fontSize = 11.sp
+                            )
+                        }
+                        if (hasObdData) {
+                            if (showRpm) {
+                                scrubbedPoint.engineRpm?.let { rpm ->
+                                    Text(
+                                        "$rpm RPM",
+                                        color = RpmVStromYellow,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                            }
+                            scrubbedPoint.estimatedGear?.takeIf { it.isNotBlank() }?.let { gear ->
+                                Text(
+                                    "Gear $gear",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 11.sp
+                                )
+                            }
+                            if (showThrottle) {
+                                scrubbedPoint.throttlePct?.takeIf { it.isFinite() }?.let { tps ->
+                                    Text(
+                                        "TPS ${String.format(Locale.US, "%.0f", tps)}%",
+                                        color = ThrottleOrange,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                            }
+                            scrubbedPoint.coolantTempC?.takeIf { it.isFinite() }?.let { coolant ->
+                                Text(
+                                    "${String.format(Locale.US, "%.0f", coolant)}°C",
+                                    color = CoolantAmber,
+                                    fontSize = 11.sp
+                                )
+                            }
+                        }
                     }
 
                     IconButton(
@@ -226,7 +300,7 @@ fun SynchronizedTelemetryChart(
                     horizontalArrangement = Arrangement.Center
                 ) {
                     Text(
-                        text = tr("Tap or scrub chart to analyze synchronized telemetry", "Kliknite alebo potiahnite graf pre synchronizovanú analýzu"),
+                        text = tr("Tap or scrub chart to analyze synchronized telemetry", "Kliknite alebo potiahnite graf pre synchronizovanú analýzu", "แตะหรือลากบนกราฟเพื่อวิเคราะห์ข้อมูลขับขี่แบบซิงค์"),
                         color = Color.Gray,
                         fontSize = 11.sp
                     )
@@ -241,6 +315,8 @@ fun SynchronizedTelemetryChart(
         val latGPath = remember { Path() }
         val longGPath = remember { Path() }
         val altPath = remember { Path() }
+        val rpmPath = remember { Path() }
+        val throttlePath = remember { Path() }
 
         Box(
             modifier = Modifier
@@ -318,6 +394,11 @@ fun SynchronizedTelemetryChart(
                 latGPath.reset()
                 longGPath.reset()
                 altPath.reset()
+                rpmPath.reset()
+                throttlePath.reset()
+
+                var rpmPathStarted = false
+                var throttlePathStarted = false
 
                 validPoints.forEachIndexed { index, point ->
                     val x = getX(point.timestampMs)
@@ -340,11 +421,43 @@ fun SynchronizedTelemetryChart(
                         longGPath.lineTo(x, longGY)
                         altPath.lineTo(x, altY)
                     }
+
+                    val pointRpm = point.engineRpm
+                    if (pointRpm != null) {
+                        val rpmY = getYBottomUnipolar(pointRpm.toDouble(), maxRpm)
+                        if (!rpmPathStarted) {
+                            rpmPath.moveTo(x, rpmY)
+                            rpmPathStarted = true
+                        } else {
+                            rpmPath.lineTo(x, rpmY)
+                        }
+                    } else {
+                        rpmPathStarted = false
+                    }
+
+                    val pointThrottle = point.throttlePct?.takeIf { it.isFinite() }
+                    if (pointThrottle != null) {
+                        val tpsY = getYBottomUnipolar(pointThrottle, 100.0)
+                        if (!throttlePathStarted) {
+                            throttlePath.moveTo(x, tpsY)
+                            throttlePathStarted = true
+                        } else {
+                            throttlePath.lineTo(x, tpsY)
+                        }
+                    } else {
+                        throttlePathStarted = false
+                    }
                 }
 
                 // 3. Draw enabled paths
                 if (showElev) {
                     drawPath(path = altPath, color = AltitudePurple.copy(alpha = 0.5f), style = Stroke(width = 1.5f))
+                }
+                if (hasObdData && showThrottle) {
+                    drawPath(path = throttlePath, color = ThrottleOrange.copy(alpha = 0.85f), style = Stroke(width = 2f))
+                }
+                if (hasObdData && showRpm) {
+                    drawPath(path = rpmPath, color = RpmVStromYellow.copy(alpha = 0.9f), style = Stroke(width = 2f))
                 }
                 if (showGForce) {
                     drawPath(path = longGPath, color = ApexEmeraldGreen.copy(alpha = 0.85f), style = Stroke(width = 2f))
@@ -386,6 +499,18 @@ fun SynchronizedTelemetryChart(
                             val ey = height - (((sp.altitudeMeters - minAlt) / altSpan).toFloat().coerceIn(0f, 1f) * height)
                             drawCircle(color = AltitudePurple, radius = 3.5f, center = Offset(scrubX, ey))
                         }
+                        if (hasObdData && showRpm) {
+                            sp.engineRpm?.let { rpm ->
+                                val ry = getYBottomUnipolar(rpm.toDouble(), maxRpm)
+                                drawCircle(color = RpmVStromYellow, radius = 3.5f, center = Offset(scrubX, ry))
+                            }
+                        }
+                        if (hasObdData && showThrottle) {
+                            sp.throttlePct?.takeIf { it.isFinite() }?.let { tps ->
+                                val ty = getYBottomUnipolar(tps, 100.0)
+                                drawCircle(color = ThrottleOrange, radius = 3.5f, center = Offset(scrubX, ty))
+                            }
+                        }
                     }
                 }
             }
@@ -400,7 +525,7 @@ fun SynchronizedTelemetryChart(
         ) {
             Text("00:00", color = Color.Gray, fontSize = 10.sp)
             Text(
-                "${tr("Duration", "Trvanie")}: $durationLabel",
+                "${tr("Duration", "Trvanie", "ระยะเวลา")}: $durationLabel",
                 color = Color.LightGray.copy(alpha = 0.6f),
                 fontSize = 10.sp
             )
@@ -409,6 +534,7 @@ fun SynchronizedTelemetryChart(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SynchronizedTelemetryChart(
     trackPoints: List<TelemetryTrackPointEntity>,

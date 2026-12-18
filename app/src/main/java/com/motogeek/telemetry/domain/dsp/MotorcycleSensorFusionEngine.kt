@@ -11,9 +11,12 @@ class MotorcycleSensorFusionEngine(
     private val accelFilter = ThreeAxisButterworthFilter(100.0, 3.5)
     private val gyroFilter = ThreeAxisButterworthFilter(100.0, 3.5)
     val calibrator = PocketModeCalibrator()
+    internal val decoupledObserver = DecoupledGyroLessObserver()
 
     var profileType: VehicleProfileType = VehicleProfileType.MOTO_ROAD
         private set
+
+    var hasHardwareGyroscope: Boolean = true
 
     var currentLeanAngleDeg = 0.0
         private set
@@ -189,7 +192,26 @@ class MotorcycleSensorFusionEngine(
             return
         }
 
-        // Motorcycle Road / Offroad branch (preserves 1.15 lean trap compensation & hysteresis)
+        // Motorcycle Road / Offroad branch (decoupled dual-channel gyro-less observer when no hardware gyro)
+        if (!hasHardwareGyroscope) {
+            decoupledObserver.onAccelerometerSample(bikeAx, bikeAz, dtSec, skipInternalLpf = true)
+            val safeNewLean = decoupledObserver.leanAngleDeg.takeIf { it.isFinite() } ?: 0.0
+            val rollRateDeg = ((safeNewLean - rawEstimatedLeanDeg) / dtSec)
+                .takeIf { it.isFinite() }?.coerceIn(-180.0, 180.0) ?: 0.0
+
+            currentLateralG = decoupledObserver.lateralG.takeIf { it.isFinite() }?.coerceIn(-3.0, 3.0) ?: 0.0
+            rawEstimatedLeanDeg = safeNewLean
+            currentLeanAngleDeg = LeanAngleFilterPolicy.clampLiveLeanDeg(
+                rawEstimatedLeanDeg - manualLeanOffsetDeg,
+                profileType.code
+            )
+            currentRollRateDegPerSec = rollRateDeg
+            peakRollRateDegPerSec = max(peakRollRateDegPerSec, abs(rollRateDeg))
+
+            updateCornerStateMachine(safeWallClockMs, rollRateDeg)
+            return
+        }
+
         val rollRateDeg = Math.toDegrees(bikeGx).takeIf { it.isFinite() } ?: 0.0
         currentRollRateDegPerSec = rollRateDeg
         peakRollRateDegPerSec = max(peakRollRateDegPerSec, abs(rollRateDeg))
@@ -208,7 +230,10 @@ class MotorcycleSensorFusionEngine(
             newLean *= 0.95
         }
         rawEstimatedLeanDeg = newLean.takeIf { it.isFinite() } ?: 0.0
-        currentLeanAngleDeg = (rawEstimatedLeanDeg - manualLeanOffsetDeg).coerceIn(-70.0, 70.0)
+        currentLeanAngleDeg = LeanAngleFilterPolicy.clampLiveLeanDeg(
+            rawEstimatedLeanDeg - manualLeanOffsetDeg,
+            profileType.code
+        )
 
         updateCornerStateMachine(safeWallClockMs, rollRateDeg)
     }
@@ -230,7 +255,8 @@ class MotorcycleSensorFusionEngine(
         bearingDeg: Double,
         hasBearing: Boolean,
         latitude: Double,
-        longitude: Double
+        longitude: Double,
+        bearingAccuracyDeg: Double? = null
     ) {
         val isValidGps = latitude.isFinite() && longitude.isFinite() &&
             latitude in -90.0..90.0 && longitude in -180.0..180.0 &&
@@ -294,6 +320,15 @@ class MotorcycleSensorFusionEngine(
         }
 
         calibrator.processGpsSample(timestampMs, finalSpeedMs, finalLongAccelMs2, finalYawRateDegSec)
+        if (!hasHardwareGyroscope) {
+            val validBearing = if (hasBearing && bearingDeg.isFinite()) bearingDeg else null
+            decoupledObserver.onGnssSample(
+                speedMs = finalSpeedMs,
+                bearingDeg = validBearing,
+                bearingAccuracyDeg = bearingAccuracyDeg,
+                elapsedRealtimeNanos = timestampMs * 1_000_000L
+            )
+        }
 
         lastGpsSpeedMs = finalSpeedMs
         lastGpsTimeMs = timestampMs
@@ -314,7 +349,8 @@ class MotorcycleSensorFusionEngine(
             bearingDeg = location.bearing.toDouble(),
             hasBearing = location.hasBearing(),
             latitude = location.latitude,
-            longitude = location.longitude
+            longitude = location.longitude,
+            bearingAccuracyDeg = location.takeIf { it.hasBearingAccuracy() }?.bearingAccuracyDegrees?.toDouble()
         )
     }
 
@@ -548,6 +584,7 @@ class MotorcycleSensorFusionEngine(
         accelFilter.reset()
         gyroFilter.reset()
         calibrator.reset()
+        decoupledObserver.reset()
 
         currentLeanAngleDeg = 0.0
         currentLongitudinalG = 0.0

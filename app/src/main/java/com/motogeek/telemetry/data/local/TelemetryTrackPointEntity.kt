@@ -30,5 +30,10 @@ data class TelemetryTrackPointEntity(
     val leanAngleDeg: Double,
     val longitudinalG: Double,
     val lateralG: Double,
-    val altitudeMeters: Double
+    val altitudeMeters: Double,
+    val engineRpm: Int? = null,
+    val throttlePct: Double? = null,
+    val coolantTempC: Double? = null,
+    val estimatedGear: String? = null,
+    val batteryVoltageV: Double? = null
 )

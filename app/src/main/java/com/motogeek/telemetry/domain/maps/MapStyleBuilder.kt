@@ -1,5 +1,6 @@
 package com.motogeek.telemetry.domain.maps
 
+import com.motogeek.telemetry.ui.theme.AppLang
 import java.io.File
 
 enum class MapVisualTheme(val code: String) {
@@ -21,14 +22,21 @@ enum class MapColorPreset(
     val waterHex: String,
     val parkHex: String,
     val roadMajorHex: String,
-    val roadMinorHex: String
+    val roadMinorHex: String,
+    val labelTh: String = labelEn
 ) {
-    DEFAULT("DEFAULT", "Standard", "Štandard", "#EEF0E8", 0f, 0f, 0f, 1.0f, "#EEF0E8", "#9ED4F0", "#C9E4C5", "#F5A623", "#FFFFFF"),
-    DARK_NIGHT("DARK_NIGHT", "Dark Night", "Tmavá noc", "#101826", 0f, -0.35f, 0.25f, 0.55f, "#0B0E14", "#0E2238", "#122419", "#FF9100", "#2C3545"),
-    HIGH_CONTRAST("HIGH_CONTRAST", "High Contrast", "Vysoký kontrast", "#FFEE58", 0f, 0.35f, 0.55f, 1.05f, "#080808", "#00B0FF", "#1B5E20", "#FFEE58", "#E0E0E0"),
-    TOPO_WARM("TOPO_WARM", "Warm Topo", "Teplé Topo", "#D7C49E", -12f, 0.15f, 0.12f, 0.96f, "#EFE6D5", "#6BAED6", "#A1C181", "#D97706", "#FAF3E0"),
-    MOTO_AMBER("MOTO_AMBER", "Kurve Amber", "Kurve Amber", "#FF9100", 18f, -0.15f, 0.28f, 0.72f, "#14110E", "#192A3E", "#1C2B1E", "#FF9100", "#4A3C2C"),
-    CUSTOM("CUSTOM", "Custom", "Vlastné", "#00E5FF", 0f, 0f, 0f, 1.0f, "#181C24", "#1F4E79", "#244732", "#FF9100", "#556070");
+    DEFAULT("DEFAULT", "Standard", "Štandard", "#EEF0E8", 0f, 0f, 0f, 1.0f, "#EEF0E8", "#9ED4F0", "#C9E4C5", "#F5A623", "#FFFFFF", "มาตรฐาน"),
+    DARK_NIGHT("DARK_NIGHT", "Dark Night", "Tmavá noc", "#101826", 0f, -0.35f, 0.25f, 0.55f, "#0B0E14", "#0E2238", "#122419", "#FF9100", "#2C3545", "กลางคืนมืด"),
+    HIGH_CONTRAST("HIGH_CONTRAST", "High Contrast", "Vysoký kontrast", "#FFEE58", 0f, 0.35f, 0.55f, 1.05f, "#080808", "#00B0FF", "#1B5E20", "#FFEE58", "#E0E0E0", "คอนทราสต์สูง"),
+    TOPO_WARM("TOPO_WARM", "Warm Topo", "Teplé Topo", "#D7C49E", -12f, 0.15f, 0.12f, 0.96f, "#EFE6D5", "#6BAED6", "#A1C181", "#D97706", "#FAF3E0", "โทโปโทนอุ่น"),
+    MOTO_AMBER("MOTO_AMBER", "Kurve Amber", "Kurve Amber", "#FF9100", 18f, -0.15f, 0.28f, 0.72f, "#14110E", "#192A3E", "#1C2B1E", "#FF9100", "#4A3C2C", "Kurve อำพัน"),
+    CUSTOM("CUSTOM", "Custom", "Vlastné", "#00E5FF", 0f, 0f, 0f, 1.0f, "#181C24", "#1F4E79", "#244732", "#FF9100", "#556070", "กำหนดเอง");
+
+    fun label(lang: AppLang): String = lang.pick(labelEn, labelSk, labelTh)
+
+    fun label(langCode: String): String = label(AppLang.fromCode(langCode))
+
+    fun label(isSk: Boolean): String = label(if (isSk) AppLang.SK else AppLang.EN)
 
     companion object {
         fun fromCode(code: String?): MapColorPreset =
@@ -73,8 +81,22 @@ data class MapSourceOption(
     val isOffline: Boolean,
     val kind: String, // "ONLINE_VECTOR", "ONLINE_RASTER", "MAPSFORGE_MAP", "PMTILES", "STYLE_JSON"
     val attributionText: String = "© OpenStreetMap contributors",
-    val attributionUrl: String = "https://www.openstreetmap.org/copyright"
-)
+    val attributionUrl: String = "https://www.openstreetmap.org/copyright",
+    val titleTh: String = titleEn,
+    val subtitleTh: String = subtitleEn
+) {
+    fun title(lang: AppLang): String = lang.pick(titleEn, titleSk, titleTh)
+
+    fun title(langCode: String): String = title(AppLang.fromCode(langCode))
+
+    fun title(isSk: Boolean): String = title(if (isSk) AppLang.SK else AppLang.EN)
+
+    fun subtitle(lang: AppLang): String = lang.pick(subtitleEn, subtitleSk, subtitleTh)
+
+    fun subtitle(langCode: String): String = subtitle(AppLang.fromCode(langCode))
+
+    fun subtitle(isSk: Boolean): String = subtitle(if (isSk) AppLang.SK else AppLang.EN)
+}
 
 data class ResolvedMapStyle(
     val sourceId: String,
@@ -174,8 +196,10 @@ object MapStyleBuilder {
             id = SOURCE_OUTDOOR_TOURING,
             titleEn = "Outdoor Touring (Mapy-Style)",
             titleSk = "Outdoor Touring (Mapy štýl)",
+            titleTh = "Outdoor Touring (สไตล์ Mapy)",
             subtitleEn = "Global topo hillshade, mountain peaks & instant OSM POIs",
             subtitleSk = "Globálne tieňovanie hôr, vrcholy a okamžité OSM POI",
+            subtitleTh = "แผนที่ภูมิประเทศแรเงาภูเขา ยอดเขา และจุด POI จาก OSM ทันที",
             isOffline = false,
             kind = "ONLINE_VECTOR",
             attributionText = "© OpenStreetMap contributors • OpenFreeMap • OpenMapTiles • Elevation: Mapzen Terrarium",
@@ -185,8 +209,10 @@ object MapStyleBuilder {
             id = SOURCE_OPENFREEMAP_LIBERTY,
             titleEn = "OpenFreeMap Liberty (Vector)",
             titleSk = "OpenFreeMap Liberty (Vektor)",
+            titleTh = "OpenFreeMap Liberty (เวกเตอร์)",
             subtitleEn = "Crisp online OSM vector map, free & fast",
             subtitleSk = "Ostrá online OSM vektorová mapa, zadarmo",
+            subtitleTh = "แผนที่เวกเตอร์ OSM ออนไลน์คมชัด ฟรีและรวดเร็ว",
             isOffline = false,
             kind = "ONLINE_VECTOR",
             attributionText = "© OpenStreetMap contributors • OpenFreeMap • OpenMapTiles",
@@ -196,8 +222,10 @@ object MapStyleBuilder {
             id = SOURCE_OPENFREEMAP_BRIGHT,
             titleEn = "OpenFreeMap Bright (Vector)",
             titleSk = "OpenFreeMap Bright (Vektor)",
+            titleTh = "OpenFreeMap Bright (เวกเตอร์)",
             subtitleEn = "High-visibility daylight vector map",
             subtitleSk = "Vysoko čitateľná denná vektorová mapa",
+            subtitleTh = "แผนที่เวกเตอร์กลางวันคมชัด มองเห็นง่าย",
             isOffline = false,
             kind = "ONLINE_VECTOR",
             attributionText = "© OpenStreetMap contributors • OpenFreeMap • OpenMapTiles",
@@ -207,8 +235,10 @@ object MapStyleBuilder {
             id = SOURCE_OPENFREEMAP_POSITRON,
             titleEn = "OpenFreeMap Positron (Minimal)",
             titleSk = "OpenFreeMap Positron (Minimal)",
+            titleTh = "OpenFreeMap Positron (มินิมอล)",
             subtitleEn = "Clean minimal vector canvas for route focus",
             subtitleSk = "Čistá minimalistická mapa pre zvýraznenie trasy",
+            subtitleTh = "แผนที่เวกเตอร์แบบเรียบง่าย เน้นเส้นทางให้เด่นชัด",
             isOffline = false,
             kind = "ONLINE_VECTOR",
             attributionText = "© OpenStreetMap contributors • OpenFreeMap • OpenMapTiles",
@@ -218,8 +248,10 @@ object MapStyleBuilder {
             id = SOURCE_OSM_STANDARD,
             titleEn = "OpenStreetMap Standard",
             titleSk = "OpenStreetMap Štandard",
+            titleTh = "OpenStreetMap มาตรฐาน",
             subtitleEn = "Classic OSM raster tiles worldwide",
             subtitleSk = "Klasické OSM dlaždice pre celý svet",
+            subtitleTh = "แผนที่ภาพ Raster OSM แบบคลาสสิกทั่วโลก",
             isOffline = false,
             kind = "ONLINE_RASTER",
             attributionText = "© OpenStreetMap contributors (ODbL)",
@@ -229,8 +261,10 @@ object MapStyleBuilder {
             id = SOURCE_OPENTOPOMAP,
             titleEn = "OpenTopoMap (Topo & Contours)",
             titleSk = "OpenTopoMap (Topo a vrstevnice)",
+            titleTh = "OpenTopoMap (ภูมิประเทศและเส้นชั้นความสูง)",
             subtitleEn = "Topographic hills, trails & elevation contours",
             subtitleSk = "Topografické kopce, chodníky a vrstevnice",
+            subtitleTh = "เนินเขา เส้นทางเดินป่า และเส้นชั้นความสูง",
             isOffline = false,
             kind = "ONLINE_RASTER",
             attributionText = "Map data: © OpenStreetMap contributors, SRTM | Map style: © OpenTopoMap (CC-BY-SA)",

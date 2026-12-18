@@ -10,6 +10,8 @@ import com.motogeek.telemetry.domain.maps.PersistentStorageManager
 import com.motogeek.telemetry.domain.maps.ResumableFileDownloader
 import com.motogeek.telemetry.service.NetworkCheckResult
 import com.motogeek.telemetry.service.NetworkPolicyGuard
+import com.motogeek.telemetry.service.TelemetryPreferences
+import com.motogeek.telemetry.ui.theme.AppLang
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -52,7 +54,8 @@ data class Rd5TileInfo(
     val westLon: Int,
     val eastLon: Int,
     val regionHintEn: String,
-    val regionHintSk: String
+    val regionHintSk: String,
+    val regionHintTh: String = ""
 ) {
     fun coordinateSpanLabel(): String {
         val latS = if (southLat >= 0) "${southLat}°N" else "${-southLat}°S"
@@ -62,14 +65,22 @@ data class Rd5TileInfo(
         return "$latS–$latN, $lonW–$lonE"
     }
 
-    fun formatSummary(isSk: Boolean): String {
-        val region = if (isSk) regionHintSk else regionHintEn
+    fun formatSummary(lang: AppLang): String {
+        val region = when (lang) {
+            AppLang.SK -> regionHintSk
+            AppLang.TH -> regionHintTh.ifBlank { regionHintEn }
+            AppLang.EN -> regionHintEn
+        }
         return if (region.isNotBlank()) {
             "$region (${coordinateSpanLabel()})"
         } else {
             coordinateSpanLabel()
         }
     }
+
+    fun formatSummary(langCode: String): String = formatSummary(AppLang.fromCode(langCode))
+
+    fun formatSummary(isSk: Boolean): String = formatSummary(if (isSk) AppLang.SK else AppLang.EN)
 }
 
 object BrouterAssetInstaller {
@@ -1288,24 +1299,25 @@ object BrouterSegmentManager {
         val southLat = if (latDir == "N") latNum else -latNum
         val eastLon = westLon + 5
         val northLat = southLat + 5
-        val (hintEn, hintSk) = when (filename.uppercase()) {
-            "E15_N45.RD5" -> "Slovakia / Austria / Hungary / N. Balkans" to "Slovensko / Rakúsko / Maďarsko"
-            "E20_N45.RD5" -> "Eastern Slovakia / Romania / E. Hungary" to "Východné Slovensko / Rumunsko"
-            "E10_N45.RD5" -> "Alps / W. Austria / N. Italy / S. Germany" to "Alpy / Z. Rakúsko / S. Taliansko"
-            "E15_N50.RD5" -> "Poland / N. Czechia / E. Germany" to "Poľsko / S. Česko / V. Nemecko"
-            "E100_N10.RD5" -> "Central Thailand / Bangkok / Gulf of Thailand" to "Stredné Thajsko / Bangkok"
-            "E95_N5.RD5" -> "Southern Thailand / Phuket / Andaman Coast" to "Južné Thajsko / Phuket / Andamanské pobrežie"
-            "E95_N15.RD5" -> "Northern Thailand / Chiang Mai / Mae Hong Son" to "Severné Thajsko / Chiang Mai"
-            "E100_N15.RD5" -> "NE Thailand / Isan / Laos border" to "SV Thajsko / Isan / hranica s Laosom"
-            "E30_N30.RD5" -> "Northern Egypt / Cairo / Nile Delta / Sinai" to "Severný Egypt / Káhira / Sinaj"
-            "E30_N25.RD5" -> "Central & Upper Egypt / Luxor / Red Sea" to "Stredný a Horný Egypt / Luxor / Červené more"
-            "E25_N30.RD5" -> "Western Egypt / Alexandria / Marsa Matruh" to "Západný Egypt / Alexandria"
-            "W75_N40.RD5" -> "US Northeast / New York / New England" to "SV USA / New York"
-            "E150_S35.RD5" -> "SE Australia / Sydney / Canberra" to "JV Austrália / Sydney"
+        val (hintEn, hintSk, hintTh) = when (filename.uppercase()) {
+            "E15_N45.RD5" -> Triple("Slovakia / Austria / Hungary / N. Balkans", "Slovensko / Rakúsko / Maďarsko", "สโลวาเกีย / ออสเตรีย / ฮังการี / บอลข่านเหนือ")
+            "E20_N45.RD5" -> Triple("Eastern Slovakia / Romania / E. Hungary", "Východné Slovensko / Rumunsko", "สโลวาเกียตะวันออก / โรมาเนีย / ฮังการีตะวันออก")
+            "E10_N45.RD5" -> Triple("Alps / W. Austria / N. Italy / S. Germany", "Alpy / Z. Rakúsko / S. Taliansko", "เทือกเขาแอลป์ / ออสเตรียตะวันตก / อิตาลีเหนือ / เยอรมนีใต้")
+            "E15_N50.RD5" -> Triple("Poland / N. Czechia / E. Germany", "Poľsko / S. Česko / V. Nemecko", "โปแลนด์ / เช็กเกียเหนือ / เยอรมนีตะวันออก")
+            "E100_N10.RD5" -> Triple("Central Thailand / Bangkok / Gulf of Thailand", "Stredné Thajsko / Bangkok", "ภาคกลางของไทย / กรุงเทพฯ / อ่าวไทย")
+            "E95_N5.RD5" -> Triple("Southern Thailand / Phuket / Andaman Coast", "Južné Thajsko / Phuket / Andamanské pobrežie", "ภาคใต้ของไทย / ภูเก็ต / ฝั่งอันดามัน")
+            "E95_N15.RD5" -> Triple("Northern Thailand / Chiang Mai / Mae Hong Son", "Severné Thajsko / Chiang Mai", "ภาคเหนือของไทย / เชียงใหม่ / แม่ฮ่องสอน")
+            "E100_N15.RD5" -> Triple("NE Thailand / Isan / Laos border", "SV Thajsko / Isan / hranica s Laosom", "ภาคอีสาน / ชายแดนลาว")
+            "E30_N30.RD5" -> Triple("Northern Egypt / Cairo / Nile Delta / Sinai", "Severný Egypt / Káhira / Sinaj", "อียิปต์เหนือ / ไคโร / สามเหลี่ยมปากแม่น้ำไนล์ / ไซนาย")
+            "E30_N25.RD5" -> Triple("Central & Upper Egypt / Luxor / Red Sea", "Stredný a Horný Egypt / Luxor / Červené more", "อียิปต์กลางและตอนบน / ลักซอร์ / ทะเลแดง")
+            "E25_N30.RD5" -> Triple("Western Egypt / Alexandria / Marsa Matruh", "Západný Egypt / Alexandria", "อียิปต์ตะวันตก / อเล็กซานเดรีย / มาร์ซา มาทรูห์")
+            "W75_N40.RD5" -> Triple("US Northeast / New York / New England", "SV USA / New York", "ตะวันออกเฉียงเหนือสหรัฐฯ / นิวยอร์ก / นิวอิงแลนด์")
+            "E150_S35.RD5" -> Triple("SE Australia / Sydney / Canberra", "JV Austrália / Sydney", "ตะวันออกเฉียงใต้ออสเตรเลีย / ซิดนีย์ / แคนเบอร์รา")
             else -> {
                 val hemiEn = "${if (southLat >= 0) "Northern" else "Southern"} ${if (westLon >= 0) "Eastern" else "Western"} grid"
                 val hemiSk = "5°×5° sieť (${if (southLat >= 0) "S" else "J"}, ${if (westLon >= 0) "V" else "Z"})"
-                hemiEn to hemiSk
+                val hemiTh = "ตารางพิกัด 5°×5° (${if (southLat >= 0) "เหนือ" else "ใต้"}, ${if (westLon >= 0) "ตะวันออก" else "ตะวันตก"})"
+                Triple(hemiEn, hemiSk, hemiTh)
             }
         }
         return Rd5TileInfo(
@@ -1315,14 +1327,21 @@ object BrouterSegmentManager {
             westLon = westLon,
             eastLon = eastLon,
             regionHintEn = hintEn,
-            regionHintSk = hintSk
+            regionHintSk = hintSk,
+            regionHintTh = hintTh
         )
     }
 
-    fun describeRd5Tile(filename: String, isSk: Boolean = false): String {
+    fun describeRd5Tile(filename: String, lang: AppLang): String {
         val info = parseRd5TileInfo(filename) ?: return filename
-        return info.formatSummary(isSk)
+        return info.formatSummary(lang)
     }
+
+    fun describeRd5Tile(filename: String, langCode: String): String =
+        describeRd5Tile(filename, AppLang.fromCode(langCode))
+
+    fun describeRd5Tile(filename: String, isSk: Boolean = false): String =
+        describeRd5Tile(filename, if (isSk) AppLang.SK else AppLang.EN)
 
     fun requiredRd5FilesForWaypoints(waypoints: List<RouteWaypoint>): List<String> {
         val valid = waypoints.filter { it.latitude.isFinite() && it.longitude.isFinite() }
@@ -1361,8 +1380,13 @@ object BrouterSegmentManager {
         val segFile = File(BrouterAssetInstaller.segmentsDir(context), segName)
         if (segFile.exists() && segFile.length() > 0L) return
         if (!autoBootstrappedSegments.add(segName)) return
+        val lang = AppLang.fromCode(TelemetryPreferences(context).appLanguageCode)
         try {
-            _routingStatus.value = "Downloading local routing data ($segName)…"
+            _routingStatus.value = when (lang) {
+                AppLang.SK -> "Sťahujem lokálne mapové dáta ($segName)…"
+                AppLang.TH -> "กำลังดาวน์โหลดข้อมูลเส้นทางออฟไลน์ ($segName)…"
+                AppLang.EN -> "Downloading local routing data ($segName)…"
+            }
             downloadSegment(context, segName)
         } finally {
             _routingStatus.value = null
@@ -1376,16 +1400,27 @@ object BrouterSegmentManager {
         context: Context,
         waypoints: List<RouteWaypoint>
     ): Result<List<File>> = segmentEnsureMutex.withLock {
+        val lang = AppLang.fromCode(TelemetryPreferences(context).appLanguageCode)
         BrouterAssetInstaller.ensureInstalled(context)
         val lookups = File(BrouterAssetInstaller.profilesDir(context), "lookups.dat")
         if (!lookups.exists() || lookups.length() == 0L) {
-            _routingStatus.value = "Downloading BRouter lookups.dat…"
+            _routingStatus.value = when (lang) {
+                AppLang.SK -> "Sťahujem BRouter lookups.dat…"
+                AppLang.TH -> "กำลังดาวน์โหลดไฟล์ BRouter lookups.dat…"
+                AppLang.EN -> "Downloading BRouter lookups.dat…"
+            }
             val lookupsRes = downloadLookupsDat(context)
             if (lookupsRes.isFailure) {
                 _routingStatus.value = null
                 return@withLock Result.failure(
                     lookupsRes.exceptionOrNull()
-                        ?: IllegalStateException("Failed to download lookups.dat")
+                        ?: IllegalStateException(
+                            when (lang) {
+                                AppLang.SK -> "Nepodarilo sa stiahnuť lookups.dat"
+                                AppLang.TH -> "ดาวน์โหลด lookups.dat ไม่สำเร็จ"
+                                AppLang.EN -> "Failed to download lookups.dat"
+                            }
+                        )
                 )
             }
         }
@@ -1397,10 +1432,22 @@ object BrouterSegmentManager {
         }
         return@withLock try {
             for ((idx, segName) in missing.withIndex()) {
-                _routingStatus.value = "Downloading local routing data (${idx + 1}/${missing.size}): $segName…"
+                _routingStatus.value = when (lang) {
+                    AppLang.SK -> "Sťahujem lokálne mapové dáta (${idx + 1}/${missing.size}): $segName…"
+                    AppLang.TH -> "กำลังดาวน์โหลดข้อมูลเส้นทางออฟไลน์ (${idx + 1}/${missing.size}): $segName…"
+                    AppLang.EN -> "Downloading local routing data (${idx + 1}/${missing.size}): $segName…"
+                }
                 val res = downloadSegment(context, segName)
                 if (res.isFailure) {
-                    return@withLock Result.failure(res.exceptionOrNull() ?: IllegalStateException("Failed to download $segName"))
+                    return@withLock Result.failure(
+                        res.exceptionOrNull() ?: IllegalStateException(
+                            when (lang) {
+                                AppLang.SK -> "Nepodarilo sa stiahnuť $segName"
+                                AppLang.TH -> "ดาวน์โหลด $segName ไม่สำเร็จ"
+                                AppLang.EN -> "Failed to download $segName"
+                            }
+                        )
+                    )
                 }
             }
             Result.success(required.map { File(segDir, it) })
@@ -1445,7 +1492,7 @@ object BrouterSegmentManager {
             }
             val policy = NetworkPolicyGuard.checkDownloadAllowed(context)
             if (policy != NetworkCheckResult.ALLOWED) {
-                val msg = NetworkPolicyGuard.blockMessage(policy, false)
+                val msg = localizedBlockMessage(context, policy)
                 updateState(filename, Rd5DownloadState(filename, isDownloading = false, error = msg))
                 return@withLock Result.failure(IllegalStateException(msg))
             }
@@ -1517,7 +1564,7 @@ object BrouterSegmentManager {
             }
             val policy = NetworkPolicyGuard.checkDownloadAllowed(context)
             if (policy != NetworkCheckResult.ALLOWED) {
-                val msg = NetworkPolicyGuard.blockMessage(policy, false)
+                val msg = localizedBlockMessage(context, policy)
                 updateState("lookups.dat", Rd5DownloadState("lookups.dat", isDownloading = false, error = msg))
                 return@withLock Result.failure(IllegalStateException(msg))
             }
@@ -1564,6 +1611,21 @@ object BrouterSegmentManager {
         }
     }
 
+    private fun localizedBlockMessage(context: Context, result: NetworkCheckResult): String {
+        val lang = AppLang.fromCode(TelemetryPreferences(context).appLanguageCode)
+        return when (lang) {
+            AppLang.TH -> when (result) {
+                NetworkCheckResult.ALLOWED -> ""
+                NetworkCheckResult.BLOCKED_FULL_OFFLINE ->
+                    "เปิดใช้งานโหมดออฟไลน์เต็มรูปแบบอยู่ — บล็อกการเชื่อมต่อและดาวน์โหลดออนไลน์"
+                NetworkCheckResult.BLOCKED_WIFI_ONLY ->
+                    "จำกัดการดาวน์โหลดเฉพาะ Wi-Fi กรุณาเชื่อมต่อ Wi-Fi หรือเปลี่ยนการตั้งค่า"
+            }
+            AppLang.SK -> NetworkPolicyGuard.blockMessage(result, isSk = true)
+            AppLang.EN -> NetworkPolicyGuard.blockMessage(result, isSk = false)
+        }
+    }
+
     private fun updateState(filename: String, state: Rd5DownloadState) {
         _downloads.value = _downloads.value + (filename to state)
     }
@@ -1579,23 +1641,40 @@ class BrouterRoutingEngine(private val context: Context) {
         brfOverrideName: String? = null,
         avoidBorders: Boolean = false,
         nogoZones: List<NogoZone> = emptyList()
-    ): Result<ComputedRoute> = withContext(Dispatchers.Default) {
+    ): Result<ComputedRoute> = withContext(Dispatchers.IO) {
+        val langCode = TelemetryPreferences(context).appLanguageCode
+        val lang = AppLang.fromCode(langCode)
         if (waypoints.size < 2) {
-            return@withContext Result.failure(IllegalArgumentException("At least 2 waypoints are required"))
+            val msg = when (lang) {
+                AppLang.SK -> "Vyžadujú sa aspoň 2 body trasy"
+                AppLang.TH -> "ต้องมีจุดแวะอย่างน้อย 2 จุด"
+                AppLang.EN -> "At least 2 waypoints are required"
+            }
+            return@withContext Result.failure(IllegalArgumentException(msg))
         }
         BrouterAssetInstaller.ensureInstalled(context)
         val segDir = BrouterAssetInstaller.segmentsDir(context)
         val ensureRes = BrouterSegmentManager.ensureSegmentsForWaypoints(context, waypoints)
         if (ensureRes.isFailure) {
+            val msg = when (lang) {
+                AppLang.SK -> "Chýbajú offline BRouter .rd5 segmenty"
+                AppLang.TH -> "ไม่พบไฟล์แผนที่ออฟไลน์ BRouter (.rd5)"
+                AppLang.EN -> "Missing offline BRouter .rd5 segments"
+            }
             return@withContext Result.failure(
                 ensureRes.exceptionOrNull()
-                    ?: IllegalStateException("Missing offline BRouter .rd5 segments")
+                    ?: IllegalStateException(msg)
             )
         }
 
         val profFile = resolveProfileFile(profile, brfOverrideName)
         if (!profFile.exists()) {
-            return@withContext Result.failure(IllegalStateException("Missing .brf profile: ${profFile.name}"))
+            val msg = when (lang) {
+                AppLang.SK -> "Chýba .brf profil: ${profFile.name}"
+                AppLang.TH -> "ไม่พบไฟล์โปรไฟล์ .brf: ${profFile.name}"
+                AppLang.EN -> "Missing .brf profile: ${profFile.name}"
+            }
+            return@withContext Result.failure(IllegalStateException(msg))
         }
 
         val chunkedWaypoints = splitLongLegWaypoints(waypoints, MAX_CHUNK_AIR_KM)
@@ -1664,7 +1743,12 @@ class BrouterRoutingEngine(private val context: Context) {
         }
 
         if (combinedPoints.isEmpty()) {
-            return@withContext Result.failure(IllegalStateException("BRouter returned empty track"))
+            val msg = when (lang) {
+                AppLang.SK -> "BRouter vrátil prázdnu trasu"
+                AppLang.TH -> "BRouter ไม่พบเส้นทาง"
+                AppLang.EN -> "BRouter returned empty track"
+            }
+            return@withContext Result.failure(IllegalStateException(msg))
         }
 
         val mergedTerrain = RouteTerrainClassifier.mergeAdjacentSegments(combinedTerrainSegments)
@@ -1674,7 +1758,7 @@ class BrouterRoutingEngine(private val context: Context) {
             RouteTerrainClassifier.buildFallbackSegments(combinedPoints, profile)
         }
 
-        combinedInstructions.addAll(buildGeometryInstructions(combinedPoints))
+        combinedInstructions.addAll(buildGeometryInstructions(combinedPoints, langCode))
         val encoded = PolylineCodec.encode(combinedPoints)
         val curves = RouteDurationEstimator.countCurves(combinedPoints)
         val estimatedDurationSec = RouteDurationEstimator.estimateDurationSeconds(
@@ -1702,6 +1786,7 @@ class BrouterRoutingEngine(private val context: Context) {
                 terrainBreakdown = finalBreakdown,
                 optionLabelEn = profile.labelEn,
                 optionLabelSk = profile.labelSk,
+                optionLabelTh = profile.labelTh,
                 curveCount = curves
             )
         )
@@ -1870,7 +1955,15 @@ class BrouterRoutingEngine(private val context: Context) {
             return result
         }
 
-        fun buildGeometryInstructions(points: List<RoutePoint>): List<RouteInstruction> {
+        fun buildGeometryInstructions(
+            points: List<RoutePoint>,
+            langCode: String = "en"
+        ): List<RouteInstruction> = buildGeometryInstructions(points, AppLang.fromCode(langCode))
+
+        fun buildGeometryInstructions(
+            points: List<RoutePoint>,
+            lang: AppLang
+        ): List<RouteInstruction> {
             if (points.size < 2) return emptyList()
             val out = mutableListOf<RouteInstruction>()
             out.add(
@@ -1878,7 +1971,7 @@ class BrouterRoutingEngine(private val context: Context) {
                     index = 0,
                     latitude = points.first().latitude,
                     longitude = points.first().longitude,
-                    text = "Head out on route",
+                    text = RouteInstructionLocalization.formatTurnInstruction("DEPART", "", lang),
                     turnType = "DEPART",
                     distanceFromStartMeters = 0.0
                 )
@@ -1900,12 +1993,7 @@ class BrouterRoutingEngine(private val context: Context) {
                         delta >= 100.0 -> "SHARP_RIGHT"
                         else -> "RIGHT"
                     }
-                    val text = when (turnType) {
-                        "SHARP_LEFT" -> "Sharp turn left"
-                        "LEFT" -> "Turn left"
-                        "SHARP_RIGHT" -> "Sharp turn right"
-                        else -> "Turn right"
-                    }
+                    val text = RouteInstructionLocalization.formatTurnInstruction(turnType, "", lang)
                     out.add(
                         RouteInstruction(
                             index = out.size,
@@ -1928,7 +2016,7 @@ class BrouterRoutingEngine(private val context: Context) {
                     index = out.size,
                     latitude = points.last().latitude,
                     longitude = points.last().longitude,
-                    text = "Arrive at destination",
+                    text = RouteInstructionLocalization.formatTurnInstruction("ARRIVE", "", lang),
                     turnType = "ARRIVE",
                     distanceFromStartMeters = totalLen
                 )

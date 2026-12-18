@@ -53,7 +53,7 @@ fun PartsScreen(viewModel: MainViewModel, navController: NavController) {
             TopAppBar(
                 title = {
                     Text(
-                        text = tr("Parts & Modifications", "Diely & úpravy"),
+                        text = tr("Parts & Modifications", "Diely & úpravy", "อะไหล่และของแต่ง"),
                         color = Color.White,
                         fontWeight = FontWeight.Bold,
                         fontSize = 18.sp
@@ -67,7 +67,7 @@ fun PartsScreen(viewModel: MainViewModel, navController: NavController) {
                     }) {
                         Icon(
                             Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = tr("Back", "Späť"),
+                            contentDescription = tr("Back", "Späť", "กลับ"),
                             tint = RacingAmberPrimary
                         )
                     }
@@ -77,7 +77,7 @@ fun PartsScreen(viewModel: MainViewModel, navController: NavController) {
                         editingPartLog = null
                         showAddEditDialog = true
                     }) {
-                        Text(tr("+ ADD PART", "+ PRIDAŤ DIEL"), color = RacingAmberPrimary, fontWeight = FontWeight.Bold)
+                        Text(tr("+ ADD PART", "+ PRIDAŤ DIEL", "+ เพิ่มอะไหล่"), color = RacingAmberPrimary, fontWeight = FontWeight.Bold)
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = CarbonObsidianBg)
@@ -93,7 +93,7 @@ fun PartsScreen(viewModel: MainViewModel, navController: NavController) {
         ) {
             if (activeBike == null) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(tr("No active motorcycle selected.", "Nie je vybraný žiadny aktívny motocykel."), color = Color.Gray)
+                    Text(tr("No active motorcycle selected.", "Nie je vybraný žiadny aktívny motocykel.", "ยังไม่ได้เลือกรถจักรยานยนต์ที่ใช้งาน"), color = Color.Gray)
                 }
                 return@Scaffold
             }
@@ -109,7 +109,7 @@ fun PartsScreen(viewModel: MainViewModel, navController: NavController) {
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
                     Text(
-                        text = tr("PARTS & MODIFICATIONS SUMMARY", "PREHĽAD DIELOV A ÚPRAV"),
+                        text = tr("PARTS & MODIFICATIONS SUMMARY", "PREHĽAD DIELOV A ÚPRAV", "สรุปอะไหล่และของแต่ง"),
                         color = Color(0xFF6B7A99),
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
@@ -123,16 +123,16 @@ fun PartsScreen(viewModel: MainViewModel, navController: NavController) {
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Column {
-                            Text(tr("INSTALLED PARTS", "NAINŠTALOVANÉ DIELY"), color = Color.Gray, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                            Text(tr("INSTALLED PARTS", "NAINŠTALOVANÉ DIELY", "อะไหล่ที่ติดตั้งแล้ว"), color = Color.Gray, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
                             SegmentedDigitalText(
                                 text = "$totalPartsCount",
-                                unit = tr("ITEMS", "KS"),
+                                unit = tr("ITEMS", "KS", "ชิ้น"),
                                 color = TelemetryIceCyan,
                                 fontSize = 18.sp
                             )
                         }
                         Column(horizontalAlignment = Alignment.End) {
-                            Text(tr("TOTAL INVESTED", "CELKOVÁ INVESTÍCIA"), color = Color.Gray, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                            Text(tr("TOTAL INVESTED", "CELKOVÁ INVESTÍCIA", "ยอดลงทุนรวม"), color = Color.Gray, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
                             SegmentedDigitalText(
                                 text = String.format(java.util.Locale.US, "%,d", totalInvested.toInt()),
                                 unit = currency,
@@ -157,7 +157,8 @@ fun PartsScreen(viewModel: MainViewModel, navController: NavController) {
                     Text(
                         text = tr(
                             "No parts or mods recorded. Tap '+ ADD PART' to add exhaust, tires, sprockets, etc.",
-                            "Zatiaľ žiadne diely ani úpravy. Klepnite na '+ PRIDAŤ DIEL' pre pridanie výfuku, pneumatík, reťaze a pod."
+                            "Zatiaľ žiadne diely ani úpravy. Klepnite na '+ PRIDAŤ DIEL' pre pridanie výfuku, pneumatík, reťaze a pod.",
+                            "ยังไม่มีบันทึกอะไหล่หรือของแต่ง แตะ '+ เพิ่มอะไหล่' เพื่อเพิ่มท่อไอเสีย ยาง สเตอร์ ฯลฯ"
                         ),
                         color = Color.Gray,
                         fontSize = 13.sp
@@ -194,10 +195,10 @@ fun PartsScreen(viewModel: MainViewModel, navController: NavController) {
             onSave = { entity ->
                 if (editingPartLog != null) {
                     viewModel.updatePartLog(entity)
-                    scope.launch { snackbarHostState.showSnackbar(appLang.pick("Part updated", "Diel aktualizovaný")) }
+                    scope.launch { snackbarHostState.showSnackbar(appLang.pick("Part updated", "Diel aktualizovaný", "อัปเดตอะไหล่แล้ว")) }
                 } else {
                     viewModel.addPartLog(entity)
-                    scope.launch { snackbarHostState.showSnackbar(appLang.pick("Part installed and logged", "Diel nainštalovaný a zaznamenaný")) }
+                    scope.launch { snackbarHostState.showSnackbar(appLang.pick("Part installed and logged", "Diel nainštalovaný a zaznamenaný", "บันทึกการติดตั้งอะไหล่แล้ว")) }
                 }
                 showAddEditDialog = false
             }
@@ -210,7 +211,7 @@ fun PartsScreen(viewModel: MainViewModel, navController: NavController) {
             containerColor = TftSurfaceDark,
             title = {
                 Text(
-                    text = tr("Delete Part Log", "Vymazať záznam dielu"),
+                    text = tr("Delete Part Log", "Vymazať záznam dielu", "ลบบันทึกอะไหล่"),
                     color = Color.White,
                     fontWeight = FontWeight.Bold
                 )
@@ -219,7 +220,8 @@ fun PartsScreen(viewModel: MainViewModel, navController: NavController) {
                 Text(
                     text = tr(
                         "Are you sure you want to delete \"${partToDelete.partName}\"? This cannot be undone.",
-                        "Naozaj chcete vymazať diel \"${partToDelete.partName}\"? Túto akciu nemožno vrátiť späť."
+                        "Naozaj chcete vymazať diel \"${partToDelete.partName}\"? Túto akciu nemožno vrátiť späť.",
+                        "คุณแน่ใจหรือไม่ว่าต้องการลบ \"${partToDelete.partName}\"? การดำเนินการนี้ไม่สามารถย้อนกลับได้"
                     ),
                     color = Color.LightGray
                 )
@@ -229,15 +231,15 @@ fun PartsScreen(viewModel: MainViewModel, navController: NavController) {
                     viewModel.deletePartLog(partToDelete.partId)
                     pendingDeletePart = null
                     scope.launch {
-                        snackbarHostState.showSnackbar(appLang.pick("Part log deleted", "Záznam dielu vymazaný"))
+                        snackbarHostState.showSnackbar(appLang.pick("Part log deleted", "Záznam dielu vymazaný", "ลบบันทึกอะไหล่แล้ว"))
                     }
                 }) {
-                    Text(tr("Delete", "Vymazať"), color = RedlineCrimson, fontWeight = FontWeight.Bold)
+                    Text(tr("Delete", "Vymazať", "ลบ"), color = RedlineCrimson, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { pendingDeletePart = null }) {
-                    Text(tr("Cancel", "Zrušiť"), color = Color.Gray)
+                    Text(tr("Cancel", "Zrušiť", "ยกเลิก"), color = Color.Gray)
                 }
             }
         )
@@ -281,7 +283,8 @@ private fun PartLogCard(
                 Text(
                     text = tr(
                         "Installed on ${part.dateIso} at ${part.odometerKm.toInt()} km",
-                        "Namontované ${part.dateIso} pri ${part.odometerKm.toInt()} km"
+                        "Namontované ${part.dateIso} pri ${part.odometerKm.toInt()} km",
+                        "ติดตั้งเมื่อ ${part.dateIso} ที่ ${part.odometerKm.toInt()} กม."
                     ),
                     color = Color(0xFF8E9BB0),
                     fontSize = 11.sp
@@ -309,7 +312,7 @@ private fun PartLogCard(
                 }
                 Spacer(modifier = Modifier.width(4.dp))
                 IconButton(onClick = onDelete) {
-                    Icon(Icons.Default.Delete, contentDescription = tr("Delete", "Vymazať"), tint = RedlineCrimson.copy(alpha = 0.7f), modifier = Modifier.size(20.dp))
+                    Icon(Icons.Default.Delete, contentDescription = tr("Delete", "Vymazať", "ลบ"), tint = RedlineCrimson.copy(alpha = 0.7f), modifier = Modifier.size(20.dp))
                 }
             }
         }
@@ -338,7 +341,7 @@ private fun AddEditPartDialog(
         containerColor = TftSurfaceDark,
         title = {
             Text(
-                text = if (existing != null) tr("Edit Part / Mod", "Upraviť diel / úpravu") else tr("Add Installed Part / Mod", "Pridať namontovaný diel / úpravu"),
+                text = if (existing != null) tr("Edit Part / Mod", "Upraviť diel / úpravu", "แก้ไขอะไหล่ / ของแต่ง") else tr("Add Installed Part / Mod", "Pridať namontovaný diel / úpravu", "เพิ่มอะไหล่ / ของแต่งที่ติดตั้ง"),
                 color = Color.White,
                 fontWeight = FontWeight.Bold
             )
@@ -351,10 +354,10 @@ private fun AddEditPartDialog(
                         partName = it
                         if (showPartNameError && it.isNotBlank()) showPartNameError = false
                     },
-                    label = { Text(tr("Part Name (e.g., Akrapovic Exhaust, DID Chain)", "Názov dielu (napr. Akrapovič výfuk, DID reťaz)")) },
+                    label = { Text(tr("Part Name (e.g., Akrapovic Exhaust, DID Chain)", "Názov dielu (napr. Akrapovič výfuk, DID reťaz)", "ชื่ออะไหล่ (เช่น ท่อ Akrapovic, โซ่ DID)")) },
                     isError = showPartNameError,
                     supportingText = if (showPartNameError) {
-                        { Text(tr("Part name is required", "Názov dielu je povinný"), color = RedlineCrimson, fontSize = 11.sp) }
+                        { Text(tr("Part name is required", "Názov dielu je povinný", "กรุณาระบุชื่ออะไหล่"), color = RedlineCrimson, fontSize = 11.sp) }
                     } else null,
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = RacingAmberPrimary,
@@ -370,7 +373,7 @@ private fun AddEditPartDialog(
                     OutlinedTextField(
                         value = brand,
                         onValueChange = { brand = it },
-                        label = { Text(tr("Brand / OEM", "Značka / OEM")) },
+                        label = { Text(tr("Brand / OEM", "Značka / OEM", "ยี่ห้อ / OEM")) },
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = RacingAmberPrimary,
                             unfocusedBorderColor = TitaniumBorder,
@@ -382,7 +385,7 @@ private fun AddEditPartDialog(
                     OutlinedTextField(
                         value = partNumber,
                         onValueChange = { partNumber = it },
-                        label = { Text(tr("Part #", "Kód dielu #")) },
+                        label = { Text(tr("Part #", "Kód dielu #", "รหัสอะไหล่ #")) },
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = RacingAmberPrimary,
                             unfocusedBorderColor = TitaniumBorder,
@@ -397,7 +400,7 @@ private fun AddEditPartDialog(
                     OutlinedTextField(
                         value = costText,
                         onValueChange = { costText = it },
-                        label = { Text(tr("Cost ($currency)", "Cena ($currency)")) },
+                        label = { Text(tr("Cost ($currency)", "Cena ($currency)", "ราคา ($currency)")) },
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = RacingAmberPrimary,
                             unfocusedBorderColor = TitaniumBorder,
@@ -409,7 +412,7 @@ private fun AddEditPartDialog(
                     OutlinedTextField(
                         value = odoText,
                         onValueChange = { odoText = it },
-                        label = { Text(tr("Odo (km)", "Tachometer (km)")) },
+                        label = { Text(tr("Odo (km)", "Tachometer (km)", "เลขไมล์ (กม.)")) },
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = RacingAmberPrimary,
                             unfocusedBorderColor = TitaniumBorder,
@@ -423,7 +426,7 @@ private fun AddEditPartDialog(
                 OutlinedTextField(
                     value = dateIso,
                     onValueChange = { dateIso = it },
-                    label = { Text(tr("Date (YYYY-MM-DD)", "Dátum (RRRR-MM-DD)")) },
+                    label = { Text(tr("Date (YYYY-MM-DD)", "Dátum (RRRR-MM-DD)", "วันที่ (YYYY-MM-DD)")) },
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = RacingAmberPrimary,
                         unfocusedBorderColor = TitaniumBorder,
@@ -436,7 +439,7 @@ private fun AddEditPartDialog(
                 OutlinedTextField(
                     value = notes,
                     onValueChange = { notes = it },
-                    label = { Text(tr("Notes / Tightening Torque (Nm)", "Poznámky / Uťahovací moment (Nm)")) },
+                    label = { Text(tr("Notes / Tightening Torque (Nm)", "Poznámky / Uťahovací moment (Nm)", "หมายเหตุ / ค่าแรงขัน (Nm)")) },
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = RacingAmberPrimary,
                         unfocusedBorderColor = TitaniumBorder,
@@ -471,11 +474,11 @@ private fun AddEditPartDialog(
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = RacingAmberPrimary)
             ) {
-                Text(tr("Save Part", "Uložiť diel"), fontWeight = FontWeight.Bold)
+                Text(tr("Save Part", "Uložiť diel", "บันทึกอะไหล่"), fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(tr("Cancel", "Zrušiť"), color = Color.Gray) }
+            TextButton(onClick = onDismiss) { Text(tr("Cancel", "Zrušiť", "ยกเลิก"), color = Color.Gray) }
         }
     )
 }

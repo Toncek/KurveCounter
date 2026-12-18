@@ -77,10 +77,10 @@
     <string name="nav_search_this_area">ค้นหาในพื้นที่นี้</string>
     <string name="nav_show_list">รายการ</string>
     <string name="nav_show_map">แผนที่</string>
-    <string name="nav_terrain_road">ถนนหลัก</string>
-    <string name="nav_terrain_paved">ทางลาดยาง</string>
-    <string name="nav_terrain_unpaved">ทางลูกรัง</string>
-    <string name="nav_terrain_enduro">ออฟโรด (OffRoad)</string>
+    <string name="nav_terrain_road">ถนนชั้น 1</string>
+    <string name="nav_terrain_paved">ถนนชั้น 2–3</string>
+    <string name="nav_terrain_unpaved">ถนนชั้น 4–5</string>
+    <string name="nav_terrain_enduro">Enduro</string>
     <string name="nav_bike_types_title">ประเภทรถมอเตอร์ไซค์ (เลือกได้หลายแบบ)</string>
     <string name="nav_strict_road_badge" formatted="false">ถนน 100%</string>
     <string name="nav_longer_scenic_badge">ไกลขึ้น +%1$s</string>

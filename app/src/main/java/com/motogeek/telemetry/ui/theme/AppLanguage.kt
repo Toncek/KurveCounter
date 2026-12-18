@@ -23,6 +23,10 @@ enum class AppLang(
     SK("sk", "SK", "Slovenčina", "Slovak", "Slovenčina", "🇸🇰", "sk-SK", "Slovak (Slovenčina)"),
     TH("th", "TH", "ไทย", "Thai", "ไทย (Thai)", "🇹🇭", "th-TH", "Thai (ภาษาไทย)");
 
+    @Deprecated(
+        message = "Use 3-argument pick(en, sk, th) so Thai localization is not skipped.",
+        replaceWith = ReplaceWith("pick(en, sk, th)")
+    )
     fun pick(en: String, sk: String): String = if (this == SK) sk else en
 
     fun pick(en: String, sk: String, th: String): String = when (this) {
@@ -55,6 +59,10 @@ enum class AppLang(
 
 val LocalAppLang = compositionLocalOf { AppLang.EN }
 
+@Deprecated(
+    message = "Use 3-argument tr(en, sk, th) so Thai localization is not skipped.",
+    replaceWith = ReplaceWith("tr(en, sk, th)")
+)
 @Composable
 fun tr(en: String, sk: String): String = LocalAppLang.current.pick(en, sk)
 

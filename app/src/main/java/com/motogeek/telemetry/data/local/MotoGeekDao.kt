@@ -66,6 +66,15 @@ interface MotoGeekDao {
     @Query("DELETE FROM ride_sessions WHERE rideId = :rideId")
     suspend fun deleteRideSession(rideId: Long)
 
+    @Query("SELECT rideId FROM ride_sessions WHERE endTimeEpochMs IS NOT NULL AND endTimeEpochMs > 0 AND (avgSpeedKmh < 1.0 OR avgSpeedKmh != avgSpeedKmh)")
+    suspend fun getZeroAvgSpeedFinishedRideIds(): List<Long>
+
+    @Query("DELETE FROM telemetry_track_points WHERE rideId = :rideId")
+    suspend fun deleteTrackPointsForRide(rideId: Long)
+
+    @Query("DELETE FROM corner_events WHERE rideId = :rideId")
+    suspend fun deleteCornerEventsForRide(rideId: Long)
+
     @Query("UPDATE ride_sessions SET name = :name, notes = :notes WHERE rideId = :rideId")
     suspend fun updateRideSessionDetails(rideId: Long, name: String?, notes: String?)
 
@@ -83,6 +92,9 @@ interface MotoGeekDao {
 
     @Query("SELECT * FROM telemetry_track_points WHERE rideId = :rideId ORDER BY timestampMs ASC")
     suspend fun getTelemetryTrackPointsListForRide(rideId: Long): List<TelemetryTrackPointEntity>
+
+    @Query("SELECT * FROM telemetry_track_points WHERE timestampMs BETWEEN :startMs AND :endMs ORDER BY timestampMs ASC")
+    suspend fun getTrackPointsInTimeRange(startMs: Long, endMs: Long): List<TelemetryTrackPointEntity>
 
     @Query("SELECT * FROM corner_events WHERE rideId = :rideId ORDER BY sequenceNumber ASC")
     suspend fun getCornerEventsListForRide(rideId: Long): List<CornerEventEntity>

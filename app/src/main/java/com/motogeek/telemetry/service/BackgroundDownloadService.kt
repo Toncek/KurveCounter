@@ -19,6 +19,7 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.motogeek.telemetry.MainActivity
 import com.motogeek.telemetry.R
+import com.motogeek.telemetry.ui.theme.AppLang
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -79,8 +80,14 @@ class BackgroundDownloadService : Service() {
             hasEnteredForeground = true
             acquireBackgroundLocks()
         } catch (_: Exception) {
-            val isSk = TelemetryPreferences(applicationContext).appLanguageCode.equals("sk", ignoreCase = true)
-            cancelJobsInternal(if (isSk) "Nepodarilo sa spustiť službu na pozadí." else "Failed to start background service.")
+            val lang = currentLang(applicationContext)
+            cancelJobsInternal(
+                lang.pick(
+                    "Failed to start background service.",
+                    "Nepodarilo sa spustiť službu na pozadí.",
+                    "ไม่สามารถเริ่มบริการพื้นหลังได้"
+                )
+            )
             releaseBackgroundLocks()
             hasEnteredForeground = false
             stopSelf(startId)
@@ -101,12 +108,12 @@ class BackgroundDownloadService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
             super.onTimeout(startId, fgsType)
         }
-        val isSk = TelemetryPreferences(applicationContext).appLanguageCode.equals("sk", ignoreCase = true)
-        val timeoutMsg = if (isSk) {
-            "Časový limit sťahovania na pozadí vypršal."
-        } else {
-            "Background download time limit reached."
-        }
+        val lang = currentLang(applicationContext)
+        val timeoutMsg = lang.pick(
+            "Background download time limit reached.",
+            "Časový limit sťahovania na pozadí vypršal.",
+            "หมดเวลาการดาวน์โหลดในพื้นหลังแล้ว"
+        )
         cancelJobsInternal(timeoutMsg)
         releaseBackgroundLocks()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
@@ -218,6 +225,9 @@ class BackgroundDownloadService : Service() {
         private val _summary = MutableStateFlow(BackgroundDownloadSummary())
         val summary: StateFlow<BackgroundDownloadSummary> = _summary.asStateFlow()
 
+        private fun currentLang(context: Context): AppLang =
+            AppLang.fromCode(TelemetryPreferences(context.applicationContext).appLanguageCode)
+
         fun enqueue(
             context: Context,
             taskId: String,
@@ -225,10 +235,10 @@ class BackgroundDownloadService : Service() {
             block: suspend (updateProgress: (Float, String) -> Unit) -> Unit
         ): Boolean {
             val appCtx = context.applicationContext
-            val isSk = TelemetryPreferences(appCtx).appLanguageCode.equals("sk", ignoreCase = true)
+            val lang = currentLang(appCtx)
             val policy = NetworkPolicyGuard.checkDownloadAllowed(appCtx)
             if (policy != NetworkCheckResult.ALLOWED) {
-                val msg = NetworkPolicyGuard.blockMessage(policy, isSk)
+                val msg = NetworkPolicyGuard.blockMessage(policy, lang)
                 _summary.update { it.copy(lastMessage = msg) }
                 return false
             }
@@ -248,11 +258,11 @@ class BackgroundDownloadService : Service() {
                         }
                         maybeNotifyProgress(appCtx)
                     }
-                    finalMessage = if (isSk) "$title: dokončené" else "$title: completed"
+                    finalMessage = lang.pick("$title: completed", "$title: dokončené", "$title: เสร็จสมบูรณ์")
                 } catch (_: CancellationException) {
-                    finalMessage = if (isSk) "$title: zrušené" else "$title: cancelled"
+                    finalMessage = lang.pick("$title: cancelled", "$title: zrušené", "$title: ยกเลิกแล้ว")
                 } catch (e: Exception) {
-                    val detail = e.message?.takeIf { it.isNotBlank() } ?: (if (isSk) "chyba" else "error")
+                    val detail = e.message?.takeIf { it.isNotBlank() } ?: lang.pick("error", "chyba", "ข้อผิดพลาด")
                     finalMessage = "$title: $detail"
                 } finally {
                     var shouldStop = false
@@ -278,7 +288,11 @@ class BackgroundDownloadService : Service() {
                     alreadyActive = true
                     _summary.update { prev ->
                         prev.copy(
-                            lastMessage = if (isSk) "$title: už sa sťahuje" else "$title: already downloading"
+                            lastMessage = lang.pick(
+                                "$title: already downloading",
+                                "$title: už sa sťahuje",
+                                "$title: กำลังดาวน์โหลดอยู่แล้ว"
+                            )
                         )
                     }
                 } else {
@@ -294,7 +308,11 @@ class BackgroundDownloadService : Service() {
             }
 
             if (!startForegroundServiceSafe(appCtx, title)) {
-                val failMsg = if (isSk) "$title: nepodarilo sa spustiť službu na pozadí" else "$title: failed to start background service"
+                val failMsg = lang.pick(
+                    "$title: failed to start background service",
+                    "$title: nepodarilo sa spustiť službu na pozadí",
+                    "$title: ไม่สามารถเริ่มบริการพื้นหลังได้"
+                )
                 var shouldStop = false
                 synchronized(stateLock) {
                     if (activeJobs[taskId] === job) {
@@ -316,8 +334,14 @@ class BackgroundDownloadService : Service() {
 
         fun cancelAll(context: Context) {
             val appCtx = context.applicationContext
-            val isSk = TelemetryPreferences(appCtx).appLanguageCode.equals("sk", ignoreCase = true)
-            cancelJobsInternal(if (isSk) "Sťahovanie bolo zrušené." else "Downloads cancelled.")
+            val lang = currentLang(appCtx)
+            cancelJobsInternal(
+                lang.pick(
+                    "Downloads cancelled.",
+                    "Sťahovanie bolo zrušené.",
+                    "ยกเลิกการดาวน์โหลดแล้ว"
+                )
+            )
             stopServiceIfIdle()
         }
 
@@ -391,10 +415,14 @@ class BackgroundDownloadService : Service() {
         }
 
         private fun ensureNotificationChannel(context: Context) {
-            val isSk = TelemetryPreferences(context).appLanguageCode.equals("sk", ignoreCase = true)
+            val lang = currentLang(context)
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                if (isSk) "Sťahovanie máp a POI na pozadí" else "Background Map & POI Downloads",
+                lang.pick(
+                    "Background Map & POI Downloads",
+                    "Sťahovanie máp a POI na pozadí",
+                    "ดาวน์โหลดแผนที่และสถานที่ในพื้นหลัง"
+                ),
                 NotificationManager.IMPORTANCE_LOW
             )
             val manager = context.getSystemService(NotificationManager::class.java)
@@ -402,11 +430,15 @@ class BackgroundDownloadService : Service() {
         }
 
         private fun buildNotification(context: Context, summary: BackgroundDownloadSummary): Notification {
-            val isSk = TelemetryPreferences(context).appLanguageCode.equals("sk", ignoreCase = true)
-            val baseTitle = if (isSk) "Sťahovanie na pozadí" else "Background Downloads"
+            val lang = currentLang(context)
+            val baseTitle = lang.pick(
+                "Background Downloads",
+                "Sťahovanie na pozadí",
+                "การดาวน์โหลดในพื้นหลัง"
+            )
             val title = if (summary.activeCount > 1) "$baseTitle (${summary.activeCount})" else baseTitle
             val body = summary.statusText.ifBlank {
-                if (isSk) "Pripravujem sťahovanie…" else "Preparing download…"
+                lang.pick("Preparing download…", "Pripravujem sťahovanie…", "กำลังเตรียมดาวน์โหลด…")
             }
             val pct = (summary.progressFraction * 100f).toInt().coerceIn(0, 100)
             val indeterminate = summary.activeCount > 0 && summary.progressFraction <= 0f

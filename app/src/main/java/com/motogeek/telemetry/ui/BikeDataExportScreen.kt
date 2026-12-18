@@ -54,19 +54,30 @@ fun BikeDataExportScreen(viewModel: MainViewModel, navController: NavController)
                 if (res.isSuccess) {
                     val imported = res.getOrNull()
                     val msg = if (imported != null) {
+                        val rideLabel = imported.name ?: appLang.pick(
+                            "Ride #${imported.rideId}",
+                            "Jazda #${imported.rideId}",
+                            "การขี่ #${imported.rideId}"
+                        )
                         appLang.pick(
-                            "Imported GPX: ${imported.name ?: "Ride #${imported.rideId}"}",
-                            "GPX importované: ${imported.name ?: "Jazda #${imported.rideId}"}"
+                            "Imported GPX: $rideLabel",
+                            "GPX importované: $rideLabel",
+                            "นำเข้า GPX แล้ว: $rideLabel"
                         )
                     } else {
-                        appLang.pick("GPX track imported successfully", "GPX stopa úspešne importovaná")
+                        appLang.pick(
+                            "GPX track imported successfully",
+                            "GPX stopa úspešne importovaná",
+                            "นำเข้าเส้นทาง GPX สำเร็จแล้ว"
+                        )
                     }
                     snackbarHostState.showSnackbar(msg)
                 } else {
                     snackbarHostState.showSnackbar(
                         appLang.pick(
                             "GPX import failed: ${res.exceptionOrNull()?.message}",
-                            "Import GPX zlyhal: ${res.exceptionOrNull()?.message}"
+                            "Import GPX zlyhal: ${res.exceptionOrNull()?.message}",
+                            "นำเข้า GPX ไม่สำเร็จ: ${res.exceptionOrNull()?.message}"
                         )
                     )
                 }
@@ -83,13 +94,14 @@ fun BikeDataExportScreen(viewModel: MainViewModel, navController: NavController)
                 val res = viewModel.importExportManager.exportRideAsGpx(uri, ride.rideId)
                 if (res.isSuccess) {
                     snackbarHostState.showSnackbar(
-                        appLang.pick("GPX saved successfully", "GPX súbor bol úspešne uložený")
+                        appLang.pick("GPX saved successfully", "GPX súbor bol úspešne uložený", "บันทึกไฟล์ GPX สำเร็จแล้ว")
                     )
                 } else {
                     snackbarHostState.showSnackbar(
                         appLang.pick(
                             "GPX save failed: ${res.exceptionOrNull()?.message}",
-                            "Uloženie GPX zlyhalo: ${res.exceptionOrNull()?.message}"
+                            "Uloženie GPX zlyhalo: ${res.exceptionOrNull()?.message}",
+                            "บันทึก GPX ไม่สำเร็จ: ${res.exceptionOrNull()?.message}"
                         )
                     )
                 }
@@ -106,13 +118,14 @@ fun BikeDataExportScreen(viewModel: MainViewModel, navController: NavController)
                 val res = viewModel.importExportManager.exportRideAsCsv(uri, ride.rideId)
                 if (res.isSuccess) {
                     snackbarHostState.showSnackbar(
-                        appLang.pick("CSV saved successfully", "CSV súbor bol úspešne uložený")
+                        appLang.pick("CSV saved successfully", "CSV súbor bol úspešne uložený", "บันทึกไฟล์ CSV สำเร็จแล้ว")
                     )
                 } else {
                     snackbarHostState.showSnackbar(
                         appLang.pick(
                             "CSV save failed: ${res.exceptionOrNull()?.message}",
-                            "Uloženie CSV zlyhalo: ${res.exceptionOrNull()?.message}"
+                            "Uloženie CSV zlyhalo: ${res.exceptionOrNull()?.message}",
+                            "บันทึก CSV ไม่สำเร็จ: ${res.exceptionOrNull()?.message}"
                         )
                     )
                 }
@@ -126,7 +139,7 @@ fun BikeDataExportScreen(viewModel: MainViewModel, navController: NavController)
             TopAppBar(
                 title = {
                     Text(
-                        text = tr("Digital Service Book & Export", "Digitálna servisná knižka & export"),
+                        text = tr("Digital Service Book & Export", "Digitálna servisná knižka & export", "สมุดบันทึกบริการดิจิทัล & ส่งออก"),
                         color = Color.White,
                         fontWeight = FontWeight.Bold,
                         fontSize = 18.sp
@@ -138,7 +151,7 @@ fun BikeDataExportScreen(viewModel: MainViewModel, navController: NavController)
                             navController.navigate("home")
                         }
                     }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = tr("Back", "Späť"), tint = RacingAmberPrimary)
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = tr("Back", "Späť", "ย้อนกลับ"), tint = RacingAmberPrimary)
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = CarbonObsidianBg)
@@ -165,7 +178,7 @@ fun BikeDataExportScreen(viewModel: MainViewModel, navController: NavController)
 
             if (activeBike == null) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(tr("No motorcycle selected.", "Nie je vybraný motocykel."), color = Color.Gray)
+                    Text(tr("No motorcycle selected.", "Nie je vybraný motocykel.", "ยังไม่ได้เลือกรถจักรยานยนต์"), color = Color.Gray)
                 }
                 return@Scaffold
             }
@@ -181,7 +194,7 @@ fun BikeDataExportScreen(viewModel: MainViewModel, navController: NavController)
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
-                        text = tr("OFFICIAL GARAGE EXPORTS", "OFICIÁLNE EXPORTY GARÁŽE"),
+                        text = tr("OFFICIAL GARAGE EXPORTS", "OFICIÁLNE EXPORTY GARÁŽE", "การส่งออกข้อมูลโรงรถอย่างเป็นทางการ"),
                         color = Color(0xFF6B7A99),
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
@@ -199,7 +212,8 @@ fun BikeDataExportScreen(viewModel: MainViewModel, navController: NavController)
                                     snackbarHostState.showSnackbar(
                                         appLang.pick(
                                             "Export failed: ${res.exceptionOrNull()?.message}",
-                                            "Export zlyhal: ${res.exceptionOrNull()?.message}"
+                                            "Export zlyhal: ${res.exceptionOrNull()?.message}",
+                                            "ส่งออกไม่สำเร็จ: ${res.exceptionOrNull()?.message}"
                                         )
                                     )
                                 }
@@ -212,7 +226,7 @@ fun BikeDataExportScreen(viewModel: MainViewModel, navController: NavController)
                         Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            tr("Share Digital Service Book (HTML Report)", "Zdieľať servisnú knižku (HTML report)"),
+                            tr("Share Digital Service Book (HTML Report)", "Zdieľať servisnú knižku (HTML report)", "แชร์สมุดบันทึกบริการดิจิทัล (รายงาน HTML)"),
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -228,7 +242,8 @@ fun BikeDataExportScreen(viewModel: MainViewModel, navController: NavController)
                                     snackbarHostState.showSnackbar(
                                         appLang.pick(
                                             "Export failed: ${res.exceptionOrNull()?.message}",
-                                            "Export zlyhal: ${res.exceptionOrNull()?.message}"
+                                            "Export zlyhal: ${res.exceptionOrNull()?.message}",
+                                            "ส่งออกไม่สำเร็จ: ${res.exceptionOrNull()?.message}"
                                         )
                                     )
                                 }
@@ -241,7 +256,7 @@ fun BikeDataExportScreen(viewModel: MainViewModel, navController: NavController)
                         Icon(Icons.Default.TableChart, contentDescription = null, tint = TelemetryIceCyan, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            tr("Export Fuel, Parts & Service Logs (CSV)", "Exportovať servis, diely & tankovanie (CSV)"),
+                            tr("Export Fuel, Parts & Service Logs (CSV)", "Exportovať servis, diely & tankovanie (CSV)", "ส่งออกประวัติเชื้อเพลิง อะไหล่ และบริการ (CSV)"),
                             color = Color.White,
                             fontWeight = FontWeight.Bold
                         )
@@ -258,7 +273,7 @@ fun BikeDataExportScreen(viewModel: MainViewModel, navController: NavController)
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = tr("RECORDED RIDE SESSIONS (${rides.size})", "ZÁZNAMY JÁZD (${rides.size})"),
+                    text = tr("RECORDED RIDE SESSIONS (${rides.size})", "ZÁZNAMY JÁZD (${rides.size})", "บันทึกการขี่ที่บันทึกไว้ (${rides.size})"),
                     color = Color(0xFF6B7A99),
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
@@ -276,7 +291,7 @@ fun BikeDataExportScreen(viewModel: MainViewModel, navController: NavController)
                 ) {
                     Icon(Icons.Default.FileUpload, contentDescription = null, tint = TelemetryIceCyan, modifier = Modifier.size(14.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text(tr("Import .GPX", "Importovať .GPX"), color = TelemetryIceCyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text(tr("Import .GPX", "Importovať .GPX", "นำเข้า .GPX"), color = TelemetryIceCyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
             }
 
@@ -287,7 +302,7 @@ fun BikeDataExportScreen(viewModel: MainViewModel, navController: NavController)
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
-                            tr("No recorded rides yet. Record a ride in Live Cockpit first.", "Zatiaľ žiadne záznamy jázd. Najprv nahrajte jazdu v Kokpite."),
+                            tr("No recorded rides yet. Record a ride in Live Cockpit first.", "Zatiaľ žiadne záznamy jázd. Najprv nahrajte jazdu v Kokpite.", "ยังไม่มีบันทึกการขี่ กรุณาบันทึกการขี่ในหน้าค็อกพิตก่อน"),
                             color = Color.Gray,
                             fontSize = 13.sp
                         )
@@ -300,7 +315,7 @@ fun BikeDataExportScreen(viewModel: MainViewModel, navController: NavController)
                         ) {
                             Icon(Icons.Default.FileUpload, contentDescription = null, tint = RacingAmberPrimary)
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(tr("Import GPX Track", "Importovať GPX stopu"), color = RacingAmberPrimary)
+                            Text(tr("Import GPX Track", "Importovať GPX stopu", "นำเข้าเส้นทาง GPX"), color = RacingAmberPrimary)
                         }
                     }
                 }
@@ -323,7 +338,8 @@ fun BikeDataExportScreen(viewModel: MainViewModel, navController: NavController)
                                         snackbarHostState.showSnackbar(
                                             appLang.pick(
                                                 "GPX share failed: ${res.exceptionOrNull()?.message}",
-                                                "Zdieľanie GPX zlyhalo: ${res.exceptionOrNull()?.message}"
+                                                "Zdieľanie GPX zlyhalo: ${res.exceptionOrNull()?.message}",
+                                                "แชร์ GPX ไม่สำเร็จ: ${res.exceptionOrNull()?.message}"
                                             )
                                         )
                                     }
@@ -340,7 +356,8 @@ fun BikeDataExportScreen(viewModel: MainViewModel, navController: NavController)
                                         snackbarHostState.showSnackbar(
                                             appLang.pick(
                                                 "CSV share failed: ${res.exceptionOrNull()?.message}",
-                                                "Zdieľanie CSV zlyhalo: ${res.exceptionOrNull()?.message}"
+                                                "Zdieľanie CSV zlyhalo: ${res.exceptionOrNull()?.message}",
+                                                "แชร์ CSV ไม่สำเร็จ: ${res.exceptionOrNull()?.message}"
                                             )
                                         )
                                     }
@@ -389,7 +406,7 @@ private fun RideExportCard(
                         fontSize = 15.sp
                     )
                     Text(
-                        text = "$dateStr • ${String.format(java.util.Locale.US, "%.1f", ride.distanceKm)} km • ${ride.avgSpeedKmh.toInt()} km/h ${tr("avg", "priemer")}",
+                        text = "$dateStr • ${String.format(java.util.Locale.US, "%.1f", ride.distanceKm)} km • ${ride.avgSpeedKmh.toInt()} km/h ${tr("avg", "priemer", "เฉลี่ย")}",
                         color = Color.Gray,
                         fontSize = 11.sp
                     )
@@ -425,7 +442,7 @@ private fun RideExportCard(
                 ) {
                     Icon(Icons.Default.Download, contentDescription = null, tint = ApexEmeraldGreen, modifier = Modifier.size(14.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text(tr("Save GPX", "Uložiť GPX"), color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text(tr("Save GPX", "Uložiť GPX", "บันทึก GPX"), color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
 
                 OutlinedButton(
@@ -437,7 +454,7 @@ private fun RideExportCard(
                 ) {
                     Icon(Icons.Default.ShareLocation, contentDescription = null, tint = ApexEmeraldGreen, modifier = Modifier.size(14.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text(tr("Share GPX", "Zdieľať GPX"), color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text(tr("Share GPX", "Zdieľať GPX", "แชร์ GPX"), color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
             }
 
@@ -456,7 +473,7 @@ private fun RideExportCard(
                 ) {
                     Icon(Icons.Default.Download, contentDescription = null, tint = RacingAmberPrimary, modifier = Modifier.size(14.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text(tr("Save CSV", "Uložiť CSV"), color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text(tr("Save CSV", "Uložiť CSV", "บันทึก CSV"), color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
 
                 OutlinedButton(
@@ -468,7 +485,7 @@ private fun RideExportCard(
                 ) {
                     Icon(Icons.Default.Videocam, contentDescription = null, tint = RacingAmberPrimary, modifier = Modifier.size(14.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text(tr("Share CSV", "Zdieľať CSV"), color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text(tr("Share CSV", "Zdieľať CSV", "แชร์ CSV"), color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }

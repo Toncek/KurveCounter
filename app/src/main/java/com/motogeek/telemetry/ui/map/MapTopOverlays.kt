@@ -845,7 +845,7 @@ internal fun BoxScope.MapTopOverlays(
                                                     onClick = { actions.onQuickAddStop(poi, StopInsertStrategy.OPTIMAL_DETOUR) },
                                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                                                 ) {
-                                                    Text("+ Stop", color = overlayPalette.accentAmber, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                                                    Text(tr("+ Stop", "+ Zastávka", "+ จุดแวะ"), color = overlayPalette.accentAmber, fontWeight = FontWeight.Bold, fontSize = 11.sp)
                                                 }
                                             } else {
                                                 Icon(Icons.Default.Navigation, contentDescription = null, tint = overlayPalette.accentEmerald, modifier = Modifier.size(20.dp))
@@ -903,8 +903,14 @@ internal fun BoxScope.MapTopOverlays(
             val summary = buildList {
                 bleState.frontTpms?.let { add("F ${UnitFormatter.formatPressureFromPsi(it.pressurePsi, state.pressureUnit)}") }
                 bleState.rearTpms?.let { add("R ${UnitFormatter.formatPressureFromPsi(it.pressurePsi, state.pressureUnit)}") }
+                bleState.obd2?.estimatedGear?.let { add(if (it == "N") "N" else "G$it") }
+                bleState.obd2?.engineRpm?.let { add("$it RPM") }
                 bleState.obd2?.coolantTempC?.let { add(UnitFormatter.formatTemperature(it, state.temperatureUnit)) }
-                bleState.obd2?.batteryVoltageV?.let { add("${String.format(java.util.Locale.US, "%.1f", it)}V") }
+                (bleState.obd2?.batteryVoltageV ?: bleState.obd2?.controlModuleVoltageV)?.let {
+                    add("${String.format(java.util.Locale.US, "%.1f", it)}V")
+                }
+                bleState.obd2?.throttlePct?.let { add("THR ${it.roundToInt()}%") }
+                if (bleState.obd2?.milOn == true) add("MIL")
             }.joinToString(" • ")
             Surface(color = CarbonObsidianBg.copy(alpha = 0.85f), border = BorderStroke(1.dp, TelemetryIceCyan), shape = RoundedCornerShape(8.dp)) {
                 Text("BLE: $summary", color = TelemetryIceCyan, fontSize = 10.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))

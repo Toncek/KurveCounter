@@ -4,6 +4,7 @@ import androidx.room.withTransaction
 import com.motogeek.telemetry.domain.maintenance.ServiceTaskDeduplicator
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import java.io.File
 
 class MotoGeekRepository(
     val dao: MotoGeekDao,
@@ -67,7 +68,32 @@ class MotoGeekRepository(
     suspend fun getRideSessionById(rideId: Long): RideSessionEntity? = dao.getRideSessionById(rideId)
 
     suspend fun deleteRideSession(rideId: Long) {
-        dao.deleteRideSession(rideId)
+        runInTransaction {
+            dao.deleteTrackPointsForRide(rideId)
+            dao.deleteCornerEventsForRide(rideId)
+            dao.deleteRideSession(rideId)
+        }
+    }
+
+    suspend fun purgeZeroAvgSpeedRides(gpxDir: File? = null): Int {
+        val rideIds = dao.getZeroAvgSpeedFinishedRideIds()
+        if (rideIds.isEmpty()) return 0
+        for (rideId in rideIds) {
+            deleteRideSession(rideId)
+            deleteRideGpxFiles(gpxDir, rideId)
+        }
+        return rideIds.size
+    }
+
+    private fun deleteRideGpxFiles(gpxDir: File?, rideId: Long) {
+        if (gpxDir == null || !gpxDir.exists() || !gpxDir.isDirectory) return
+        val exactName = "ride_${rideId}.gpx"
+        val prefix = "ride_${rideId}_"
+        gpxDir.listFiles { file ->
+            file.isFile && (file.name == exactName || (file.name.startsWith(prefix) && file.name.endsWith(".gpx")))
+        }?.forEach { file ->
+            runCatching { file.delete() }
+        }
     }
 
     suspend fun updateRideSessionDetails(rideId: Long, name: String?, notes: String?) {

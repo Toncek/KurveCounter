@@ -25,6 +25,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.motogeek.telemetry.MainActivity
 import com.motogeek.telemetry.R
+import com.motogeek.telemetry.domain.ble.BleTelemetryManager
 import java.util.concurrent.Executor
 
 data class PairedBtDeviceInfo(
@@ -185,6 +186,7 @@ class BluetoothConnectionReceiver : BroadcastReceiver() {
         }
         val address = try { device?.address } catch (_: SecurityException) { null }
         val name = try { device?.name } catch (_: SecurityException) { null }
+        BleTelemetryManager.notifyGlobalBluetoothConnected(name, address)
         BluetoothAutoStartManager.handleBluetoothDeviceConnected(context, name, address)
     }
 }

@@ -6,11 +6,14 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.database.ContentObserver
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
+import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.util.LruCache
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
@@ -76,6 +79,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.navigation.NavController
+import com.motogeek.telemetry.BuildConfig
 import com.motogeek.telemetry.R
 import com.motogeek.telemetry.data.local.NavWaypointState
 import com.motogeek.telemetry.data.local.SavedWaypointEntity
@@ -105,6 +109,9 @@ import com.motogeek.telemetry.domain.routing.BorderCrossingAnalysis
 import com.motogeek.telemetry.domain.routing.BrouterSegmentManager
 import com.motogeek.telemetry.domain.routing.ComputedRoute
 import com.motogeek.telemetry.domain.routing.GeoUtils
+import com.motogeek.telemetry.domain.routing.MapRoutePreviewSession
+import com.motogeek.telemetry.domain.routing.MapTripPlanningBackAction
+import com.motogeek.telemetry.domain.routing.MapTripPlanningBackPolicy
 import com.motogeek.telemetry.domain.routing.MotorbikeType
 import com.motogeek.telemetry.domain.routing.PlannedRoute
 import com.motogeek.telemetry.domain.routing.PreferredRoadHelper
@@ -127,6 +134,7 @@ import com.motogeek.telemetry.domain.routing.SavedRouteHelper
 import com.motogeek.telemetry.domain.telemetry.GpxTelemetryCodec
 import com.motogeek.telemetry.service.BackgroundDownloadService
 import com.motogeek.telemetry.service.DistanceUnit
+import com.motogeek.telemetry.service.NetworkCheckResult
 import com.motogeek.telemetry.service.NetworkPolicyGuard
 import com.motogeek.telemetry.service.TelemetryPreferences
 import com.motogeek.telemetry.service.UnitFormatter
@@ -201,7 +209,6 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val appLang = LocalAppLang.current
-    val isSk = appLang == AppLang.SK
     val configuration = LocalConfiguration.current
     val windowSizeClass = activity?.let { runCatching { calculateWindowSizeClass(it) }.getOrNull() }
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE ||
@@ -222,7 +229,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
         TelemetryPreferences.parsePreferredRoads(settings.preferredRoadsJson)
     }
 
-    var is3dFollow by remember { mutableStateOf(false) }
+    var is3dFollow by remember { mutableStateOf(navState.isNavigating) }
     // Map must NOT always center: start in free-pan unless actively navigating; drop immediately on gesture!
     var followUser by remember { mutableStateOf(navState.isNavigating) }
     var showRoadbookPanel by remember { mutableStateOf(false) }
@@ -235,12 +242,45 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
     var showPreferredRoadsSheet by remember { mutableStateOf(false) }
     var saveRouteDraft by remember { mutableStateOf<SaveRouteDraft?>(null) }
     var isSavingPreferredRoad by remember { mutableStateOf(false) }
-    var puzzleModeEnabled by remember { mutableStateOf(false) }
-    var puzzleState by remember { mutableStateOf<PuzzleState?>(null) }
+    val initialPreviewSession = remember { viewModel.mapRoutePreviewSession.value }
+    var puzzleModeEnabled by remember { mutableStateOf(initialPreviewSession.puzzleModeEnabled) }
+    var puzzleState by remember { mutableStateOf(initialPreviewSession.puzzleState) }
+    var puzzleWorkJob by remember { mutableStateOf<Job?>(null) }
     var showInNavSearch by remember { mutableStateOf(false) }
     var poiInitialQuery by remember { mutableStateOf("fuel") }
     var cameraCommand by remember { mutableStateOf<MapCameraCommand?>(null) }
     var mapBearingDeg by remember { mutableDoubleStateOf(0.0) }
+    var dvrThermalHot by remember { mutableStateOf(false) }
+
+    if (BuildConfig.IS_DVR_LAUNCHER) {
+        DisposableEffect(context) {
+            val cr = context.contentResolver
+            val readHot = {
+                runCatching {
+                    Settings.Global.getInt(cr, "cpu_temperature_status", 0) > 0
+                }.getOrDefault(false)
+            }
+            dvrThermalHot = readHot()
+            val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+                override fun onChange(selfChange: Boolean) {
+                    dvrThermalHot = readHot()
+                }
+            }
+            val uri = Settings.Global.getUriFor("cpu_temperature_status")
+            runCatching { cr.registerContentObserver(uri, false, observer) }
+            onDispose {
+                runCatching { cr.unregisterContentObserver(observer) }
+            }
+        }
+    }
+
+    LaunchedEffect(navState.isNavigating) {
+        if (navState.isNavigating) {
+            followUser = true
+            is3dFollow = true
+            cameraCommand = MapCameraCommand(System.nanoTime(), recenter = true)
+        }
+    }
 
     // Top zero-API-key search bar & dropped pin state
     var searchQuery by remember { mutableStateOf("") }
@@ -455,8 +495,8 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
     var lastPoiSearchFocus by remember { mutableStateOf<Pair<Double, Double>?>(null) }
     var lastPoiSearchZoom by remember { mutableDoubleStateOf(Double.NaN) }
     var showPoiResultsList by remember { mutableStateOf(false) }
-    var previewRoutes by remember { mutableStateOf<List<ComputedRoute>>(emptyList()) }
-    var userHasManuallyMovedMap by remember { mutableStateOf(false) }
+    var previewRoutes by remember { mutableStateOf(initialPreviewSession.previewRoutes) }
+    var userHasManuallyMovedMap by remember { mutableStateOf(initialPreviewSession.hasOfferedRoutes) }
     var autoCenteredPoint by remember { mutableStateOf<Pair<Double, Double>?>(null) }
 
     LaunchedEffect(liveGpsLat, liveGpsLon) {
@@ -497,10 +537,10 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
             }
         }
     }
-    var selectedPreviewRouteId by remember { mutableStateOf<String?>(null) }
-    var previewTargetWaypoints by remember { mutableStateOf<List<RouteWaypoint>>(emptyList()) }
-    var previewTargetName by remember { mutableStateOf("") }
-    var previewScenicCandidates by remember { mutableStateOf<List<PoiResultItem>>(emptyList()) }
+    var selectedPreviewRouteId by remember { mutableStateOf(initialPreviewSession.selectedPreviewRouteId) }
+    var previewTargetWaypoints by remember { mutableStateOf(initialPreviewSession.previewTargetWaypoints) }
+    var previewTargetName by remember { mutableStateOf(initialPreviewSession.previewTargetName) }
+    var previewScenicCandidates by remember { mutableStateOf(initialPreviewSession.previewScenicCandidates) }
     var loadingExtraStyleCode by remember { mutableStateOf<String?>(null) }
     var isLoadingPreviewRoutes by remember { mutableStateOf(false) }
     var bikeTypePreviewJob by remember { mutableStateOf<Job?>(null) }
@@ -520,8 +560,28 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
     var nearbyTripDirection by remember { mutableStateOf(RoundtripDirection.ANY) }
     var nearbyTripShuffleSeed by remember { mutableIntStateOf(0) }
     var isGeneratingRoundtrips by remember { mutableStateOf(false) }
-    var activeRoundtripOptions by remember { mutableStateOf<List<RoundtripOption>>(emptyList()) }
-    var roundtripScenicStopPois by remember { mutableStateOf<List<PoiResultItem>>(emptyList()) }
+    var activeRoundtripOptions by remember { mutableStateOf(initialPreviewSession.activeRoundtripOptions) }
+    var roundtripScenicStopPois by remember { mutableStateOf(initialPreviewSession.roundtripScenicStopPois) }
+    var loadedSavedRouteId by remember { mutableStateOf(initialPreviewSession.loadedSavedRouteId) }
+    var loadedSavedRouteNote by remember { mutableStateOf(initialPreviewSession.loadedSavedRouteNote) }
+
+    SideEffect {
+        viewModel.saveMapRoutePreviewSession(
+            MapRoutePreviewSession(
+                previewRoutes = previewRoutes,
+                selectedPreviewRouteId = selectedPreviewRouteId,
+                previewTargetWaypoints = previewTargetWaypoints,
+                previewTargetName = previewTargetName,
+                previewScenicCandidates = previewScenicCandidates,
+                activeRoundtripOptions = activeRoundtripOptions,
+                roundtripScenicStopPois = roundtripScenicStopPois,
+                puzzleModeEnabled = puzzleModeEnabled,
+                puzzleState = puzzleState,
+                loadedSavedRouteId = loadedSavedRouteId,
+                loadedSavedRouteNote = loadedSavedRouteNote
+            )
+        )
+    }
 
     var showAutoPoiSheet by remember { mutableStateOf(false) }
     var autoShownPois by remember { mutableStateOf<List<PoiResultItem>>(emptyList()) }
@@ -533,29 +593,47 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
             .mapNotNull { code -> OsmPoiCategory.entries.firstOrNull { it.code == code } }
     }
 
-    BackHandler(
-        enabled = saveRouteDraft != null ||
-            showSavedRoutesSheet ||
-            showPreferredRoadsSheet ||
-            showPoiSheet ||
-            showMapConfigSheet ||
-            showRoadTripDetailsSheet ||
-            showNearbyTripsSheet ||
-            showFavoritesSheet ||
-            showRoadbookPanel ||
-            selectedTarget != null
-    ) {
-        when {
-            saveRouteDraft != null -> saveRouteDraft = null
-            showSavedRoutesSheet -> showSavedRoutesSheet = false
-            showPreferredRoadsSheet -> showPreferredRoadsSheet = false
-            showPoiSheet -> showPoiSheet = false
-            showMapConfigSheet -> showMapConfigSheet = false
-            showRoadTripDetailsSheet -> showRoadTripDetailsSheet = false
-            showNearbyTripsSheet -> showNearbyTripsSheet = false
-            showFavoritesSheet -> showFavoritesSheet = false
-            showRoadbookPanel -> showRoadbookPanel = false
-            selectedTarget != null -> selectedTarget = null
+    val pendingBackAction = MapTripPlanningBackPolicy.resolveBackAction(
+        hasSaveRouteDraft = saveRouteDraft != null,
+        hasPendingPreviewStop = pendingPreviewStop != null,
+        showAddStopDialog = showAddStopDialog,
+        showSavedRoutesSheet = showSavedRoutesSheet,
+        showPreferredRoadsSheet = showPreferredRoadsSheet,
+        showPoiSheet = showPoiSheet,
+        showMapConfigSheet = showMapConfigSheet,
+        showAutoPoiSheet = showAutoPoiSheet,
+        showRoadTripDetailsSheet = showRoadTripDetailsSheet,
+        showNearbyTripsSheet = showNearbyTripsSheet,
+        showFavoritesSheet = showFavoritesSheet,
+        showRoadbookPanel = showRoadbookPanel,
+        showPoiResultsList = showPoiResultsList,
+        showInNavSearch = showInNavSearch,
+        showToolsMenu = showToolsMenu,
+        hasSelectedTarget = selectedTarget != null,
+        hasOfferedRoutes = previewRoutes.isNotEmpty(),
+        isLoadingOfferedRoutes = isLoadingPreviewRoutes || isGeneratingRoundtrips
+    )
+
+    BackHandler(enabled = pendingBackAction != MapTripPlanningBackAction.ALLOW_SYSTEM_BACK) {
+        when (pendingBackAction) {
+            MapTripPlanningBackAction.CLOSE_SAVE_ROUTE_DRAFT -> saveRouteDraft = null
+            MapTripPlanningBackAction.CLOSE_PENDING_PREVIEW_STOP -> pendingPreviewStop = null
+            MapTripPlanningBackAction.CLOSE_ADD_STOP_DIALOG -> showAddStopDialog = false
+            MapTripPlanningBackAction.CLOSE_SAVED_ROUTES_SHEET -> showSavedRoutesSheet = false
+            MapTripPlanningBackAction.CLOSE_PREFERRED_ROADS_SHEET -> showPreferredRoadsSheet = false
+            MapTripPlanningBackAction.CLOSE_POI_SHEET -> showPoiSheet = false
+            MapTripPlanningBackAction.CLOSE_MAP_CONFIG_SHEET -> showMapConfigSheet = false
+            MapTripPlanningBackAction.CLOSE_AUTO_POI_SHEET -> showAutoPoiSheet = false
+            MapTripPlanningBackAction.CLOSE_ROAD_TRIP_DETAILS_SHEET -> showRoadTripDetailsSheet = false
+            MapTripPlanningBackAction.CLOSE_NEARBY_TRIPS_SHEET -> showNearbyTripsSheet = false
+            MapTripPlanningBackAction.CLOSE_FAVORITES_SHEET -> showFavoritesSheet = false
+            MapTripPlanningBackAction.CLOSE_ROADBOOK_PANEL -> showRoadbookPanel = false
+            MapTripPlanningBackAction.CLOSE_POI_RESULTS_LIST -> showPoiResultsList = false
+            MapTripPlanningBackAction.CLOSE_IN_NAV_SEARCH -> showInNavSearch = false
+            MapTripPlanningBackAction.CLOSE_TOOLS_MENU -> showToolsMenu = false
+            MapTripPlanningBackAction.CLOSE_SELECTED_TARGET -> selectedTarget = null
+            MapTripPlanningBackAction.KEEP_OFFERED_ROUTES -> Unit
+            MapTripPlanningBackAction.ALLOW_SYSTEM_BACK -> Unit
         }
     }
 
@@ -704,18 +782,42 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                         val pages = loadPdfRoadbookPages(context, uri)
                         if (pages.isNotEmpty()) {
                             roadbookBitmaps = pages
-                            roadbookLines = listOf("PDF Roadbook (${pages.size} pages)") + roadbookLines
+                            roadbookLines = listOf(
+                                appLang.pick(
+                                    "PDF Roadbook (${pages.size} pages)",
+                                    "PDF Roadbook (${pages.size} strán)",
+                                    "สมุดนำทาง PDF (${pages.size} หน้า)"
+                                )
+                            ) + roadbookLines
                         } else {
-                            snackbarHostState.showSnackbar(appLang.pick("Could not render PDF roadbook", "Nepodarilo sa načítať PDF roadbook"))
+                            snackbarHostState.showSnackbar(
+                                appLang.pick(
+                                    "Could not render PDF roadbook",
+                                    "Nepodarilo sa načítať PDF roadbook",
+                                    "ไม่สามารถแสดงผลสมุดนำทาง PDF ได้"
+                                )
+                            )
                         }
                     }
                     mime.startsWith("image/") || pathHint.endsWith(".png") || pathHint.endsWith(".jpg") || pathHint.endsWith(".jpeg") || pathHint.endsWith(".webp") -> {
                         val bmp = loadImageRoadbook(context, uri)
                         if (bmp != null) {
                             roadbookBitmaps = listOf(bmp)
-                            roadbookLines = listOf("Image Roadbook Loaded") + roadbookLines
+                            roadbookLines = listOf(
+                                appLang.pick(
+                                    "Image Roadbook Loaded",
+                                    "Obrázkový roadbook načítaný",
+                                    "โหลดสมุดนำทางแบบภาพแล้ว"
+                                )
+                            ) + roadbookLines
                         } else {
-                            snackbarHostState.showSnackbar(appLang.pick("Could not decode image roadbook", "Nepodarilo sa načítať obrázkový roadbook"))
+                            snackbarHostState.showSnackbar(
+                                appLang.pick(
+                                    "Could not decode image roadbook",
+                                    "Nepodarilo sa načítať obrázkový roadbook",
+                                    "ไม่สามารถถอดรหัสสมุดนำทางแบบภาพได้"
+                                )
+                            )
                         }
                     }
                     else -> {
@@ -725,7 +827,13 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                             viewModel.reloadPassiveOverlays()
                             roadbookLines = listOf("GPX/KML: ${entry.name}") + roadbookLines
                         } else {
-                            snackbarHostState.showSnackbar(res.exceptionOrNull()?.message ?: "Roadbook import failed")
+                            snackbarHostState.showSnackbar(
+                                res.exceptionOrNull()?.message ?: appLang.pick(
+                                    "Roadbook import failed",
+                                    "Import roadbooku zlyhal",
+                                    "นำเข้าสมุดนำทางไม่สำเร็จ"
+                                )
+                            )
                         }
                     }
                 }
@@ -948,7 +1056,11 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
             singleFlyZoom = 12.5,
             alwaysFlyToTopResult = !useCorridor && !continueArea,
             preserveExisting = continueArea,
-            emptyErrorFallback = appLang.pick("No places found for '$trimmed'", "Nenašli sa výsledky pre '$trimmed'")
+            emptyErrorFallback = appLang.pick(
+                "No places found for '$trimmed'",
+                "Nenašli sa výsledky pre '$trimmed'",
+                "ไม่พบสถานที่สำหรับ '$trimmed'"
+            )
         ) { onPartial ->
             if (useCorridor) {
                 viewModel.osmFreeSearchClient.searchAlongRouteCorridor(
@@ -988,7 +1100,11 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
             useCorridor = useCorridor,
             singleFlyZoom = 13.5,
             preserveExisting = continueArea,
-            emptyErrorFallback = appLang.pick("No ${cat.label(false)} found nearby", "V okolí sa nenašli žiadne ${cat.label(true)}")
+            emptyErrorFallback = appLang.pick(
+                "No ${cat.label(false)} found nearby",
+                "V okolí sa nenašli žiadne ${cat.label(true)}",
+                "ไม่พบ${cat.localizedLabel(AppLang.TH)}ในบริเวณใกล้เคียง"
+            )
         ) { onPartial ->
             if (useCorridor) {
                 viewModel.osmFreeSearchClient.searchAlongRouteCorridor(
@@ -1059,7 +1175,18 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
         }
     }
 
+    LaunchedEffect(Unit) {
+        if (initialPreviewSession.hasOfferedRoutes) {
+            fitPreviewRoutesCamera(
+                options = initialPreviewSession.previewRoutes,
+                fallbackPts = initialPreviewSession.previewTargetWaypoints.map { it.latitude to it.longitude }
+            )
+        }
+    }
+
     fun clearPuzzleSession() {
+        puzzleWorkJob?.cancel()
+        puzzleWorkJob = null
         puzzleModeEnabled = false
         puzzleState = null
     }
@@ -1081,31 +1208,69 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
         bikeTypePreviewJob = scope.launch {
             loadingExtraStyleCode = "__BIKE_TYPE_REFRESH__"
             try {
+                var hasEmittedPartial = false
                 val res = viewModel.routePlannerEngine.planRouteOptions(
                     waypoints = previewTargetWaypoints,
                     primaryProfile = profile,
-                    routeName = previewTargetName.ifBlank { "Planned Route" },
+                    routeName = previewTargetName.ifBlank {
+                        appLang.pick("Planned Route", "Plánovaná trasa", "เส้นทางที่วางแผน")
+                    },
                     maxOptions = 5,
                     scenicCandidates = previewScenicCandidates,
                     bikeTypes = if (isCarProfile) emptySet() else newTypes,
                     isCar = isCarProfile,
-                    avoidBorders = avoidBordersOverride
+                    avoidBorders = avoidBordersOverride,
+                    onPartialRoutes = { partial ->
+                        if (partial.isNotEmpty()) {
+                            withContext(Dispatchers.Main) {
+                                if (!hasEmittedPartial) {
+                                    hasEmittedPartial = true
+                                    clearPuzzleSession()
+                                    previewRoutes = partial
+                                    selectedPreviewRouteId = partial.first().routeId
+                                    userHasManuallyMovedMap = true
+                                    fitPreviewRoutesCamera(
+                                        options = partial,
+                                        fallbackPts = previewTargetWaypoints.map { it.latitude to it.longitude }
+                                    )
+                                } else {
+                                    previewRoutes = partial
+                                    val currentSel = selectedPreviewRouteId
+                                    if (currentSel == null || partial.none { it.routeId == currentSel }) {
+                                        selectedPreviewRouteId = partial.first().routeId
+                                    }
+                                }
+                            }
+                        }
+                    }
                 )
                 if (res.isSuccess) {
                     val options = res.getOrThrow()
                     if (options.isNotEmpty()) {
-                        clearPuzzleSession()
-                        previewRoutes = options
-                        selectedPreviewRouteId = options.first().routeId
-                        userHasManuallyMovedMap = true
-                        fitPreviewRoutesCamera(
-                            options = options,
-                            fallbackPts = previewTargetWaypoints.map { it.latitude to it.longitude }
-                        )
+                        if (!hasEmittedPartial) {
+                            clearPuzzleSession()
+                            previewRoutes = options
+                            selectedPreviewRouteId = options.first().routeId
+                            userHasManuallyMovedMap = true
+                            fitPreviewRoutesCamera(
+                                options = options,
+                                fallbackPts = previewTargetWaypoints.map { it.latitude to it.longitude }
+                            )
+                        } else {
+                            previewRoutes = options
+                            val currentSel = selectedPreviewRouteId
+                            if (currentSel == null || options.none { it.routeId == currentSel }) {
+                                selectedPreviewRouteId = options.first().routeId
+                            }
+                        }
                     }
                 } else {
                     snackbarHostState.showSnackbar(
-                        res.exceptionOrNull()?.message ?: appLang.pick("Route calculation failed", "Výpočet trasy zlyhal")
+                        res.exceptionOrNull()?.message ?: appLang.pick(
+                            "Route calculation failed",
+                            "Výpočet trasy zlyhal",
+                            "คำนวณเส้นทางไม่สำเร็จ"
+                        )
                     )
                 }
             } finally {
@@ -1122,7 +1287,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
         if (matchingRoundtrip != null) {
             previewTargetWaypoints = matchingRoundtrip.waypoints
             previewTargetName = matchingRoundtrip.route.name
-            roundtripScenicStopPois = buildRoundtripStopPois(matchingRoundtrip)
+            roundtripScenicStopPois = buildRoundtripStopPois(matchingRoundtrip, appLang)
         }
     }
 
@@ -1180,13 +1345,15 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                     val options = res.getOrThrow()
                     if (options.isNotEmpty()) {
                         clearPuzzleSession()
+                        loadedSavedRouteId = null
+                        loadedSavedRouteNote = ""
                         val firstOpt = options.first()
                         activeRoundtripOptions = options
                         previewRoutes = options.map { it.route }
                         selectedPreviewRouteId = firstOpt.route.routeId
                         previewTargetWaypoints = firstOpt.waypoints
                         previewTargetName = firstOpt.route.name
-                        roundtripScenicStopPois = buildRoundtripStopPois(firstOpt)
+                        roundtripScenicStopPois = buildRoundtripStopPois(firstOpt, appLang)
                         previewScenicCandidates = firstOpt.scenicStops
                         searchResults = emptyList()
                         followUser = false
@@ -1199,7 +1366,8 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                         snackbarHostState.showSnackbar(
                             appLang.pick(
                                 "No roundtrips found for this distance and direction",
-                                "Pre túto vzdialenosť a smer sa nenašli žiadne okruhy"
+                                "Pre túto vzdialenosť a smer sa nenašli žiadne okruhy",
+                                "ไม่พบทริปวนรอบสำหรับระยะทางและทิศทางนี้"
                             )
                         )
                     }
@@ -1207,7 +1375,8 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                     snackbarHostState.showSnackbar(
                         res.exceptionOrNull()?.message ?: appLang.pick(
                             "Could not generate roundtrips right now",
-                            "Okružné výlety sa teraz nepodarilo vytvoriť"
+                            "Okružné výlety sa teraz nepodarilo vytvoriť",
+                            "ไม่สามารถสร้างทริปวนรอบได้ในขณะนี้"
                         )
                     )
                 }
@@ -1272,7 +1441,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                     id = UUID.randomUUID().toString(),
                     latitude = curLat,
                     longitude = curLon,
-                    name = if (isSk) "Moja poloha" else "My Location",
+                    name = appLang.pick("My Location", "Moja poloha", "ตำแหน่งของฉัน"),
                     legProfileCode = profile.code,
                     iconCategory = MapPinCategory.START.name
                 ),
@@ -1286,6 +1455,8 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                 )
             )
             if (!navState.isNavigating) {
+                loadedSavedRouteId = null
+                loadedSavedRouteNote = ""
                 previewTargetWaypoints = wps
                 previewTargetName = target.title
                 loadingExtraStyleCode = null
@@ -1303,71 +1474,97 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                         limit = 40
                     )
                 }
-                var partialViewpoints = emptyList<PoiResultItem>()
-                var partialSights = emptyList<PoiResultItem>()
-                val fetchedScenic = withTimeoutOrNull(2200L) {
-                    coroutineScope {
-                        val vpJob = async(Dispatchers.IO) {
-                            viewModel.osmFreeSearchClient.searchCategoryNoKey(
-                                category = OsmPoiCategory.VIEWPOINT,
-                                centerLat = midLat,
-                                centerLon = midLon,
-                                radiusMeters = viewRadius,
-                                limit = 20,
-                                onPartialResults = { partialViewpoints = it }
-                            ).getOrNull()
-                        }
-                        val sightsJob = async(Dispatchers.IO) {
-                            viewModel.osmFreeSearchClient.searchCategoryNoKey(
-                                category = OsmPoiCategory.SIGHTS,
-                                centerLat = midLat,
-                                centerLon = midLon,
-                                radiusMeters = viewRadius,
-                                limit = 20,
-                                onPartialResults = { partialSights = it }
-                            ).getOrNull()
-                        }
-                        (vpJob.await() ?: partialViewpoints) + (sightsJob.await() ?: partialSights)
-                    }
-                } ?: (partialViewpoints + partialSights)
                 val scenicCandidates = OsmFreeSearchClient.mergeAndDeduplicatePois(
-                    cachedScenic + fetchedScenic,
+                    cachedScenic,
                     sortByDetour = false
                 )
                 previewScenicCandidates = scenicCandidates
 
                 val bikeTypes = if (isCarProfile) emptySet() else activeBikeTypes
-                val res = viewModel.routePlannerEngine.planRouteOptions(
-                    waypoints = wps,
-                    primaryProfile = profile,
-                    routeName = target.title,
-                    maxOptions = 5,
-                    scenicCandidates = scenicCandidates,
-                    bikeTypes = bikeTypes,
-                    isCar = isCarProfile,
-                    avoidBorders = avoidBordersOverride
-                )
-                isRoutingToTarget = false
-                if (res.isSuccess) {
-                    val options = res.getOrThrow()
-                    if (options.isNotEmpty()) {
-                        clearPuzzleSession()
-                        previewRoutes = options
-                        selectedPreviewRouteId = options.first().routeId
-                        selectedTarget = null
-                        searchResults = emptyList()
-                        showPoiResultsList = false
-                        followUser = false
-                        userHasManuallyMovedMap = true
-                        fitPreviewRoutesCamera(
-                            options = options,
-                            fallbackPts = listOf(curLat to curLon, target.latitude to target.longitude)
-                        )
+                var hasEmittedPartial = false
+                try {
+                    val res = viewModel.routePlannerEngine.planRouteOptions(
+                        waypoints = wps,
+                        primaryProfile = profile,
+                        routeName = target.title,
+                        maxOptions = 5,
+                        scenicCandidates = scenicCandidates,
+                        bikeTypes = bikeTypes,
+                        isCar = isCarProfile,
+                        avoidBorders = avoidBordersOverride,
+                        onPartialRoutes = { partial ->
+                            if (partial.isNotEmpty()) {
+                                withContext(Dispatchers.Main) {
+                                    if (!hasEmittedPartial) {
+                                        hasEmittedPartial = true
+                                        clearPuzzleSession()
+                                        previewRoutes = partial
+                                        selectedPreviewRouteId = partial.first().routeId
+                                        isRoutingToTarget = false
+                                        loadingExtraStyleCode = "__LOADING_MORE__"
+                                        selectedTarget = null
+                                        searchResults = emptyList()
+                                        showPoiResultsList = false
+                                        followUser = false
+                                        userHasManuallyMovedMap = true
+                                        fitPreviewRoutesCamera(
+                                            options = partial,
+                                            fallbackPts = listOf(curLat to curLon, target.latitude to target.longitude)
+                                        )
+                                    } else {
+                                        previewRoutes = partial
+                                        val currentSel = selectedPreviewRouteId
+                                        if (currentSel == null || partial.none { it.routeId == currentSel }) {
+                                            selectedPreviewRouteId = partial.first().routeId
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    )
+                    isRoutingToTarget = false
+                    if (res.isSuccess) {
+                        val options = res.getOrThrow()
+                        if (options.isNotEmpty()) {
+                            if (!hasEmittedPartial) {
+                                clearPuzzleSession()
+                                previewRoutes = options
+                                selectedPreviewRouteId = options.first().routeId
+                                selectedTarget = null
+                                searchResults = emptyList()
+                                showPoiResultsList = false
+                                followUser = false
+                                userHasManuallyMovedMap = true
+                                fitPreviewRoutesCamera(
+                                    options = options,
+                                    fallbackPts = listOf(curLat to curLon, target.latitude to target.longitude)
+                                )
+                            } else {
+                                previewRoutes = options
+                                val currentSel = selectedPreviewRouteId
+                                if (currentSel == null || options.none { it.routeId == currentSel }) {
+                                    selectedPreviewRouteId = options.first().routeId
+                                }
+                            }
+                        } else {
+                            snackbarHostState.showSnackbar(
+                                appLang.pick("Route calculation failed", "Výpočet trasy zlyhal", "คำนวณเส้นทางไม่สำเร็จ")
+                            )
+                        }
                     } else {
-                        snackbarHostState.showSnackbar(appLang.pick("Route calculation failed", "Výpočet trasy zlyhal"))
+                        snackbarHostState.showSnackbar(
+                            res.exceptionOrNull()?.message ?: appLang.pick(
+                                "Route calculation failed",
+                                "Výpočet trasy zlyhal",
+                                "คำนวณเส้นทางไม่สำเร็จ"
+                            )
+                        )
                     }
-                } else {
-                    snackbarHostState.showSnackbar(res.exceptionOrNull()?.message ?: appLang.pick("Route calculation failed", "Výpočet trasy zlyhal"))
+                } finally {
+                    isRoutingToTarget = false
+                    if (loadingExtraStyleCode == "__LOADING_MORE__") {
+                        loadingExtraStyleCode = null
+                    }
                 }
             } else {
                 val res = viewModel.routePlannerEngine.planMixedRoute(
@@ -1387,7 +1584,13 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                     is3dFollow = true
                     cameraCommand = MapCameraCommand(System.nanoTime(), recenter = true)
                 } else {
-                    snackbarHostState.showSnackbar(res.exceptionOrNull()?.message ?: appLang.pick("Route calculation failed", "Výpočet trasy zlyhal"))
+                    snackbarHostState.showSnackbar(
+                        res.exceptionOrNull()?.message ?: appLang.pick(
+                            "Route calculation failed",
+                            "Výpočet trasy zlyhal",
+                            "คำนวณเส้นทางไม่สำเร็จ"
+                        )
+                    )
                 }
             }
         }
@@ -1445,14 +1648,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
     fun onMapTapPin(lat: Double, lon: Double, isLongPress: Boolean = false) {
         showPoiResultsList = false
         pendingPreviewStop = null
-        clearPuzzleSession()
-        previewRoutes = emptyList()
-        selectedPreviewRouteId = null
-        if (!navState.isNavigating) {
-            activeRoundtripOptions = emptyList()
-            roundtripScenicStopPois = emptyList()
-            showRoadTripDetailsSheet = false
-        }
+        showRoadTripDetailsSheet = false
         val coordsLabel = String.format(Locale.US, "%.5f, %.5f", lat, lon)
         val distM = GeoUtils.distanceMeters(curLat, curLon, lat, lon)
         val distLabel = if (distM.isFinite() && distM >= 5.0) {
@@ -1461,7 +1657,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
         selectedTarget = SelectedMapTarget(
             latitude = lat,
             longitude = lon,
-            title = if (isSk) "Vybraný bod" else "Dropped Pin",
+            title = appLang.pick("Dropped Pin", "Vybraný bod", "จุดที่ปักหมุด"),
             subtitle = coordsLabel,
             distanceLabel = distLabel,
             category = MapPinCategory.GENERIC_PIN,
@@ -1525,7 +1721,9 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                     previewPiece ?: PreferredRoadHelper.buildOfflineAnchor(
                         lat = lat,
                         lon = lon,
-                        name = fallbackTitle.ifBlank { "Preferred Road" }
+                        name = fallbackTitle.ifBlank {
+                            appLang.pick("Preferred Road", "Obľúbená cesta", "ถนนโปรด")
+                        }
                     )
                 }
             } finally {
@@ -1556,13 +1754,30 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
     fun openSaveRouteDraft(route: ComputedRoute, roundtripPlanned: PlannedRoute? = null) {
         val matchingRoundtrip = roundtripPlanned
             ?: activeRoundtripOptions.firstOrNull { it.route.routeId == route.routeId }?.plannedRoute
-        val suggestedName = SavedRouteHelper.suggestDefaultRouteName(
-            route = route,
-            roundtripTitle = matchingRoundtrip?.title
-        )
-        val suggestedNote = SavedRouteHelper.suggestRoundtripNote(matchingRoundtrip)
+        val loadedEntity = loadedSavedRouteId?.let { id ->
+            savedRoutes.firstOrNull { !it.isDeleted && it.routeId == id }
+        }
+        val effectiveRoute = when {
+            loadedEntity != null && previewTargetWaypoints.size >= 2 -> route.copy(
+                name = loadedEntity.name.ifBlank { previewTargetName.ifBlank { route.name } },
+                waypoints = previewTargetWaypoints
+            )
+            previewTargetWaypoints.size >= 2 && route.waypoints.size != previewTargetWaypoints.size -> route.copy(
+                waypoints = previewTargetWaypoints
+            )
+            else -> route
+        }
+        val suggestedName = loadedEntity?.name?.takeIf { it.isNotBlank() }
+            ?: SavedRouteHelper.suggestDefaultRouteName(
+                route = effectiveRoute,
+                roundtripTitle = matchingRoundtrip?.title
+            )
+        val suggestedNote = loadedSavedRouteNote.ifBlank {
+            loadedEntity?.note?.takeIf { it.isNotBlank() }
+                ?: SavedRouteHelper.suggestRoundtripNote(matchingRoundtrip)
+        }
         saveRouteDraft = SaveRouteDraft(
-            route = route,
+            route = effectiveRoute,
             initialName = suggestedName,
             initialNote = suggestedNote
         )
@@ -1589,6 +1804,8 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
         showRoadTripDetailsSheet = false
         clearPuzzleSession()
         viewModel.startNavigation(selectedOption)
+        loadedSavedRouteId = null
+        loadedSavedRouteNote = ""
         previewRoutes = emptyList()
         selectedPreviewRouteId = null
         previewTargetWaypoints = emptyList()
@@ -1598,6 +1815,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
         if (!isRoundtripSelection) {
             roundtripScenicStopPois = emptyList()
         }
+        viewModel.clearMapRoutePreviewSession()
         loadingExtraStyleCode = null
         isGeneratingRoundtrips = false
         isLoadingPreviewRoutes = false
@@ -1769,13 +1987,6 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                     userHasManuallyMovedMap = true
                     showPoiResultsList = false
                     showInNavSearch = false
-                    clearPuzzleSession()
-                    previewRoutes = emptyList()
-                    selectedPreviewRouteId = null
-                    if (!navState.isNavigating) {
-                        activeRoundtripOptions = emptyList()
-                        roundtripScenicStopPois = emptyList()
-                    }
                     val bilingual = poi.formattedBilingualName()
                     searchQuery = bilingual
                     selectedTarget = buildTargetFromPoi(poi)
@@ -1798,7 +2009,11 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                             strategy, curLat, curLon
                         )
                         snackbarHostState.showSnackbar(
-                            appLang.pick("Added stop: ${poi.formattedBilingualName()}", "Pridaná zastávka: ${poi.formattedBilingualName()}")
+                            appLang.pick(
+                                "Added stop: ${poi.formattedBilingualName()}",
+                                "Pridaná zastávka: ${poi.formattedBilingualName()}",
+                                "เพิ่มจุดแวะพักแล้ว: ${poi.formattedBilingualName()}"
+                            )
                         )
                     }
                 },
@@ -1920,7 +2135,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
                                         imageVector = target.category.composeIcon(),
-                                        contentDescription = target.category.label(isSk),
+                                        contentDescription = target.category.localizedLabel(appLang),
                                         tint = Color.White,
                                         modifier = Modifier.size(16.dp)
                                     )
@@ -1993,7 +2208,11 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                                         )
                                         scope.launch {
                                             snackbarHostState.showSnackbar(
-                                                appLang.pick("Saved to Favorites", "Uložené do obľúbených")
+                                                appLang.pick(
+                                                    "Saved to Favorites",
+                                                    "Uložené do obľúbených",
+                                                    "บันทึกในรายการโปรดแล้ว"
+                                                )
                                             )
                                         }
                                     }
@@ -2174,7 +2393,9 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                                         viewModel.saveHomeLocation(
                                             lat = target.latitude,
                                             lon = target.longitude,
-                                            name = target.title.ifBlank { "Home" },
+                                            name = target.title.ifBlank {
+                                                appLang.pick("Home", "Domov", "บ้าน")
+                                            },
                                             note = target.subtitle
                                         )
                                         selectedTarget = target.copy(
@@ -2183,7 +2404,11 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                                         )
                                         scope.launch {
                                             snackbarHostState.showSnackbar(
-                                                appLang.pick("Home location updated", "Domovská poloha aktualizovaná")
+                                                appLang.pick(
+                                                    "Home location updated",
+                                                    "Domovská poloha aktualizovaná",
+                                                    "อัปเดตตำแหน่งบ้านแล้ว"
+                                                )
                                             )
                                         }
                                     },
@@ -2216,7 +2441,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
 
                     PinCategoryPickerRow(
                         selectedCategory = target.category,
-                        isSk = isSk,
+                        appLang = appLang,
                         overlayPalette = overlayPalette,
                         onSelectCategory = { selectedTarget = target.copy(category = it) }
                     )
@@ -2305,7 +2530,14 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                                 )
                             }
                             OutlinedButton(
-                                onClick = { previewRoutesToTarget(target) },
+                                onClick = {
+                                    if (previewRoutes.isNotEmpty() && previewTargetWaypoints.size >= 2) {
+                                        pendingPreviewStop = target
+                                        selectedTarget = null
+                                    } else {
+                                        previewRoutesToTarget(target)
+                                    }
+                                },
                                 border = BorderStroke(1.dp, overlayPalette.accentAmber),
                                 modifier = Modifier.weight(0.75f).height(40.dp),
                                 contentPadding = PaddingValues(horizontal = 6.dp)
@@ -2361,7 +2593,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                 previewRoutes = previewRoutes,
                 selectedPreviewRouteId = selectedPreviewRoute?.routeId,
                 distanceUnit = settings.distanceUnit,
-                isSk = isSk,
+                appLang = appLang,
                 isLandscape = isLandscape,
                 overlayPalette = overlayPalette,
                 activeBikeTypes = activeBikeTypes,
@@ -2389,11 +2621,22 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                     }
                 },
                 onUndoPuzzlePiece = {
-                    puzzleState?.let { current ->
-                        puzzleState = RoutePuzzleEngine.undoLastPiece(current)
+                    val current = puzzleState
+                    if (current != null && current.pieces.isNotEmpty()) {
+                        puzzleWorkJob?.cancel()
+                        puzzleWorkJob = scope.launch {
+                            val undone = withContext(Dispatchers.Default) {
+                                RoutePuzzleEngine.undoLastPiece(current)
+                            }
+                            if (puzzleModeEnabled && puzzleState === current) {
+                                puzzleState = undone
+                            }
+                        }
                     }
                 },
                 onResetPuzzle = {
+                    puzzleWorkJob?.cancel()
+                    puzzleWorkJob = null
                     puzzleState?.let { current ->
                         puzzleState = RoutePuzzleEngine.reset(current)
                     }
@@ -2474,7 +2717,11 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                                     }
                                 } else {
                                     snackbarHostState.showSnackbar(
-                                        res.exceptionOrNull()?.message ?: appLang.pick("Route calculation failed", "Výpočet trasy zlyhal")
+                                        res.exceptionOrNull()?.message ?: appLang.pick(
+                                            "Route calculation failed",
+                                            "Výpočet trasy zlyhal",
+                                            "คำนวณเส้นทางไม่สำเร็จ"
+                                        )
                                     )
                                 }
                             } finally {
@@ -2495,6 +2742,8 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                     pendingPreviewStop = null
                     showRoadTripDetailsSheet = false
                     clearPuzzleSession()
+                    loadedSavedRouteId = null
+                    loadedSavedRouteNote = ""
                     previewRoutes = emptyList()
                     selectedPreviewRouteId = null
                     previewTargetWaypoints = emptyList()
@@ -2502,6 +2751,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                     previewScenicCandidates = emptyList()
                     activeRoundtripOptions = emptyList()
                     roundtripScenicStopPois = emptyList()
+                    viewModel.clearMapRoutePreviewSession()
                     loadingExtraStyleCode = null
                     isGeneratingRoundtrips = false
                     isLoadingPreviewRoutes = false
@@ -2549,7 +2799,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                                     Box(contentAlignment = Alignment.Center) {
                                         Icon(
                                             imageVector = stop.category.composeIcon(),
-                                            contentDescription = stop.category.label(isSk),
+                                            contentDescription = stop.category.localizedLabel(appLang),
                                             tint = Color.White,
                                             modifier = Modifier.size(16.dp)
                                         )
@@ -2602,7 +2852,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
 
                         PinCategoryPickerRow(
                             selectedCategory = stop.category,
-                            isSk = isSk,
+                            appLang = appLang,
                             overlayPalette = overlayPalette,
                             onSelectCategory = { pendingPreviewStop = stop.copy(category = it) }
                         )
@@ -2744,7 +2994,41 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                                 fontFamily = FontFamily.Monospace
                             )
                             val etaMin = (navState.remainingDurationSeconds / 60L).coerceAtLeast(1L)
-                            Text("ETA $etaMin min", color = overlayPalette.accentEmerald, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                tr("ETA $etaMin min", "ETA $etaMin min", "ถึงใน $etaMin นาที"),
+                                color = overlayPalette.accentEmerald,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        val isVoiceMuted = settings.voiceGuidanceMuted
+                        Surface(
+                            onClick = { viewModel.navigationController.toggleVoiceGuidanceMuted() },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isVoiceMuted) {
+                                RedlineCrimson.copy(alpha = 0.22f)
+                            } else {
+                                overlayPalette.accentCyan.copy(alpha = 0.16f)
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                if (isVoiceMuted) overlayPalette.accentAmber else overlayPalette.accentCyan
+                            ),
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (isVoiceMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+                                    contentDescription = if (isVoiceMuted) {
+                                        tr("Unmute Voice", "Zapnúť hlas", "เปิดเสียงนำทาง")
+                                    } else {
+                                        tr("Mute Voice", "Stlmiť hlas", "ปิดเสียงนำทาง")
+                                    },
+                                    tint = if (isVoiceMuted) overlayPalette.accentAmber else overlayPalette.accentCyan,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
 
                         Button(
@@ -2893,6 +3177,12 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
         }
     }
 
+    val activeTerrainSegments = if (puzzleModeEnabled) {
+        puzzleState?.composedRoute?.terrainSegments ?: selectedPreviewRoute?.terrainSegments ?: navState.terrainSegments
+    } else {
+        selectedPreviewRoute?.terrainSegments ?: navState.terrainSegments
+    }
+
     // Full-bleed edge-to-edge map in BOTH Portrait and Landscape with strict Z-index hierarchy!
     Box(modifier = Modifier.fillMaxSize().background(CarbonObsidianBg)) {
         KurveMapLibreView(
@@ -2907,23 +3197,25 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
             bearingDeg = liveState.bearingDeg,
             is3dFollow = is3dFollow,
             followUser = followUser,
+            isNavigating = navState.isNavigating,
+            autoZoomBySpeed = settings.autoZoomBySpeed,
+            speedKmh = liveState.currentSpeedKmh,
+            distanceToNextManeuverMeters = navState.distanceToNextManeuverMeters,
+            nextTurnType = navState.nextInstruction?.turnType ?: "STRAIGHT",
             routePoints = if (puzzleModeEnabled) {
                 puzzleState?.composedRoute?.points ?: selectedPreviewRoute?.points ?: navState.routePoints
             } else {
                 selectedPreviewRoute?.points ?: navState.routePoints
             },
+            traversedRoutePointIndex = if (navState.isNavigating && previewRoutes.isEmpty()) navState.currentRoutePointIndex else 0,
             waypoints = if (previewRoutes.isNotEmpty() && previewTargetWaypoints.isNotEmpty()) previewTargetWaypoints else routeWaypoints,
             passiveOverlays = passiveOverlays,
             osmPoiPins = combinedMapPois,
             selectedPin = (pendingPreviewStop ?: selectedTarget)?.let { it.latitude to it.longitude },
             selectedPinCategory = (pendingPreviewStop ?: selectedTarget)?.category ?: MapPinCategory.GENERIC_PIN,
             isPoiFilterActive = isPoiFilterActive,
-            routeTerrainSegments = if (puzzleModeEnabled) {
-                puzzleState?.composedRoute?.terrainSegments ?: selectedPreviewRoute?.terrainSegments ?: emptyList()
-            } else {
-                selectedPreviewRoute?.terrainSegments ?: emptyList()
-            },
-            showTerrainColors = selectedPreviewRoute != null,
+            routeTerrainSegments = activeTerrainSegments,
+            showTerrainColors = activeTerrainSegments.isNotEmpty(),
             outboundSplitPointIndex = selectedRoundtripOption?.plannedRoute?.outboundSplitPointIndex?.takeIf { it > 1 },
             isDirectBeelineRoute = isDirectBeelineRoute,
             directConnectorPoints = directConnectorPoints,
@@ -2937,6 +3229,11 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
             preferredRoadSegments = preferredRoads.filter { it.enabled }.map { it.points },
             cameraCommand = cameraCommand,
             showAttribution = false,
+            maxFps = if (BuildConfig.IS_DVR_LAUNCHER) {
+                if (dvrThermalHot) 10 else 20
+            } else {
+                null
+            },
             onUserMapDrag = {
                 followUser = false
                 userHasManuallyMovedMap = true
@@ -2952,31 +3249,32 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                 followUser = false
                 showPoiResultsList = false
                 showInNavSearch = false
-                clearPuzzleSession()
-                previewRoutes = emptyList()
-                selectedPreviewRouteId = null
-                if (!navState.isNavigating) {
-                    activeRoundtripOptions = emptyList()
-                    roundtripScenicStopPois = emptyList()
-                }
                 selectedTarget = buildTargetFromPoi(poi)
             },
-            onPreviewRouteClick = { selectPreviewRouteOption(it) },
+            onPreviewRouteClick = {
+                selectedTarget = null
+                selectPreviewRouteOption(it)
+            },
             onPreviewRouteTap = if (puzzleModeEnabled) { tappedRouteId, tapLat, tapLon ->
                 val currentPuzzle = puzzleState
-                val clickedRoute = previewRoutes.firstOrNull { it.routeId == tappedRouteId }
+                val routesSnapshot = previewRoutes
+                val clickedRoute = routesSnapshot.firstOrNull { it.routeId == tappedRouteId }
                 if (currentPuzzle != null && clickedRoute != null) {
-                    val piece = RoutePuzzleEngine.extractPieceAtTap(
-                        clickedRoute = clickedRoute,
-                        referenceRoutes = previewRoutes,
-                        tapLat = tapLat,
-                        tapLon = tapLon
-                    )
-                    if (piece != null) {
-                        val nextState = RoutePuzzleEngine.applyPiece(currentPuzzle, piece)
-                        puzzleState = nextState
-                        if (nextState.pieces.size > currentPuzzle.pieces.size) {
-                            scope.launch {
+                    puzzleWorkJob?.cancel()
+                    puzzleWorkJob = scope.launch {
+                        val result = withContext(Dispatchers.Default) {
+                            val piece = RoutePuzzleEngine.extractPieceAtTap(
+                                clickedRoute = clickedRoute,
+                                referenceRoutes = routesSnapshot,
+                                tapLat = tapLat,
+                                tapLon = tapLon
+                            ) ?: return@withContext null
+                            piece to RoutePuzzleEngine.applyPiece(currentPuzzle, piece)
+                        }
+                        if (result != null && puzzleModeEnabled && puzzleState === currentPuzzle) {
+                            val (piece, nextState) = result
+                            puzzleState = nextState
+                            if (nextState.pieces.size > currentPuzzle.pieces.size) {
                                 snackbarHostState.showSnackbar(
                                     appLang.pick(
                                         "Added piece from ${piece.sourceLabel}",
@@ -3000,7 +3298,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                     pendingPreviewStop = SelectedMapTarget(
                         latitude = lat,
                         longitude = lon,
-                        title = if (isSk) "Nová zastávka" else "Via Stop",
+                        title = appLang.pick("Via Stop", "Nová zastávka", "จุดแวะพัก"),
                         subtitle = coordsLabel,
                         distanceLabel = distLabel,
                         category = MapPinCategory.WAYPOINT,
@@ -3042,7 +3340,13 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
             ) {
                 Column(modifier = Modifier.padding(12.dp).fillMaxSize()) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("RALLY ROADBOOK & TRIP", color = RacingAmberPrimary, fontWeight = FontWeight.Black, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+                        Text(
+                            tr("RALLY ROADBOOK & TRIP", "RALLY ROADBOOK & TRIP", "สมุดนำทางแรลลี่ & ทริป"),
+                            color = RacingAmberPrimary,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 12.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
                         IconButton(onClick = { showRoadbookPanel = false }, modifier = Modifier.size(48.dp)) {
                             Icon(
                                 Icons.Default.Close,
@@ -3052,8 +3356,26 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                         }
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("HDG ${liveState.bearingDeg.toInt()}°", color = TelemetryIceCyan, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
-                        Text("PITCH ${String.format(Locale.US, "%.1f", liveState.pitchDeg)}°", color = WarningGold, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                        Text(
+                            tr(
+                                "HDG ${liveState.bearingDeg.toInt()}°",
+                                "SMER ${liveState.bearingDeg.toInt()}°",
+                                "ทิศ ${liveState.bearingDeg.toInt()}°"
+                            ),
+                            color = TelemetryIceCyan,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            tr(
+                                "PITCH ${String.format(Locale.US, "%.1f", liveState.pitchDeg)}°",
+                                "SKLON ${String.format(Locale.US, "%.1f", liveState.pitchDeg)}°",
+                                "ก้มเงย ${String.format(Locale.US, "%.1f", liveState.pitchDeg)}°"
+                            ),
+                            color = WarningGold,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                     Spacer(modifier = Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
@@ -3072,7 +3394,15 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                         onClick = { roadbookImportLauncher.launch(arrayOf("application/pdf", "image/*", "*/*")) },
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(tr("Load PDF / Image / GPX Roadbook", "Načítať PDF / Obrázok / GPX Roadbook"), fontSize = 11.sp, color = TelemetryIceCyan)
+                        Text(
+                            tr(
+                                "Load PDF / Image / GPX Roadbook",
+                                "Načítať PDF / Obrázok / GPX Roadbook",
+                                "โหลดสมุดนำทาง PDF / รูปภาพ / GPX"
+                            ),
+                            fontSize = 11.sp,
+                            color = TelemetryIceCyan
+                        )
                     }
                     if (passiveOverlays.isNotEmpty()) {
                         Spacer(modifier = Modifier.height(6.dp))
@@ -3093,7 +3423,11 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                             Surface(color = Color.White, shape = RoundedCornerShape(6.dp), modifier = Modifier.fillMaxWidth()) {
                                 Image(
                                     bitmap = img,
-                                    contentDescription = "Roadbook page ${idx + 1}",
+                                    contentDescription = tr(
+                                        "Roadbook page ${idx + 1}",
+                                        "Strana roadbooku ${idx + 1}",
+                                        "สมุดนำทางหน้า ${idx + 1}"
+                                    ),
                                     contentScale = ContentScale.FillWidth,
                                     modifier = Modifier.fillMaxWidth()
                                 )
@@ -3250,7 +3584,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
             distanceUnit = settings.distanceUnit,
             avoidBorders = settings.avoidBorderCrossings,
             isGenerating = isGeneratingRoundtrips,
-            isSk = isSk,
+            appLang = appLang,
             onToggleAvoidBorders = { viewModel.setAvoidBorderCrossings(it) },
             onClearOrigin = {
                 nearbyTripOrigin = null
@@ -3296,8 +3630,9 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
     }
 
     saveRouteDraft?.let { draft ->
-        val existingSavedId = remember(draft.route.routeId, savedRoutes) {
-            savedRoutes.firstOrNull { !it.isDeleted && it.routeId == draft.route.routeId }?.routeId
+        val existingSavedId = remember(loadedSavedRouteId, draft.route.routeId, savedRoutes) {
+            val candidateId = loadedSavedRouteId ?: draft.route.routeId
+            savedRoutes.firstOrNull { !it.isDeleted && it.routeId == candidateId }?.routeId
         }
         SaveRouteSheetDialog(
             route = draft.route,
@@ -3324,6 +3659,9 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                     vehicleProfile = activeVehicle?.resolvedProfileType()?.code ?: "MOTO_ROAD",
                     note = finalNote
                 )
+                loadedSavedRouteId = prepared.routeId
+                loadedSavedRouteNote = finalNote
+                previewTargetName = prepared.name
                 saveRouteDraft = null
                 scope.launch {
                     snackbarHostState.showSnackbar(
@@ -3359,6 +3697,8 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                 selectedPreviewRouteId = decoded.route.routeId
                 previewTargetWaypoints = decoded.route.waypoints
                 previewTargetName = decoded.route.name
+                loadedSavedRouteId = entity.routeId
+                loadedSavedRouteNote = entity.note
                 followUser = false
                 userHasManuallyMovedMap = true
                 fitPreviewRoutesCamera(
@@ -3383,12 +3723,20 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
             onSyncNow = { viewModel.triggerImmediateDriveSync() },
             onUpdateMeta = { routeId, newName, newNote ->
                 viewModel.updatePlannedRouteMeta(routeId, newName, newNote)
+                if (loadedSavedRouteId == routeId) {
+                    previewTargetName = newName
+                    loadedSavedRouteNote = newNote
+                }
             },
             onDuplicateRoute = { entity ->
                 viewModel.duplicatePlannedRoute(entity)
             },
             onDeleteRoute = { entity ->
                 viewModel.deletePlannedRoute(entity.routeId)
+                if (loadedSavedRouteId == entity.routeId) {
+                    loadedSavedRouteId = null
+                    loadedSavedRouteNote = ""
+                }
             },
             onDismiss = { showSavedRoutesSheet = false }
         )
@@ -3441,19 +3789,19 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                     OutlinedTextField(
                         value = stopName,
                         onValueChange = { stopName = it },
-                        label = { Text(tr("Stop Name", "Názov zastávky")) },
+                        label = { Text(tr("Stop Name", "Názov zastávky", "ชื่อจุดแวะพัก")) },
                         singleLine = true
                     )
                     OutlinedTextField(
                         value = stopLatText,
                         onValueChange = { stopLatText = it },
-                        label = { Text("Latitude") },
+                        label = { Text(tr("Latitude", "Zemepisná šírka", "ละติจูด")) },
                         singleLine = true
                     )
                     OutlinedTextField(
                         value = stopLonText,
                         onValueChange = { stopLonText = it },
-                        label = { Text("Longitude") },
+                        label = { Text(tr("Longitude", "Zemepisná dĺžka", "ลองจิจูด")) },
                         singleLine = true
                     )
                 }
@@ -3466,7 +3814,10 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                         showAddStopDialog = false
                         scope.launch {
                             viewModel.navigationController.addStopWhileRiding(
-                                stopName.ifBlank { "Via Stop" }, lat, lon,
+                                stopName.ifBlank {
+                                    appLang.pick("Via Stop", "Nová zastávka", "จุดแวะพัก")
+                                },
+                                lat, lon,
                                 StopInsertStrategy.INSERT_NEXT, curLat, curLon
                             )
                         }
@@ -3480,7 +3831,10 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                             showAddStopDialog = false
                             scope.launch {
                                 viewModel.navigationController.addStopWhileRiding(
-                                    stopName.ifBlank { "Detour Stop" }, lat, lon,
+                                    stopName.ifBlank {
+                                        appLang.pick("Detour Stop", "Zastávka obchádzky", "จุดแวะอ้อมเส้นทาง")
+                                    },
+                                    lat, lon,
                                     StopInsertStrategy.OPTIMAL_DETOUR, curLat, curLon
                                 )
                             }
@@ -3527,6 +3881,11 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                         viewModel.navigationController.addStopWhileRiding(
                             poi.formattedBilingualName(), poi.latitude, poi.longitude, strategy, curLat, curLon
                         )
+                    } else if (previewRoutes.isNotEmpty() && previewTargetWaypoints.size >= 2) {
+                        insertPreviewViaStop(
+                            stop = buildTargetFromPoi(poi),
+                            strategy = strategy
+                        )
                     } else {
                         previewRoutesToTarget(
                             SelectedMapTarget(
@@ -3561,7 +3920,6 @@ private fun MapSwitcherColorsOptionsSheet(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val appLang = LocalAppLang.current
-    val isSk = appLang == AppLang.SK
     val settings by viewModel.settingsSnapshot.collectAsState()
     val themeStyleMenu by viewModel.offlineMapManager.activeThemeStyleMenu.collectAsState()
 
@@ -3605,7 +3963,7 @@ private fun MapSwitcherColorsOptionsSheet(
             TabRow(selectedTabIndex = activeTab, containerColor = CarbonObsidianBg, contentColor = RacingAmberPrimary) {
                 Tab(selected = activeTab == 0, onClick = { activeTab = 0 }, text = { Text(trRes(R.string.maps_switcher_title), fontSize = 12.sp, maxLines = 1) })
                 Tab(selected = activeTab == 1, onClick = { activeTab = 1 }, text = { Text(trRes(R.string.maps_colors_title), fontSize = 12.sp, maxLines = 1) })
-                Tab(selected = activeTab == 2, onClick = { activeTab = 2 }, text = { Text(tr("Options", "Možnosti"), fontSize = 12.sp, maxLines = 1) })
+                Tab(selected = activeTab == 2, onClick = { activeTab = 2 }, text = { Text(tr("Options", "Možnosti", "ตัวเลือก"), fontSize = 12.sp, maxLines = 1) })
             }
 
             Column(modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -3616,12 +3974,18 @@ private fun MapSwitcherColorsOptionsSheet(
                         val onlineList = allSources.filter { !it.isOffline }
 
                         if (offlineList.isNotEmpty()) {
-                            Text(tr("OFFLINE DOWNLOADED / IMPORTED MAPS", "OFFLINE STIAHNUTÉ / IMPORTOVANÉ MAPY"), color = ApexEmeraldGreen, fontSize = 10.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                            Text(
+                                tr("OFFLINE DOWNLOADED / IMPORTED MAPS", "OFFLINE STIAHNUTÉ / IMPORTOVANÉ MAPY", "แผนที่ออฟไลน์ที่ดาวน์โหลด / นำเข้า"),
+                                color = ApexEmeraldGreen,
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold
+                            )
                             offlineList.forEach { src ->
                                 val selected = activeSourceId == src.id
                                 MapSourceRow(
-                                    title = if (isSk) src.titleSk else src.titleEn,
-                                    subtitle = if (isSk) src.subtitleSk else src.subtitleEn,
+                                    title = src.localizedTitle(appLang),
+                                    subtitle = src.localizedSubtitle(appLang),
                                     selected = selected,
                                     isOffline = true,
                                     onClick = {
@@ -3632,12 +3996,18 @@ private fun MapSwitcherColorsOptionsSheet(
                             }
                         }
 
-                        Text(tr("ONLINE FREE MAPS", "ONLINE BEZPLATNÉ MAPY"), color = TelemetryIceCyan, fontSize = 10.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                        Text(
+                            tr("ONLINE FREE MAPS", "ONLINE BEZPLATNÉ MAPY", "แผนที่ออนไลน์ฟรี"),
+                            color = TelemetryIceCyan,
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold
+                        )
                         onlineList.forEach { src ->
                             val selected = activeSourceId == src.id
                             MapSourceRow(
-                                title = if (isSk) src.titleSk else src.titleEn,
-                                subtitle = if (isSk) src.subtitleSk else src.subtitleEn,
+                                title = src.localizedTitle(appLang),
+                                subtitle = src.localizedSubtitle(appLang),
                                 selected = selected,
                                 isOffline = false,
                                 onClick = {
@@ -3660,7 +4030,7 @@ private fun MapSwitcherColorsOptionsSheet(
 
                     // TAB 1: MAP COLORS (Live without moving camera!)
                     1 -> {
-                        Text(tr("COLOR PRESETS", "FAREBNÉ PREDVOĽBY"), color = TelemetryIceCyan, fontSize = 10.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                        Text(tr("COLOR PRESETS", "FAREBNÉ PREDVOĽBY", "ชุดสีที่ตั้งไว้"), color = TelemetryIceCyan, fontSize = 10.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
                         Row(
                             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -3689,12 +4059,12 @@ private fun MapSwitcherColorsOptionsSheet(
                                                 .border(1.dp, Color.White, CircleShape)
                                         )
                                     },
-                                    label = { Text(if (isSk) preset.labelSk else preset.labelEn, fontSize = 11.sp) }
+                                    label = { Text(preset.localizedLabel(appLang), fontSize = 11.sp) }
                                 )
                             }
                         }
 
-                        Text(tr("ROUTE LINE COLOR", "FARBA TRASY"), color = TelemetryIceCyan, fontSize = 10.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                        Text(tr("ROUTE LINE COLOR", "FARBA TRASY", "สีเส้นทาง"), color = TelemetryIceCyan, fontSize = 10.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -3715,9 +4085,9 @@ private fun MapSwitcherColorsOptionsSheet(
                             }
                         }
 
-                        Text(tr("FINE COLOR ADJUSTMENT", "JEMNÉ DOLADENIE FARIEB"), color = Color.LightGray, fontSize = 10.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                        Text(tr("FINE COLOR ADJUSTMENT", "JEMNÉ DOLADENIE FARIEB", "ปรับแต่งสีอย่างละเอียด"), color = Color.LightGray, fontSize = 10.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
                         ColorSliderRow(
-                            label = tr("Hue Rotate", "Odtieň (Hue)"),
+                            label = tr("Hue Rotate", "Odtieň (Hue)", "หมุนโทนสี (Hue)"),
                             value = settings.mapHueRotateDeg,
                             range = -180f..180f,
                             valueLabel = "${settings.mapHueRotateDeg.toInt()}°",
@@ -3729,7 +4099,7 @@ private fun MapSwitcherColorsOptionsSheet(
                             }
                         )
                         ColorSliderRow(
-                            label = tr("Saturation", "Sýtosť"),
+                            label = tr("Saturation", "Sýtosť", "ความอิ่มตัวของสี"),
                             value = settings.mapSaturation,
                             range = -1f..1f,
                             valueLabel = String.format(Locale.US, "%+.2f", settings.mapSaturation),
@@ -3741,7 +4111,7 @@ private fun MapSwitcherColorsOptionsSheet(
                             }
                         )
                         ColorSliderRow(
-                            label = tr("Contrast", "Kontrast"),
+                            label = tr("Contrast", "Kontrast", "คอนทราสต์"),
                             value = settings.mapContrast,
                             range = -0.5f..0.8f,
                             valueLabel = String.format(Locale.US, "%+.2f", settings.mapContrast),
@@ -3753,7 +4123,7 @@ private fun MapSwitcherColorsOptionsSheet(
                             }
                         )
                         ColorSliderRow(
-                            label = tr("Brightness", "Jas"),
+                            label = tr("Brightness", "Jas", "ความสว่าง"),
                             value = settings.mapBrightness,
                             range = 0.3f..1.3f,
                             valueLabel = "${(settings.mapBrightness * 100).toInt()}%",
@@ -3781,9 +4151,13 @@ private fun MapSwitcherColorsOptionsSheet(
                         val discoveredLangs = activeMeta?.embeddedLanguages.orEmpty()
                         Text(
                             text = if (discoveredLangs.isNotEmpty()) {
-                                tr("MAP LABEL LANGUAGE (embedded in map: ${discoveredLangs.joinToString(", ").uppercase()})", "JAZYK POPISOV MAPY (v mape: ${discoveredLangs.joinToString(", ").uppercase()})")
+                                tr(
+                                    "MAP LABEL LANGUAGE (embedded in map: ${discoveredLangs.joinToString(", ").uppercase()})",
+                                    "JAZYK POPISOV MAPY (v mape: ${discoveredLangs.joinToString(", ").uppercase()})",
+                                    "ภาษาป้ายชื่อบนแผนที่ (ในแผนที่: ${discoveredLangs.joinToString(", ").uppercase()})"
+                                )
                             } else {
-                                tr("MAP LABEL LANGUAGE", "JAZYK POPISOV MAPY")
+                                tr("MAP LABEL LANGUAGE", "JAZYK POPISOV MAPY", "ภาษาป้ายชื่อบนแผนที่")
                             },
                             color = TelemetryIceCyan,
                             fontSize = 10.sp,
@@ -3792,10 +4166,11 @@ private fun MapSwitcherColorsOptionsSheet(
                         )
 
                         // Show embedded languages from active .map FIRST, then common languages
-                        val languageChips = remember(discoveredLangs) {
+                        val localLabel = appLang.pick("Local", "Lokálny", "ภาษาท้องถิ่น")
+                        val languageChips = remember(discoveredLangs, localLabel) {
                             val seen = linkedSetOf<String>()
                             val out = mutableListOf<Pair<String, String>>()
-                            out.add("" to if (isSk) "Lokálny" else "Local")
+                            out.add("" to localLabel)
                             seen.add("")
                             discoveredLangs.forEach { code ->
                                 if (seen.add(code)) out.add(code to code.uppercase(Locale.US))
@@ -3821,7 +4196,7 @@ private fun MapSwitcherColorsOptionsSheet(
 
                         // Text Scale slider (0.75x - 1.75x)
                         ColorSliderRow(
-                            label = tr("Map Text Scale", "Veľkosť písma mapy"),
+                            label = tr("Map Text Scale", "Veľkosť písma mapy", "ขนาดตัวอักษรบนแผนที่"),
                             value = settings.mapTextScale,
                             range = 0.75f..1.75f,
                             valueLabel = String.format(Locale.US, "%.2fx", settings.mapTextScale),
@@ -3829,18 +4204,28 @@ private fun MapSwitcherColorsOptionsSheet(
                         )
 
                         // Map Layer Visibility Toggles
-                        Text(tr("MAP FEATURES", "PRVKY MAPY"), color = TelemetryIceCyan, fontSize = 10.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
-                        OptionToggleRow(tr("3D / Footprint Buildings", "Budovy"), settings.showMapBuildings) { v ->
+                        Text(tr("MAP FEATURES", "PRVKY MAPY", "องค์ประกอบแผนที่"), color = TelemetryIceCyan, fontSize = 10.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                        OptionToggleRow(tr("3D / Footprint Buildings", "Budovy", "อาคาร 3 มิติ / โครงร่างอาคาร"), settings.showMapBuildings) { v ->
                             viewModel.updateSettings { it.showMapBuildings = v }
                         }
-                        OptionToggleRow(tr("Map POIs & Amenities", "Body záujmu (POI)"), settings.showMapPois) { v ->
+                        OptionToggleRow(tr("Map POIs & Amenities", "Body záujmu (POI)", "จุดสนใจ (POI) และสิ่งอำนวยความสะดวก"), settings.showMapPois) { v ->
                             viewModel.updateSettings { it.showMapPois = v }
                         }
-                        OptionToggleRow(tr("Elevation Contours / Hillshade", "Vrstevnice / reliéf"), settings.showMapContours) { v ->
+                        OptionToggleRow(tr("Elevation Contours / Hillshade", "Vrstevnice / reliéf", "เส้นชั้นความสูง / เงาภูมิประเทศ"), settings.showMapContours) { v ->
                             viewModel.updateSettings { it.showMapContours = v }
                         }
-                        OptionToggleRow(tr("Street & City Labels", "Názvy ulíc a miest"), settings.showMapLabels) { v ->
+                        OptionToggleRow(tr("Street & City Labels", "Názvy ulíc a miest", "ชื่อถนนและเมือง"), settings.showMapLabels) { v ->
                             viewModel.updateSettings { it.showMapLabels = v }
+                        }
+                        OptionToggleRow(
+                            tr(
+                                "Auto-zoom by speed during navigation",
+                                "Automatický zoom podľa rýchlosti pri navigácii",
+                                "ซูมอัตโนมัติตามความเร็วระหว่างนำทาง"
+                            ),
+                            settings.autoZoomBySpeed
+                        ) { v ->
+                            viewModel.updateSettings { it.autoZoomBySpeed = v }
                         }
 
                         HorizontalDivider(color = TitaniumBorder)
@@ -3857,13 +4242,13 @@ private fun MapSwitcherColorsOptionsSheet(
                         // Mapsforge Render Theme Selector + Custom .xml Import
                         HorizontalDivider(color = TitaniumBorder)
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text(tr("OFFLINE .MAP RENDER THEME", "ŠTÝL OFFLINE .MAP"), color = RacingAmberPrimary, fontSize = 10.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                            Text(tr("OFFLINE .MAP RENDER THEME", "ŠTÝL OFFLINE .MAP", "ธีมแสดงผลแผนที่ออฟไลน์ .MAP"), color = RacingAmberPrimary, fontSize = 10.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
                             TextButton(onClick = { importXmlThemeLauncher.launch(arrayOf("text/xml", "application/xml", "*/*")) }) {
-                                Text(tr("+ Import .xml", "+ Import .xml"), color = TelemetryIceCyan, fontSize = 11.sp)
+                                Text(tr("+ Import .xml", "+ Import .xml", "+ นำเข้า .xml"), color = TelemetryIceCyan, fontSize = 11.sp)
                             }
                         }
                         val builtInThemes = listOf(
-                            "AUTO" to tr("Auto", "Auto"),
+                            "AUTO" to tr("Auto", "Auto", "อัตโนมัติ"),
                             "MOTORIDER" to "Motorider",
                             "MOTORIDER_DARK" to "Motorider Dark",
                             "DEFAULT" to "Default Topo",
@@ -3886,7 +4271,7 @@ private fun MapSwitcherColorsOptionsSheet(
                         // Dynamic XML Theme Style & Overlay Options (e.g. Elevate / Motorider categories)
                         themeStyleMenu?.let { menu ->
                             if (menu.styles.isNotEmpty()) {
-                                Text(tr("THEME STYLE & OVERLAYS", "ŠTÝL A VRSTVY TÉMY"), color = ApexEmeraldGreen, fontSize = 10.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                                Text(tr("THEME STYLE & OVERLAYS", "ŠTÝL A VRSTVY TÉMY", "สไตล์ธีมและเลเยอร์ซ้อนทับ"), color = ApexEmeraldGreen, fontSize = 10.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
                                 val currentStyleId = settings.mapsforgeThemeStyleId.ifBlank { menu.defaultStyleId }
                                 Row(
                                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -3922,7 +4307,7 @@ private fun MapSwitcherColorsOptionsSheet(
             onDismissRequest = { infoSource = null },
             title = {
                 Text(
-                    text = if (isSk) src.titleSk else src.titleEn,
+                    text = src.localizedTitle(appLang),
                     color = Color.White,
                     fontWeight = FontWeight.Bold,
                     fontSize = 16.sp
@@ -3942,7 +4327,11 @@ private fun MapSwitcherColorsOptionsSheet(
                         fontSize = 13.sp
                     )
                     Text(
-                        text = "Map engine: MapLibre Native",
+                        text = tr(
+                            "Map engine: MapLibre Native",
+                            "Mapový engine: MapLibre Native",
+                            "เอนจินแผนที่: MapLibre Native"
+                        ),
                         color = Color.LightGray,
                         fontSize = 11.sp
                     )
@@ -3986,7 +4375,6 @@ private fun AutoShowPoiAndCacheSheet(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val appLang = LocalAppLang.current
-    val isSk = appLang == AppLang.SK
     val settings by viewModel.settingsSnapshot.collectAsState()
     val bgDownloads by BackgroundDownloadService.summary.collectAsState()
 
@@ -4100,7 +4488,11 @@ private fun AutoShowPoiAndCacheSheet(
 
             // Auto-Show Nearby Categories list
             Text(
-                text = tr("AUTO-SHOW NEARBY CATEGORIES", "AUTOMATICKY ZOBRAZIŤ KATEGÓRIE"),
+                text = tr(
+                    "AUTO-SHOW NEARBY CATEGORIES",
+                    "AUTOMATICKY ZOBRAZIŤ KATEGÓRIE",
+                    "แสดงหมวดหมู่ใกล้เคียงอัตโนมัติ"
+                ),
                 color = TelemetryIceCyan,
                 fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace,
@@ -4146,7 +4538,7 @@ private fun AutoShowPoiAndCacheSheet(
                                 }
                             }
                             Text(
-                                text = cat.label(isSk),
+                                text = cat.localizedLabel(appLang),
                                 color = Color.White,
                                 fontSize = 13.sp,
                                 fontWeight = if (checked) FontWeight.Bold else FontWeight.Medium
@@ -4187,7 +4579,11 @@ private fun AutoShowPoiAndCacheSheet(
 
             // Download POIs in Current Map Area to Cache
             Text(
-                text = tr("DOWNLOAD POIS IN CURRENT MAP AREA TO CACHE", "STIAHNUŤ POI AKTUÁLNEJ OBLASTI DO CACHE"),
+                text = tr(
+                    "DOWNLOAD POIS IN CURRENT MAP AREA TO CACHE",
+                    "STIAHNUŤ POI AKTUÁLNEJ OBLASTI DO CACHE",
+                    "ดาวน์โหลด POI ในพื้นที่แผนที่ปัจจุบันลงแคช"
+                ),
                 color = ApexEmeraldGreen,
                 fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace,
@@ -4218,7 +4614,7 @@ private fun AutoShowPoiAndCacheSheet(
                                 modifier = Modifier.size(14.dp)
                             )
                         },
-                        label = { Text(cat.label(isSk), fontSize = 11.sp) }
+                        label = { Text(cat.localizedLabel(appLang), fontSize = 11.sp) }
                     )
                 }
             }
@@ -4278,7 +4674,7 @@ private fun AutoShowPoiAndCacheSheet(
             }
             lastDownloadSummary?.let { summary ->
                 val sourcesText = summary.sourcesUsed.joinToString(", ")
-                    .ifBlank { tr("Local cache", "Lokálna cache") }
+                    .ifBlank { tr("Local cache", "Lokálna cache", "แคชในเครื่อง") }
                 Surface(
                     color = ApexEmeraldGreen.copy(alpha = 0.12f),
                     border = BorderStroke(1.dp, ApexEmeraldGreen.copy(alpha = 0.55f)),
@@ -4292,7 +4688,8 @@ private fun AutoShowPoiAndCacheSheet(
                         Text(
                             text = tr(
                                 "${summary.totalPoisCached} unique POIs • ${summary.duplicatesRemovedCount} duplicates removed",
-                                "${summary.totalPoisCached} unikátnych POI • ${summary.duplicatesRemovedCount} odstránených duplicít"
+                                "${summary.totalPoisCached} unikátnych POI • ${summary.duplicatesRemovedCount} odstránených duplicít",
+                                "พบ ${summary.totalPoisCached} POI ไม่ซ้ำ • ลบรายการซ้ำ ${summary.duplicatesRemovedCount} รายการ"
                             ),
                             color = ApexEmeraldGreen,
                             fontSize = 11.sp,
@@ -4300,7 +4697,7 @@ private fun AutoShowPoiAndCacheSheet(
                             fontFamily = FontFamily.Monospace
                         )
                         Text(
-                            text = tr("Sources: $sourcesText", "Zdroje: $sourcesText"),
+                            text = tr("Sources: $sourcesText", "Zdroje: $sourcesText", "แหล่งข้อมูล: $sourcesText"),
                             color = TelemetryIceCyan,
                             fontSize = 10.sp,
                             fontFamily = FontFamily.Monospace
@@ -4319,7 +4716,8 @@ private fun AutoShowPoiAndCacheSheet(
                     viewModel.osmFreeSearchClient.offlinePoiProvider = viewModel.offlineMapManager.offlinePoiProvider
                     val dlTitle = appLang.pick(
                         "Map Area POIs ($areaRadiusKm km)",
-                        "POI oblasti ($areaRadiusKm km)"
+                        "POI oblasti ($areaRadiusKm km)",
+                        "POI พื้นที่แผนที่ ($areaRadiusKm กม.)"
                     )
                     val cats = selectedDownloadCats.toList()
                     val started = BackgroundDownloadService.enqueue(
@@ -4338,15 +4736,16 @@ private fun AutoShowPoiAndCacheSheet(
                         )
                         if (res.isFailure) {
                             throw res.exceptionOrNull() ?: IllegalStateException(
-                                appLang.pick("Download failed", "Sťahovanie zlyhalo")
+                                appLang.pick("Download failed", "Sťahovanie zlyhalo", "ดาวน์โหลดไม่สำเร็จ")
                             )
                         }
                         val summary = res.getOrThrow()
                         val sourcesText = summary.sourcesUsed.joinToString(", ")
-                            .ifBlank { if (isSk) "Lokálna cache" else "Local cache" }
+                            .ifBlank { appLang.pick("Local cache", "Lokálna cache", "แคชในเครื่อง") }
                         val doneMsg = appLang.pick(
                             "${summary.totalPoisCached} unique POIs • ${summary.duplicatesRemovedCount} duplicates removed • $sourcesText",
-                            "${summary.totalPoisCached} unikátnych POI • ${summary.duplicatesRemovedCount} odstránených duplicít • $sourcesText"
+                            "${summary.totalPoisCached} unikátnych POI • ${summary.duplicatesRemovedCount} odstránených duplicít • $sourcesText",
+                            "พบ ${summary.totalPoisCached} POI ไม่ซ้ำ • ลบรายการซ้ำ ${summary.duplicatesRemovedCount} รายการ • $sourcesText"
                         )
                         withContext(Dispatchers.Main) {
                             lastDownloadSummary = summary
@@ -4357,12 +4756,13 @@ private fun AutoShowPoiAndCacheSheet(
                     if (!started) {
                         downloadBlockedOrError = true
                         downloadProgressText = BackgroundDownloadService.summary.value.lastMessage.ifBlank {
-                            NetworkPolicyGuard.blockMessage(NetworkPolicyGuard.checkDownloadAllowed(context), isSk)
+                            localizedNetworkBlockMessage(NetworkPolicyGuard.checkDownloadAllowed(context), appLang)
                         }
                     } else {
                         downloadProgressText = appLang.pick(
                             "Downloading POIs ($areaRadiusKm km radius)...",
-                            "Sťahujem POI (okruh $areaRadiusKm km)..."
+                            "Sťahujem POI (okruh $areaRadiusKm km)...",
+                            "กำลังดาวน์โหลด POI (รัศมี $areaRadiusKm กม.)..."
                         )
                     }
                 },
@@ -4375,7 +4775,8 @@ private fun AutoShowPoiAndCacheSheet(
                 Text(
                     text = tr(
                         "Download Map Area POIs ($areaRadiusKm km)",
-                        "Stiahnuť POI oblasti ($areaRadiusKm km)"
+                        "Stiahnuť POI oblasti ($areaRadiusKm km)",
+                        "ดาวน์โหลด POI พื้นที่แผนที่ ($areaRadiusKm กม.)"
                     ),
                     color = Color.Black,
                     fontWeight = FontWeight.Black,
@@ -4387,7 +4788,11 @@ private fun AutoShowPoiAndCacheSheet(
 
             // POI Cache Size Limit (max 4 GB)
             Text(
-                text = tr("POI CACHE SIZE LIMIT (MAX 4 GB)", "LIMIT VEĽKOSTI POI CACHE (MAX 4 GB)"),
+                text = tr(
+                    "POI CACHE SIZE LIMIT (MAX 4 GB)",
+                    "LIMIT VEĽKOSTI POI CACHE (MAX 4 GB)",
+                    "จำกัดขนาดแคช POI (สูงสุด 4 GB)"
+                ),
                 color = RacingAmberPrimary,
                 fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace,
@@ -4398,7 +4803,11 @@ private fun AutoShowPoiAndCacheSheet(
             Text(
                 text = String.format(
                     Locale.US,
-                    "Used %.1f MB / Max %d MB • %d tiles • %d POIs",
+                    tr(
+                        "Used %.1f MB / Max %d MB • %d tiles • %d POIs",
+                        "Využité %.1f MB / Max %d MB • %d dlaždíc • %d POI",
+                        "ใช้แล้ว %.1f MB / สูงสุด %d MB • %d ไทล์ • %d POI"
+                    ),
                     usedMb,
                     maxMb,
                     cacheStats.tileCount,
@@ -4443,7 +4852,7 @@ private fun AutoShowPoiAndCacheSheet(
                                     )
                                     Column {
                                         Text(
-                                            text = stat.category.label(isSk),
+                                            text = stat.category.localizedLabel(appLang),
                                             color = Color.White,
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.Bold
@@ -4469,7 +4878,7 @@ private fun AutoShowPoiAndCacheSheet(
                                 ) {
                                     Icon(
                                         Icons.Default.Delete,
-                                        contentDescription = tr("Delete category", "Vymazať kategóriu"),
+                                        contentDescription = tr("Delete category", "Vymazať kategóriu", "ลบหมวดหมู่"),
                                         tint = RedlineCrimson,
                                         modifier = Modifier.size(16.dp)
                                     )
@@ -4501,7 +4910,7 @@ private fun AutoShowPoiAndCacheSheet(
             }
 
             ColorSliderRow(
-                label = tr("Max Cache Size", "Maximálna veľkosť cache"),
+                label = tr("Max Cache Size", "Maximálna veľkosť cache", "ขนาดแคชสูงสุด"),
                 value = settings.poiCacheMaxMb.toFloat(),
                 range = 16f..4096f,
                 valueLabel = if (settings.poiCacheMaxMb >= 1024) {
@@ -4522,7 +4931,7 @@ private fun AutoShowPoiAndCacheSheet(
                         }
                         refreshCacheStats()
                         downloadBlockedOrError = false
-                        downloadProgressText = appLang.pick("POI cache cleared", "POI cache vymazaná")
+                        downloadProgressText = appLang.pick("POI cache cleared", "POI cache vymazaná", "ล้างแคช POI แล้ว")
                     }
                 },
                 border = BorderStroke(1.dp, RedlineCrimson),
@@ -4530,7 +4939,7 @@ private fun AutoShowPoiAndCacheSheet(
             ) {
                 Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = RedlineCrimson, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text(tr("Clear Cache", "Vymazať cache"), color = RedlineCrimson, fontWeight = FontWeight.Bold)
+                Text(tr("Clear Cache", "Vymazať cache", "ล้างแคช"), color = RedlineCrimson, fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -4628,7 +5037,7 @@ private fun OptionToggleRow(label: String, checked: Boolean, onCheckedChange: (B
 @Composable
 private fun PinCategoryPickerRow(
     selectedCategory: MapPinCategory,
-    isSk: Boolean,
+    appLang: AppLang,
     overlayPalette: MapOverlayPalette,
     onSelectCategory: (MapPinCategory) -> Unit
 ) {
@@ -4661,12 +5070,12 @@ private fun PinCategoryPickerRow(
                 ) {
                     Icon(
                         imageVector = cat.composeIcon(),
-                        contentDescription = cat.label(isSk),
+                        contentDescription = cat.localizedLabel(appLang),
                         tint = if (isSelected) Color.White else catColor,
                         modifier = Modifier.size(13.dp)
                     )
                     Text(
-                        text = cat.label(isSk),
+                        text = cat.localizedLabel(appLang),
                         color = if (isSelected) Color.White else overlayPalette.textPrimary,
                         fontSize = 10.sp,
                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
@@ -4714,11 +5123,17 @@ private fun routeStopCategoryToPinCategory(cat: RouteStopCategory): MapPinCatego
     RouteStopCategory.REST_AREA -> MapPinCategory.PARKING
 }
 
-private fun buildRoundtripStopPois(option: RoundtripOption): List<PoiResultItem> {
+private fun buildRoundtripStopPois(option: RoundtripOption, appLang: AppLang): List<PoiResultItem> {
     val planned = option.plannedRoute ?: return option.scenicStops
     return planned.stops.map { stop ->
         val pinCat = routeStopCategoryToPinCategory(stop.category)
-        val breakText = if (stop.suggestedBreakMin > 0) "${stop.suggestedBreakMin} min break" else null
+        val breakText = if (stop.suggestedBreakMin > 0) {
+            appLang.pick(
+                "${stop.suggestedBreakMin} min break",
+                "${stop.suggestedBreakMin} min prestávka",
+                "พัก ${stop.suggestedBreakMin} นาที"
+            )
+        } else null
         val summary = listOfNotNull(
             stop.reason.takeIf { it.isNotBlank() },
             breakText
@@ -4747,7 +5162,7 @@ private fun BoxScope.RouteOptionsPreviewCard(
     previewRoutes: List<ComputedRoute>,
     selectedPreviewRouteId: String?,
     distanceUnit: DistanceUnit,
-    isSk: Boolean,
+    appLang: AppLang,
     isLandscape: Boolean,
     overlayPalette: MapOverlayPalette,
     activeBikeTypes: Set<MotorbikeType>,
@@ -4782,9 +5197,9 @@ private fun BoxScope.RouteOptionsPreviewCard(
     val visibleStyles = RoutePlannerEngine.stylesForMotorbikeTypes(activeBikeTypes, isCarProfile)
     val isRefreshingBikeTypes = loadingExtraStyleCode == "__BIKE_TYPE_REFRESH__"
     val minDistM = previewRoutes.minOfOrNull { it.distanceMeters } ?: 0.0
-    val bikeSummaryLabel = remember(activeBikeTypes, isSk, showBikeTypeFilter) {
-        val primary = activeBikeTypes.firstOrNull()?.label(isSk)?.substringBefore(" / ")
-            ?: if (isSk) "Moto" else "Road"
+    val bikeSummaryLabel = remember(activeBikeTypes, appLang, showBikeTypeFilter) {
+        val primary = activeBikeTypes.firstOrNull()?.localizedLabel(appLang)?.substringBefore(" / ")
+            ?: appLang.pick("Road", "Moto", "ทางเรียบ")
         val extra = if (activeBikeTypes.size > 1) "+${activeBikeTypes.size - 1}" else ""
         val arrow = if (showBikeTypeFilter) "▴" else "▾"
         "$primary$extra $arrow"
@@ -4857,7 +5272,7 @@ private fun BoxScope.RouteOptionsPreviewCard(
                             shape = RoundedCornerShape(6.dp)
                         ) {
                             Text(
-                                text = "+$viaStopCount via",
+                                text = tr("+$viaStopCount via", "+$viaStopCount prejazd.", "+$viaStopCount จุดแวะ"),
                                 color = overlayPalette.accentAmber,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 9.5.sp,
@@ -4946,7 +5361,7 @@ private fun BoxScope.RouteOptionsPreviewCard(
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                             ) {
                                 Text(
-                                    text = motoType.label(isSk),
+                                    text = motoType.localizedLabel(appLang),
                                     color = if (selected) overlayPalette.accentCyan else overlayPalette.textSecondary,
                                     fontSize = 10.sp,
                                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
@@ -5073,7 +5488,7 @@ private fun BoxScope.RouteOptionsPreviewCard(
                     val existing = previewRoutes.firstOrNull { it.styleCode.equals(style.code, ignoreCase = true) }
                     val isSelectedStyle = selectedOption.styleCode.equals(style.code, ignoreCase = true)
                     val isLoadingStyle = loadingExtraStyleCode == style.code
-                    val chipLabel = if (isSk) style.labelSk else style.labelEn
+                    val chipLabel = style.localizedLabel(appLang)
                     Surface(
                         onClick = { onSelectStyle(style) },
                         enabled = !isLoadingStyle,
@@ -5359,7 +5774,7 @@ private fun BoxScope.RouteOptionsPreviewCard(
                             isSelected = option.routeId == selectedOption.routeId,
                             minDistM = minDistM,
                             distanceUnit = distanceUnit,
-                            isSk = isSk,
+                            appLang = appLang,
                             overlayPalette = overlayPalette,
                             roundtripScenicStopCount = roundtripStopCount,
                             onSelect = { onSelectRoute(option.routeId) },
@@ -5383,7 +5798,7 @@ private fun BoxScope.RouteOptionsPreviewCard(
                             isSelected = option.routeId == selectedOption.routeId,
                             minDistM = minDistM,
                             distanceUnit = distanceUnit,
-                            isSk = isSk,
+                            appLang = appLang,
                             overlayPalette = overlayPalette,
                             roundtripScenicStopCount = roundtripStopCount,
                             onSelect = { onSelectRoute(option.routeId) },
@@ -5481,15 +5896,13 @@ private fun RoutePreviewOptionCard(
     isSelected: Boolean,
     minDistM: Double,
     distanceUnit: DistanceUnit,
-    isSk: Boolean,
+    appLang: AppLang,
     overlayPalette: MapOverlayPalette,
     roundtripScenicStopCount: Int = 0,
     onSelect: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val optionLabel = (if (isSk) option.optionLabelSk else option.optionLabelEn).ifBlank {
-        RoutingProfile.fromCode(option.profileCode).let { if (isSk) it.labelSk else it.labelEn }
-    }
+    val optionLabel = option.localizedOptionLabel(appLang)
     val durationText = formatPreviewDuration(option.durationSeconds)
     val distText = PoiResultItem.formatMetersCompact(option.distanceMeters, distanceUnit)
     val elevText = "${option.elevationGainMeters.toInt()}m"
@@ -5594,7 +6007,11 @@ private fun RoutePreviewOptionCard(
                     }
                     if (option.curveCount > 0) {
                         RoutePreviewMicroBadge(
-                            text = "${option.curveCount} ${if (isSk) "zákr." else "curves"}",
+                            text = tr(
+                                "${option.curveCount} curves",
+                                "${option.curveCount} zákr.",
+                                "${option.curveCount} โค้ง"
+                            ),
                             color = RacingAmberPrimary
                         )
                     }
@@ -5860,7 +6277,11 @@ private fun PortraitNavBottomPanel(
                     fontFamily = FontFamily.Monospace
                 )
                 Text(
-                    text = if (isCarProfile) tr("LATERAL G", "BOČNÉ G") else tr("LEAN", "NÁKLON"),
+                    text = if (isCarProfile) {
+                        tr("LATERAL G", "BOČNÉ G", "แรง G ด้านข้าง")
+                    } else {
+                        tr("LEAN", "NÁKLON", "องศาเอียง")
+                    },
                     color = Color.Gray,
                     fontSize = 10.sp
                 )
@@ -5873,7 +6294,12 @@ private fun PortraitNavBottomPanel(
                     fontWeight = FontWeight.Bold
                 )
                 val etaMin = (navState.remainingDurationSeconds / 60L).coerceAtLeast(0L)
-                Text("ETA $etaMin min", color = ApexEmeraldGreen, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    tr("ETA $etaMin min", "ETA $etaMin min", "ถึงใน $etaMin นาที"),
+                    color = ApexEmeraldGreen,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
             }
         }
 
@@ -5900,7 +6326,7 @@ private fun PortraitNavBottomPanel(
                 modifier = Modifier.weight(1f).height(48.dp),
                 contentPadding = PaddingValues(4.dp)
             ) {
-                Text(tr("Rally", "Rally"), color = WarningGold, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                Text(tr("Rally", "Rally", "แรลลี่"), color = WarningGold, fontWeight = FontWeight.Bold, fontSize = 12.sp)
             }
             if (navState.isNavigating) {
                 Button(
@@ -5909,7 +6335,7 @@ private fun PortraitNavBottomPanel(
                     modifier = Modifier.weight(0.9f).height(48.dp),
                     contentPadding = PaddingValues(4.dp)
                 ) {
-                    Text(tr("STOP", "STOP"), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Text(tr("STOP", "STOP", "หยุด"), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                 }
             } else {
                 OutlinedButton(
@@ -5918,7 +6344,7 @@ private fun PortraitNavBottomPanel(
                     modifier = Modifier.weight(1f).height(48.dp),
                     contentPadding = PaddingValues(4.dp)
                 ) {
-                    Text(tr("Plan", "Plán"), color = ApexEmeraldGreen, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Text(tr("Plan", "Plán", "วางแผน"), color = ApexEmeraldGreen, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                 }
             }
         }
@@ -5959,7 +6385,7 @@ private fun LandscapeNavDashboardColumn(
                     fontFamily = FontFamily.Monospace
                 )
                 Text(
-                    text = navState.nextInstruction?.text ?: tr("Ready", "Pripravené"),
+                    text = navState.nextInstruction?.text ?: tr("Ready", "Pripravené", "พร้อมนำทาง"),
                     color = Color.White,
                     fontSize = 12.sp,
                     maxLines = 2
@@ -5975,8 +6401,21 @@ private fun LandscapeNavDashboardColumn(
                 fontWeight = FontWeight.Black,
                 fontFamily = FontFamily.Monospace
             )
+            val metricLabel = if (isCarProfile) {
+                tr(
+                    "LAT ${String.format(Locale.US, "%.2f", abs(lateralG))}G",
+                    "BOČ ${String.format(Locale.US, "%.2f", abs(lateralG))}G",
+                    "แรง G ข้าง ${String.format(Locale.US, "%.2f", abs(lateralG))}G"
+                )
+            } else {
+                tr(
+                    "LEAN ${abs(leanDeg).toInt()}°",
+                    "NÁKLON ${abs(leanDeg).toInt()}°",
+                    "เอียง ${abs(leanDeg).toInt()}°"
+                )
+            }
             Text(
-                text = "${settings.speedUnit.label} • ${if (isCarProfile) "LAT ${String.format(Locale.US, "%.2f", abs(lateralG))}G" else "LEAN ${abs(leanDeg).toInt()}°"}",
+                text = "${settings.speedUnit.label} • $metricLabel",
                 color = RacingAmberPrimary,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold
@@ -5986,19 +6425,28 @@ private fun LandscapeNavDashboardColumn(
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
             Surface(color = TftSurfaceElevated, shape = RoundedCornerShape(6.dp), modifier = Modifier.weight(1f).clickable { onResetTrip1() }) {
                 Column(modifier = Modifier.padding(6.dp)) {
-                    Text("TRIP 1", color = Color.Gray, fontSize = 9.sp)
+                    Text(tr("TRIP 1", "TRIP 1", "ทริป 1"), color = Color.Gray, fontSize = 9.sp)
                     Text("${String.format(Locale.US, "%.1f", navState.trip1Km)} km", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                 }
             }
             Surface(color = TftSurfaceElevated, shape = RoundedCornerShape(6.dp), modifier = Modifier.weight(1f).clickable { onResetTrip2() }) {
                 Column(modifier = Modifier.padding(6.dp)) {
-                    Text("TRIP 2", color = Color.Gray, fontSize = 9.sp)
+                    Text(tr("TRIP 2", "TRIP 2", "ทริป 2"), color = Color.Gray, fontSize = 9.sp)
                     Text("${String.format(Locale.US, "%.1f", navState.trip2Km)} km", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                 }
             }
         }
 
-        Text("HDG ${bearingDeg.toInt()}° • PITCH ${String.format(Locale.US, "%.1f", pitchDeg)}°", color = TelemetryIceCyan, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+        Text(
+            tr(
+                "HDG ${bearingDeg.toInt()}° • PITCH ${String.format(Locale.US, "%.1f", pitchDeg)}°",
+                "SMER ${bearingDeg.toInt()}° • SKLON ${String.format(Locale.US, "%.1f", pitchDeg)}°",
+                "ทิศ ${bearingDeg.toInt()}° • ก้มเงย ${String.format(Locale.US, "%.1f", pitchDeg)}°"
+            ),
+            color = TelemetryIceCyan,
+            fontSize = 10.sp,
+            fontFamily = FontFamily.Monospace
+        )
         if (bleWarning != null) {
             Text("BLE: $bleWarning", color = RedlineCrimson, fontSize = 10.sp, fontWeight = FontWeight.Bold)
         }
@@ -6046,7 +6494,7 @@ private fun DualLayerPoiSheet(
     onOpenGoogleMaps: (String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
-    val isSk = LocalAppLang.current == AppLang.SK
+    val appLang = LocalAppLang.current
     val savedWaypoints by viewModel.savedWaypoints.collectAsState()
     val navState by viewModel.navigationController.state.collectAsState()
     val settings by viewModel.settingsSnapshot.collectAsState()
@@ -6064,8 +6512,8 @@ private fun DualLayerPoiSheet(
         Column(modifier = Modifier.padding(16.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(trRes(R.string.nav_poi_along_route), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
             TabRow(selectedTabIndex = activeTab, containerColor = CarbonObsidianBg, contentColor = RacingAmberPrimary) {
-                Tab(selected = activeTab == 0, onClick = { activeTab = 0 }, text = { Text(tr("Free OSM POI (No Key)", "OSM POI (Bez kľúča)"), fontSize = 12.sp) })
-                Tab(selected = activeTab == 1, onClick = { activeTab = 1 }, text = { Text("Google Places (List)", fontSize = 12.sp) })
+                Tab(selected = activeTab == 0, onClick = { activeTab = 0 }, text = { Text(tr("Free OSM POI (No Key)", "OSM POI (Bez kľúča)", "OSM POI ฟรี (ไม่ต้องใช้คีย์)"), fontSize = 12.sp) })
+                Tab(selected = activeTab == 1, onClick = { activeTab = 1 }, text = { Text(tr("Google Places (List)", "Google Places (Zoznam)", "Google Places (รายการ)"), fontSize = 12.sp) })
             }
 
             if (activeTab == 0) {
@@ -6105,7 +6553,7 @@ private fun DualLayerPoiSheet(
                                     if (list.isEmpty()) errorMsg = res.exceptionOrNull()?.message
                                 }
                             },
-                            label = { Text(cat.label(isSk), fontSize = 11.sp) }
+                            label = { Text(cat.localizedLabel(appLang), fontSize = 11.sp) }
                         )
                     }
                 }
@@ -6113,7 +6561,7 @@ private fun DualLayerPoiSheet(
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
-                        label = { Text(tr("Search any city or POI (no key)", "Hľadať mesto alebo POI")) },
+                        label = { Text(tr("Search any city or POI (no key)", "Hľadať mesto alebo POI", "ค้นหาเมืองหรือจุดสนใจ (ไม่ต้องใช้คีย์)")) },
                         singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
@@ -6136,14 +6584,15 @@ private fun DualLayerPoiSheet(
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = ApexEmeraldGreen)
                     ) {
-                        Text(tr("Search", "Hľadať"), color = Color.Black, fontWeight = FontWeight.Bold)
+                        Text(tr("Search", "Hľadať", "ค้นหา"), color = Color.Black, fontWeight = FontWeight.Bold)
                     }
                 }
             } else {
                 Text(
                     text = tr(
                         "Google Places results are shown strictly in this text list (never pinned on OSM map per Terms 15.2).",
-                        "Výsledky Google Places sa zobrazujú výlučne v tomto textovom zozname (nikdy na OSM mape)."
+                        "Výsledky Google Places sa zobrazujú výlučne v tomto textovom zozname (nikdy na OSM mape).",
+                        "ผลลัพธ์ Google Places แสดงในรายการข้อความนี้เท่านั้น (ไม่ปักหมุดบนแผนที่ OSM ตามข้อกำหนด 15.2)"
                     ),
                     color = WarningGold,
                     fontSize = 10.sp
@@ -6152,7 +6601,7 @@ private fun DualLayerPoiSheet(
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
-                        label = { Text(tr("Search (coffee, hotel, viewpoint)", "Hľadať (káva, hotel, vyhliadka)")) },
+                        label = { Text(tr("Search (coffee, hotel, viewpoint)", "Hľadať (káva, hotel, vyhliadka)", "ค้นหา (กาแฟ, โรงแรม, จุดชมวิว)")) },
                         singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
@@ -6180,11 +6629,11 @@ private fun DualLayerPoiSheet(
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = RacingAmberPrimary)
                     ) {
-                        Text(tr("Go", "Hľadať"), color = Color.White)
+                        Text(tr("Go", "Hľadať", "ค้นหา"), color = Color.White)
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                    Text(tr("Load Atmosphere ratings upfront (higher SKU)", "Načítať hodnotenia hneď"), color = Color.Gray, fontSize = 11.sp)
+                    Text(tr("Load Atmosphere ratings upfront (higher SKU)", "Načítať hodnotenia hneď", "โหลดคะแนนรีวิวและบรรยากาศล่วงหน้า (ใช้ SKU สูงขึ้น)"), color = Color.Gray, fontSize = 11.sp)
                     Switch(checked = includeRatingsUpfront, onCheckedChange = { includeRatingsUpfront = it })
                 }
             }
@@ -6222,20 +6671,20 @@ private fun DualLayerPoiSheet(
                                                 if (details.isSuccess) selectedGoogleDetails = details.getOrThrow()
                                             }
                                         }) {
-                                            Icon(Icons.Default.Star, contentDescription = "Details", tint = WarningGold)
+                                            Icon(Icons.Default.Star, contentDescription = tr("Details", "Detaily", "รายละเอียด"), tint = WarningGold)
                                         }
                                         poi.googleMapsUri?.let { uri ->
                                             IconButton(onClick = { onOpenGoogleMaps(uri) }) {
-                                                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = "Google Maps", tint = TelemetryIceCyan)
+                                                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = tr("Google Maps", "Google Maps", "Google Maps"), tint = TelemetryIceCyan)
                                             }
                                         }
                                     } else {
                                         IconButton(onClick = { onNavigateToPoi(poi) }) {
-                                            Icon(Icons.Default.Navigation, contentDescription = "Navigate", tint = ApexEmeraldGreen)
+                                            Icon(Icons.Default.Navigation, contentDescription = tr("Navigate", "Navigovať", "นำทาง"), tint = ApexEmeraldGreen)
                                         }
                                     }
                                     IconButton(onClick = { onAddPoiStop(poi, StopInsertStrategy.OPTIMAL_DETOUR) }) {
-                                        Icon(Icons.Default.AddLocationAlt, contentDescription = "Add Stop", tint = RacingAmberPrimary)
+                                        Icon(Icons.Default.AddLocationAlt, contentDescription = tr("Add Stop", "Pridať zastávku", "เพิ่มจุดแวะ"), tint = RacingAmberPrimary)
                                     }
                                 }
                             }
@@ -6411,7 +6860,6 @@ private fun FavoritesAndOwnPoisSheet(
     onNavigateToWaypoint: (SavedWaypointEntity) -> Unit
 ) {
     val appLang = LocalAppLang.current
-    val isSk = appLang == AppLang.SK
     val savedWaypoints by viewModel.savedWaypoints.collectAsState()
     val homeWaypoint by viewModel.homeWaypoint.collectAsState()
 
@@ -6479,7 +6927,7 @@ private fun FavoritesAndOwnPoisSheet(
                                             home.note.takeIf { it.isNotBlank() }
                                                 ?: String.format(Locale.US, "%.5f, %.5f", home.latitude, home.longitude)
                                         ).joinToString(" • ")
-                                    } ?: tr("No Home location set yet", "Domovská poloha zatiaľ nie je nastavená"),
+                                    } ?: tr("No Home location set yet", "Domovská poloha zatiaľ nie je nastavená", "ยังไม่ได้ตั้งค่าตำแหน่งบ้าน"),
                                     color = Color.LightGray,
                                     fontSize = 11.sp,
                                     maxLines = 1,
@@ -6503,7 +6951,7 @@ private fun FavoritesAndOwnPoisSheet(
                             ) {
                                 Icon(Icons.Default.Navigation, contentDescription = null, tint = Color.Black, modifier = Modifier.size(14.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text(tr("Navigate", "Navigovať"), color = Color.Black, fontWeight = FontWeight.Black, fontSize = 11.sp)
+                                Text(tr("Navigate", "Navigovať", "นำทาง"), color = Color.Black, fontWeight = FontWeight.Black, fontSize = 11.sp)
                             }
                         }
                         OutlinedButton(
@@ -6511,28 +6959,28 @@ private fun FavoritesAndOwnPoisSheet(
                                 viewModel.saveHomeLocation(
                                     lat = mapFocusLat,
                                     lon = mapFocusLon,
-                                    name = homeWaypoint?.name ?: "Home"
+                                    name = homeWaypoint?.name ?: appLang.pick("Home", "Domov", "บ้าน")
                                 )
                             },
                             border = BorderStroke(1.dp, Color(0xFF00BFA5)),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                             modifier = Modifier.height(34.dp)
                         ) {
-                            Text(tr("Set at Map Center", "Nastaviť stred mapy"), color = Color(0xFF00BFA5), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text(tr("Set at Map Center", "Nastaviť stred mapy", "ตั้งที่กึ่งกลางแผนที่"), color = Color(0xFF00BFA5), fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         }
                         OutlinedButton(
                             onClick = {
                                 viewModel.saveHomeLocation(
                                     lat = curLat,
                                     lon = curLon,
-                                    name = homeWaypoint?.name ?: "Home"
+                                    name = homeWaypoint?.name ?: appLang.pick("Home", "Domov", "บ้าน")
                                 )
                             },
                             border = BorderStroke(1.dp, TelemetryIceCyan),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                             modifier = Modifier.height(34.dp)
                         ) {
-                            Text(tr("Set at GPS", "Nastaviť GPS"), color = TelemetryIceCyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text(tr("Set at GPS", "Nastaviť GPS", "ตั้งที่ตำแหน่ง GPS"), color = TelemetryIceCyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         }
                         homeWaypoint?.let { home ->
                             OutlinedButton(
@@ -6541,7 +6989,7 @@ private fun FavoritesAndOwnPoisSheet(
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                 modifier = Modifier.height(34.dp)
                             ) {
-                                Text(tr("Remove", "Odstrániť"), color = RedlineCrimson, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                Text(tr("Remove", "Odstrániť", "ลบออก"), color = RedlineCrimson, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -6561,14 +7009,14 @@ private fun FavoritesAndOwnPoisSheet(
             OutlinedTextField(
                 value = newName,
                 onValueChange = { newName = it },
-                label = { Text(tr("POI Name", "Názov bodu")) },
+                label = { Text(tr("POI Name", "Názov bodu", "ชื่อจุดสนใจ")) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
             OutlinedTextField(
                 value = newNote,
                 onValueChange = { newNote = it },
-                label = { Text(tr("Note (optional)", "Poznámka (voliteľné)")) },
+                label = { Text(tr("Note (optional)", "Poznámka (voliteľné)", "บันทึกเพิ่มเติม (ไม่บังคับ)")) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -6594,12 +7042,12 @@ private fun FavoritesAndOwnPoisSheet(
                         ) {
                             Icon(
                                 imageVector = cat.composeIcon(),
-                                contentDescription = cat.label(isSk),
+                                contentDescription = cat.localizedLabel(appLang),
                                 tint = catColor,
                                 modifier = Modifier.size(14.dp)
                             )
                             Text(
-                                text = cat.label(isSk),
+                                text = cat.localizedLabel(appLang),
                                 color = if (isSel) Color.White else Color.LightGray,
                                 fontSize = 11.sp,
                                 fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium
@@ -6616,7 +7064,7 @@ private fun FavoritesAndOwnPoisSheet(
                 FilterChip(
                     selected = useMapCenter,
                     onClick = { useMapCenter = true },
-                    label = { Text(tr("Map Center", "Stred mapy"), fontSize = 11.sp) }
+                    label = { Text(tr("Map Center", "Stred mapy", "กึ่งกลางแผนที่"), fontSize = 11.sp) }
                 )
                 FilterChip(
                     selected = !useMapCenter,
@@ -6634,12 +7082,12 @@ private fun FavoritesAndOwnPoisSheet(
                             viewModel.saveHomeLocation(
                                 lat = lat,
                                 lon = lon,
-                                name = cleanName.ifBlank { "Home" },
+                                name = cleanName.ifBlank { appLang.pick("Home", "Domov", "บ้าน") },
                                 note = cleanNote
                             )
                         } else {
                             viewModel.saveWaypoint(
-                                name = cleanName.ifBlank { selectedCategory.label(isSk) },
+                                name = cleanName.ifBlank { selectedCategory.localizedLabel(appLang) },
                                 lat = lat,
                                 lon = lon,
                                 category = selectedCategory.name,
@@ -6651,7 +7099,7 @@ private fun FavoritesAndOwnPoisSheet(
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = ApexEmeraldGreen)
                 ) {
-                    Text(tr("Save", "Uložiť"), color = Color.Black, fontWeight = FontWeight.Black, fontSize = 12.sp)
+                    Text(tr("Save", "Uložiť", "บันทึก"), color = Color.Black, fontWeight = FontWeight.Black, fontSize = 12.sp)
                 }
             }
 
@@ -6659,7 +7107,11 @@ private fun FavoritesAndOwnPoisSheet(
 
             // Saved POIs List
             Text(
-                text = tr("SAVED POIS (${favoritePois.size})", "ULOŽENÉ BODY (${favoritePois.size})"),
+                text = tr(
+                    "SAVED POIS (${favoritePois.size})",
+                    "ULOŽENÉ BODY (${favoritePois.size})",
+                    "จุดสนใจที่บันทึกไว้ (${favoritePois.size})"
+                ),
                 color = TelemetryIceCyan,
                 fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace,
@@ -6667,7 +7119,11 @@ private fun FavoritesAndOwnPoisSheet(
             )
             if (favoritePois.isEmpty()) {
                 Text(
-                    text = tr("No saved POIs yet. Tap the star on any pin or add your own above.", "Zatiaľ žiadne uložené body. Kliknite na hviezdičku na pine alebo pridajte vlastný bod vyššie."),
+                    text = tr(
+                        "No saved POIs yet. Tap the star on any pin or add your own above.",
+                        "Zatiaľ žiadne uložené body. Kliknite na hviezdičku na pine alebo pridajte vlastný bod vyššie.",
+                        "ยังไม่มีจุดสนใจที่บันทึกไว้ แตะรูปดาวที่หมุดใดก็ได้หรือเพิ่มจุดของคุณด้านบน"
+                    ),
                     color = Color.Gray,
                     fontSize = 12.sp
                 )
@@ -6722,7 +7178,7 @@ private fun FavoritesAndOwnPoisSheet(
                                         )
                                         val meta = listOfNotNull(
                                             distText.takeIf { it.isNotBlank() },
-                                            wp.note.takeIf { it.isNotBlank() } ?: pinCat.label(isSk)
+                                            wp.note.takeIf { it.isNotBlank() } ?: pinCat.localizedLabel(appLang)
                                         ).joinToString(" • ")
                                         if (meta.isNotBlank()) {
                                             Text(
@@ -6743,7 +7199,7 @@ private fun FavoritesAndOwnPoisSheet(
                                         onClick = { onNavigateToWaypoint(wp) },
                                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                                     ) {
-                                        Text(tr("Route", "Trasa"), color = ApexEmeraldGreen, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                        Text(tr("Route", "Trasa", "เส้นทาง"), color = ApexEmeraldGreen, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                                     }
                                     IconButton(
                                         onClick = { viewModel.deleteSavedWaypoint(wp.waypointId) },
@@ -6751,7 +7207,7 @@ private fun FavoritesAndOwnPoisSheet(
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.Delete,
-                                            contentDescription = tr("Delete", "Vymazať"),
+                                            contentDescription = tr("Delete", "Vymazať", "ลบ"),
                                             tint = RedlineCrimson,
                                             modifier = Modifier.size(16.dp)
                                         )
@@ -6783,7 +7239,7 @@ private fun NearbyTripsSheet(
     distanceUnit: DistanceUnit,
     avoidBorders: Boolean,
     isGenerating: Boolean,
-    isSk: Boolean,
+    appLang: AppLang,
     onToggleAvoidBorders: (Boolean) -> Unit,
     onClearOrigin: () -> Unit,
     onGenerate: (
@@ -6799,7 +7255,6 @@ private fun NearbyTripsSheet(
     onDismiss: () -> Unit
 ) {
     val tripsTeal = Color(0xFF00BFA5)
-    val appLang = LocalAppLang.current
     var distanceKm by remember(initialDistanceKm) { mutableIntStateOf(initialDistanceKm.coerceIn(20, 600)) }
     var useDuration by remember(initialUseDuration) { mutableStateOf(initialUseDuration) }
     var durationHours by remember(initialDurationHours) { mutableFloatStateOf(initialDurationHours.coerceIn(1f, 10f)) }
@@ -6870,7 +7325,7 @@ private fun NearbyTripsSheet(
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = originLabel.ifBlank { tr("Selected Point", "Vybraný bod") },
+                            text = originLabel.ifBlank { tr("Selected Point", "Vybraný bod", "จุดที่เลือก") },
                             color = Color.White,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
@@ -6928,7 +7383,7 @@ private fun NearbyTripsSheet(
                             onClick = { selectedStyle = style },
                             label = {
                                 Text(
-                                    text = style.label(isSk),
+                                    text = style.localizedLabel(appLang),
                                     fontSize = 11.5.sp,
                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                     maxLines = 1
@@ -7266,7 +7721,7 @@ private fun NearbyTripsSheet(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Close,
-                                        contentDescription = tr("Clear", "Vymazať"),
+                                        contentDescription = tr("Clear", "Vymazať", "ล้าง"),
                                         tint = Color.LightGray,
                                         modifier = Modifier.size(15.dp)
                                     )
@@ -7288,7 +7743,11 @@ private fun NearbyTripsSheet(
                                     id = "anchor_map_center",
                                     latitude = mapCenterLat,
                                     longitude = mapCenterLon,
-                                    name = "${if (isSk) "Stred mapy" else "Map Center"} ($coords)",
+                                    name = appLang.pick(
+                                        "Map Center ($coords)",
+                                        "Stred mapy ($coords)",
+                                        "กึ่งกลางแผนที่ ($coords)"
+                                    ),
                                     iconCategory = MapPinCategory.FAVORITE.name
                                 )
                             },
@@ -7330,7 +7789,9 @@ private fun NearbyTripsSheet(
                                         id = "anchor_selected_pin",
                                         latitude = selectedPinTarget.latitude,
                                         longitude = selectedPinTarget.longitude,
-                                        name = selectedPinTarget.title.ifBlank { if (isSk) "Vybraný bod" else "Selected Pin" },
+                                        name = selectedPinTarget.title.ifBlank {
+                                            appLang.pick("Selected Pin", "Vybraný bod", "หมุดที่เลือก")
+                                        },
                                         iconCategory = selectedPinTarget.category.name
                                     )
                                 },
@@ -7344,7 +7805,7 @@ private fun NearbyTripsSheet(
                                 },
                                 label = {
                                     Text(
-                                        text = tr("Use Selected Pin", "Použiť vybraný bod"),
+                                        text = tr("Use Selected Pin", "Použiť vybraný bod", "ใช้หมุดที่เลือก"),
                                         fontSize = 11.sp,
                                         fontWeight = if (isPinSelected) FontWeight.Bold else FontWeight.Medium,
                                         maxLines = 1
@@ -7384,7 +7845,7 @@ private fun NearbyTripsSheet(
                     RoundtripDirection.entries.forEach { dir ->
                         val isSelected = selectedDirection == dir
                         val dirLabel = when (dir) {
-                            RoundtripDirection.ANY -> dir.label(isSk)
+                            RoundtripDirection.ANY -> dir.localizedLabel(appLang)
                             RoundtripDirection.NORTH -> "N"
                             RoundtripDirection.EAST -> "E"
                             RoundtripDirection.SOUTH -> "S"
@@ -7659,7 +8120,7 @@ private fun RoadTripDetailsSheet(
                             accentColor = uniqColor
                         )
                         RoadTripStatChip(
-                            label = tr("Stops", "Zastávky"),
+                            label = tr("Stops", "Zastávky", "จุดแวะพัก"),
                             value = "$plannedStopCount",
                             accentColor = RacingAmberPrimary
                         )
@@ -7731,7 +8192,7 @@ private fun RoadTripDetailsSheet(
                                     }
                                 }
                                 Text(
-                                    text = planned.legs.first().fromName.ifBlank { tr("Start", "Štart") },
+                                    text = planned.legs.first().fromName.ifBlank { tr("Start", "Štart", "จุดเริ่มต้น") },
                                     color = Color.White,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 13.sp,
@@ -7888,7 +8349,7 @@ private fun RoadTripDetailsSheet(
                                             }
                                         }
                                         Text(
-                                            text = leg.toName.ifBlank { tr("Finish", "Cieľ") },
+                                            text = leg.toName.ifBlank { tr("Finish", "Cieľ", "จุดหมาย") },
                                             color = Color.White,
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 13.sp,
@@ -8068,5 +8529,196 @@ private fun RoadTripStatChip(
                 maxLines = 1
             )
         }
+    }
+}
+
+private fun MapPinCategory.localizedLabel(appLang: AppLang): String = when (appLang) {
+    AppLang.EN -> labelEn
+    AppLang.SK -> labelSk
+    AppLang.TH -> when (this) {
+        MapPinCategory.CAFE -> "คาเฟ่"
+        MapPinCategory.FUEL -> "ปั๊มน้ำมัน"
+        MapPinCategory.VIEWPOINT -> "จุดชมวิว"
+        MapPinCategory.SIGHTS -> "สถานที่ท่องเที่ยว"
+        MapPinCategory.RESTAURANT -> "อาหาร"
+        MapPinCategory.HOTEL -> "โรงแรม"
+        MapPinCategory.MOTO_SHOP -> "ร้านซ่อมมอเตอร์ไซค์"
+        MapPinCategory.PARKING -> "ที่จอดรถ"
+        MapPinCategory.HOSPITAL -> "โรงพยาบาล"
+        MapPinCategory.START -> "จุดเริ่มต้น"
+        MapPinCategory.FINISH -> "จุดหมาย"
+        MapPinCategory.WAYPOINT -> "จุดแวะพัก"
+        MapPinCategory.SHAPING -> "จุดดึงเส้นทาง"
+        MapPinCategory.HOME -> "บ้าน"
+        MapPinCategory.FAVORITE -> "รายการโปรด"
+        MapPinCategory.GENERIC_PIN -> "หมุด"
+    }
+}
+
+private fun OsmPoiCategory.localizedLabel(appLang: AppLang): String = when (appLang) {
+    AppLang.EN -> labelEn
+    AppLang.SK -> labelSk
+    AppLang.TH -> when (this) {
+        OsmPoiCategory.FUEL -> "ปั๊มน้ำมัน"
+        OsmPoiCategory.CAFE -> "คาเฟ่"
+        OsmPoiCategory.RESTAURANT -> "อาหาร"
+        OsmPoiCategory.HOTEL -> "โรงแรม"
+        OsmPoiCategory.VIEWPOINT -> "จุดชมวิว"
+        OsmPoiCategory.SIGHTS -> "สถานที่ท่องเที่ยว"
+        OsmPoiCategory.MOTO_SHOP -> "ร้านมอเตอร์ไซค์"
+        OsmPoiCategory.PARKING -> "ที่จอดรถ"
+        OsmPoiCategory.HOSPITAL -> "โรงพยาบาล"
+    }
+}
+
+private fun MotorbikeType.localizedLabel(appLang: AppLang): String = when (appLang) {
+    AppLang.EN -> labelEn
+    AppLang.SK -> labelSk
+    AppLang.TH -> when (this) {
+        MotorbikeType.ROAD_SPORT -> "ทางเรียบ / สปอร์ต"
+        MotorbikeType.TOURING -> "ทัวร์ริ่ง"
+        MotorbikeType.ADVENTURE -> "แอดเวนเจอร์"
+        MotorbikeType.ENDURO -> "ออฟโรด / เอนดูโร่"
+        MotorbikeType.SCOOTER_URBAN -> "สกู๊ตเตอร์ / ในเมือง"
+    }
+}
+
+private fun RoutePreviewStyle.localizedLabel(appLang: AppLang): String = when (appLang) {
+    AppLang.EN -> labelEn
+    AppLang.SK -> labelSk
+    AppLang.TH -> when (this) {
+        RoutePreviewStyle.FASTEST -> "เร็วที่สุด"
+        RoutePreviewStyle.TOURING -> "ทัวร์ริ่งไหลลื่น"
+        RoutePreviewStyle.CURVY -> "ถนนโค้งมันส์"
+        RoutePreviewStyle.EXTRA_CURVY -> "โค้งจัดเต็ม (ไกลกว่า)"
+        RoutePreviewStyle.NICEST -> "สวยที่สุด (ชมวิว)"
+        RoutePreviewStyle.NO_ENDURO -> "เลี่ยงทางออฟโรด"
+        RoutePreviewStyle.NO_HIGHWAYS -> "เลี่ยงทางหลวง"
+        RoutePreviewStyle.ADVENTURE -> "แอดเวนเจอร์ผสม"
+        RoutePreviewStyle.GRAVEL_EXPLORER -> "ลุยทางลูกรัง"
+        RoutePreviewStyle.MOSTLY_ENDURO -> "เน้นทางออฟโรด"
+        RoutePreviewStyle.HARD_ENDURO -> "ฮาร์ดออฟโรด"
+    }
+}
+
+private fun RoutingProfile.localizedLabel(appLang: AppLang): String = when (appLang) {
+    AppLang.EN -> labelEn
+    AppLang.SK -> labelSk
+    AppLang.TH -> when (this) {
+        RoutingProfile.MOTO_TWISTY -> "เส้นทางโค้งมอเตอร์ไซค์"
+        RoutingProfile.MOTO_FAST -> "มอเตอร์ไซค์ทางเร็ว / ทัวร์ริ่ง"
+        RoutingProfile.OFFROAD_ENDURO -> "ออฟโรด / ลูกรัง"
+        RoutingProfile.BICYCLE_TREKKING -> "ขับขี่สบาย / จักรยาน / เทรล"
+        RoutingProfile.SHORTEST -> "สั้นที่สุด (BRouter ออฟไลน์)"
+        RoutingProfile.CAR_FASTEST -> "รถยนต์ (เร็วที่สุด / ทางด่วน)"
+        RoutingProfile.CAR_SHORTEST -> "รถยนต์ (ไม่เสียค่าผ่านทาง / ชมวิว)"
+    }
+}
+
+private fun ComputedRoute.localizedOptionLabel(appLang: AppLang): String = when (appLang) {
+    AppLang.SK -> optionLabelSk
+    AppLang.EN -> optionLabelEn
+    AppLang.TH -> {
+        val byStyle = styleCode.takeIf { it.isNotBlank() }
+            ?.let { RoutePreviewStyle.fromCode(it)?.localizedLabel(AppLang.TH) }
+        when {
+            byStyle != null -> byStyle
+            optionLabelEn.equals("Custom Mix", ignoreCase = true) -> "ผสมเส้นทางเอง"
+            optionLabelEn.equals("Direct (Beeline)", ignoreCase = true) -> "เส้นตรง (ไม่ตามถนน)"
+            optionLabelEn.equals("User Defined", ignoreCase = true) -> "กำหนดเอง"
+            optionLabelEn.startsWith("Alternative ", ignoreCase = true) ->
+                "ทางเลือก ${optionLabelEn.removePrefix("Alternative ").trim()}"
+            else -> optionLabelEn
+        }
+    }
+}.ifBlank {
+    RoutingProfile.fromCode(profileCode).localizedLabel(appLang)
+}
+
+private fun RoundtripStyle.localizedLabel(appLang: AppLang): String = when (appLang) {
+    AppLang.EN -> labelEn
+    AppLang.SK -> labelSk
+    AppLang.TH -> when (this) {
+        RoundtripStyle.CURVY -> "ถนนโค้ง"
+        RoundtripStyle.SCENIC -> "ชมวิว"
+        RoundtripStyle.ADVENTURE -> "แอดเวนเจอร์"
+        RoundtripStyle.ENDURO -> "ออฟโรด"
+    }
+}
+
+private fun RoundtripDirection.localizedLabel(appLang: AppLang): String = when (appLang) {
+    AppLang.EN -> labelEn
+    AppLang.SK -> labelSk
+    AppLang.TH -> when (this) {
+        RoundtripDirection.ANY -> "ทุกทิศ"
+        RoundtripDirection.NORTH -> "เหนือ"
+        RoundtripDirection.EAST -> "ตะวันออก"
+        RoundtripDirection.SOUTH -> "ใต้"
+        RoundtripDirection.WEST -> "ตะวันตก"
+    }
+}
+
+private fun MapColorPreset.localizedLabel(appLang: AppLang): String = when (appLang) {
+    AppLang.EN -> labelEn
+    AppLang.SK -> labelSk
+    AppLang.TH -> when (this) {
+        MapColorPreset.DEFAULT -> "มาตรฐาน"
+        MapColorPreset.DARK_NIGHT -> "กลางคืนเข้ม"
+        MapColorPreset.HIGH_CONTRAST -> "คอนทราสต์สูง"
+        MapColorPreset.TOPO_WARM -> "ภูมิประเทศโทนอุ่น"
+        MapColorPreset.MOTO_AMBER -> "Kurve อำพัน"
+        MapColorPreset.CUSTOM -> "กำหนดเอง"
+    }
+}
+
+private fun MapSourceOption.localizedTitle(appLang: AppLang): String = when (appLang) {
+    AppLang.SK -> titleSk
+    AppLang.EN -> titleEn
+    AppLang.TH -> when (id) {
+        MapStyleBuilder.SOURCE_OUTDOOR_TOURING -> "Outdoor Touring (สไตล์ Mapy)"
+        MapStyleBuilder.SOURCE_OPENFREEMAP_LIBERTY -> "OpenFreeMap Liberty (เวกเตอร์)"
+        MapStyleBuilder.SOURCE_OPENFREEMAP_BRIGHT -> "OpenFreeMap Bright (เวกเตอร์)"
+        MapStyleBuilder.SOURCE_OPENFREEMAP_POSITRON -> "OpenFreeMap Positron (มินิมอล)"
+        MapStyleBuilder.SOURCE_OSM_STANDARD -> "OpenStreetMap มาตรฐาน"
+        MapStyleBuilder.SOURCE_OPENTOPOMAP -> "OpenTopoMap (ภูมิประเทศและเส้นชั้นความสูง)"
+        else -> titleEn.replace(" (Offline)", " (ออฟไลน์)")
+    }
+}
+
+private fun MapSourceOption.localizedSubtitle(appLang: AppLang): String = when (appLang) {
+    AppLang.SK -> subtitleSk
+    AppLang.EN -> subtitleEn
+    AppLang.TH -> when (id) {
+        MapStyleBuilder.SOURCE_OUTDOOR_TOURING -> "แผนที่ภูเขาแรเงา ยอดเขา และ POI จาก OSM ทันที"
+        MapStyleBuilder.SOURCE_OPENFREEMAP_LIBERTY -> "แผนที่เวกเตอร์ OSM ออนไลน์คมชัด ฟรีและเร็ว"
+        MapStyleBuilder.SOURCE_OPENFREEMAP_BRIGHT -> "แผนที่เวกเตอร์กลางวันอ่านง่ายชัดเจน"
+        MapStyleBuilder.SOURCE_OPENFREEMAP_POSITRON -> "แผนที่เวกเตอร์เรียบง่าย เน้นเส้นทางให้เด่นชัด"
+        MapStyleBuilder.SOURCE_OSM_STANDARD -> "ไทล์แผนที่ OSM คลาสสิกทั่วโลก"
+        MapStyleBuilder.SOURCE_OPENTOPOMAP -> "แผนที่ภูมิประเทศ เนินเขา เส้นทาง และเส้นชั้นความสูง"
+        else -> when {
+            subtitleEn.startsWith("Offline Mapsforge .map") ->
+                subtitleEn.replace("Offline Mapsforge .map", "แผนที่ออฟไลน์ Mapsforge .map")
+            subtitleEn.startsWith("Offline Raster Pack") ->
+                subtitleEn.replace("Offline Raster Pack", "ชุดแผนที่แรสเตอร์ออฟไลน์")
+            subtitleEn.startsWith("Offline PMTiles") ->
+                subtitleEn.replace("Offline PMTiles", "แผนที่ออฟไลน์ PMTiles")
+            subtitleEn.startsWith("Custom MapLibre JSON style") ->
+                subtitleEn.replace("Custom MapLibre JSON style", "สไตล์ MapLibre JSON กำหนดเอง")
+            subtitleEn == "Offline OpenFreeMap Vector Pack" ->
+                "ชุดแผนที่เวกเตอร์ออฟไลน์ OpenFreeMap"
+            else -> subtitleEn
+        }
+    }
+}
+
+private fun localizedNetworkBlockMessage(result: NetworkCheckResult, appLang: AppLang): String = when (appLang) {
+    AppLang.SK -> NetworkPolicyGuard.blockMessage(result, true)
+    AppLang.EN -> NetworkPolicyGuard.blockMessage(result, false)
+    AppLang.TH -> when (result) {
+        NetworkCheckResult.ALLOWED -> ""
+        NetworkCheckResult.BLOCKED_FULL_OFFLINE ->
+            "เปิดโหมดออฟไลน์เต็มรูปแบบอยู่ — บล็อกการรับส่งข้อมูลและการดาวน์โหลดออนไลน์"
+        NetworkCheckResult.BLOCKED_WIFI_ONLY ->
+            "จำกัดการดาวน์โหลดเฉพาะ Wi-Fi เท่านั้น กรุณาเชื่อมต่อ Wi-Fi หรือเปลี่ยนการตั้งค่า"
     }
 }

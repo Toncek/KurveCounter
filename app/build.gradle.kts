@@ -78,6 +78,21 @@ android {
             }
         }
     }
+
+    flavorDimensions += "mode"
+    productFlavors {
+        create("phone") {
+            dimension = "mode"
+            isDefault = true
+            buildConfigField("boolean", "IS_DVR_LAUNCHER", "false")
+        }
+        create("dvrLauncher") {
+            dimension = "mode"
+            versionNameSuffix = "-dvr"
+            buildConfigField("boolean", "IS_DVR_LAUNCHER", "true")
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

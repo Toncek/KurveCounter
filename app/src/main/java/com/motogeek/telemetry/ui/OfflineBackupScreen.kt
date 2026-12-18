@@ -58,10 +58,11 @@ fun OfflineBackupScreen(viewModel: MainViewModel, navController: NavController) 
                         pendingPlan = planRes.getOrNull()
                     } else {
                         snackbarHostState.showSnackbar(
-                            if (appLang == AppLang.SK)
-                                "Chyba analýzy JSON súboru: ${planRes.exceptionOrNull()?.message}"
-                            else
-                                "Failed to analyze JSON file: ${planRes.exceptionOrNull()?.message}"
+                            appLang.pick(
+                                "Failed to analyze JSON file: ${planRes.exceptionOrNull()?.message}",
+                                "Chyba analýzy JSON súboru: ${planRes.exceptionOrNull()?.message}",
+                                "วิเคราะห์ไฟล์ JSON ไม่สำเร็จ: ${planRes.exceptionOrNull()?.message}"
+                            )
                         )
                     }
                 }
@@ -79,13 +80,19 @@ fun OfflineBackupScreen(viewModel: MainViewModel, navController: NavController) 
                 val res = viewModel.importExportManager.exportGarageBackup(uri)
                 if (res.isSuccess) {
                     snackbarHostState.showSnackbar(
-                        if (appLang == AppLang.SK) "Záloha garáže bola úspešne exportovaná!"
-                        else "Garage backup exported successfully!"
+                        appLang.pick(
+                            "Garage backup exported successfully!",
+                            "Záloha garáže bola úspešne exportovaná!",
+                            "ส่งออกข้อมูลสำรองโรงรถสำเร็จแล้ว!"
+                        )
                     )
                 } else {
                     snackbarHostState.showSnackbar(
-                        if (appLang == AppLang.SK) "Chyba exportu: ${res.exceptionOrNull()?.message}"
-                        else "Export Error: ${res.exceptionOrNull()?.message}"
+                        appLang.pick(
+                            "Export Error: ${res.exceptionOrNull()?.message}",
+                            "Chyba exportu: ${res.exceptionOrNull()?.message}",
+                            "ข้อผิดพลาดในการส่งออก: ${res.exceptionOrNull()?.message}"
+                        )
                     )
                 }
             }
@@ -98,7 +105,7 @@ fun OfflineBackupScreen(viewModel: MainViewModel, navController: NavController) 
             TopAppBar(
                 title = {
                     Text(
-                        text = tr("JSON & Cloud Backup", "JSON a Cloud záloha"),
+                        text = tr("JSON & Cloud Backup", "JSON a Cloud záloha", "สำรองข้อมูล JSON และคลาวด์"),
                         color = Color.White,
                         fontWeight = FontWeight.Bold,
                         fontSize = 18.sp
@@ -112,7 +119,7 @@ fun OfflineBackupScreen(viewModel: MainViewModel, navController: NavController) 
                     }) {
                         Icon(
                             Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = tr("Back", "Späť"),
+                            contentDescription = tr("Back", "Späť", "ย้อนกลับ"),
                             tint = RacingAmberPrimary
                         )
                     }
@@ -155,7 +162,7 @@ fun OfflineBackupScreen(viewModel: MainViewModel, navController: NavController) 
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
-                        text = tr("GARAGE DATA STORAGE & RESTORE", "ZÁLOHA A OBNOVENIE GARÁŽE"),
+                        text = tr("GARAGE DATA STORAGE & RESTORE", "ZÁLOHA A OBNOVENIE GARÁŽE", "การจัดเก็บและกู้คืนข้อมูลโรงรถ"),
                         color = Color(0xFF6B7A99),
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
@@ -165,7 +172,8 @@ fun OfflineBackupScreen(viewModel: MainViewModel, navController: NavController) 
                     Text(
                         text = tr(
                             "Full garage backup v2 includes all motorcycles, schedules, torques, service checklists, fuel & part logs, reminders, and GPS ride sessions.",
-                            "Kompletná záloha v2 obsahuje všetky motocykle, plány, uťahovacie momenty, servisné checklisty, tankovania, diely, pripomienky a GPS jazdy."
+                            "Kompletná záloha v2 obsahuje všetky motocykle, plány, uťahovacie momenty, servisné checklisty, tankovania, diely, pripomienky a GPS jazdy.",
+                            "ข้อมูลสำรองโรงรถฉบับเต็ม v2 ประกอบด้วยรถจักรยานยนต์ทั้งหมด ตารางบำรุงรักษา ค่าแรงขันน็อต รายการตรวจเช็ก ประวัติเชื้อเพลิงและอะไหล่ การแจ้งเตือน และบันทึกการขี่ GPS"
                         ),
                         color = Color.Gray,
                         fontSize = 12.sp,
@@ -181,7 +189,7 @@ fun OfflineBackupScreen(viewModel: MainViewModel, navController: NavController) 
                         FilterChip(
                             selected = selectedRestoreMode == RestoreMode.MERGE,
                             onClick = { selectedRestoreMode = RestoreMode.MERGE },
-                            label = { Text(tr("Import Mode: Merge (Safe)", "Režim importu: Zlúčiť (Bezpečné)"), fontSize = 11.sp) },
+                            label = { Text(tr("Import Mode: Merge (Safe)", "Režim importu: Zlúčiť (Bezpečné)", "โหมดนำเข้า: ผสาน (ปลอดภัย)"), fontSize = 11.sp) },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = TelemetryIceCyan.copy(alpha = 0.2f),
                                 selectedLabelColor = TelemetryIceCyan
@@ -190,7 +198,7 @@ fun OfflineBackupScreen(viewModel: MainViewModel, navController: NavController) 
                         FilterChip(
                             selected = selectedRestoreMode == RestoreMode.REPLACE,
                             onClick = { selectedRestoreMode = RestoreMode.REPLACE },
-                            label = { Text(tr("Replace Garage", "Nahradiť garáž"), fontSize = 11.sp) },
+                            label = { Text(tr("Replace Garage", "Nahradiť garáž", "แทนที่โรงรถ"), fontSize = 11.sp) },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = RacingAmberPrimary.copy(alpha = 0.2f),
                                 selectedLabelColor = RacingAmberPrimary
@@ -208,7 +216,7 @@ fun OfflineBackupScreen(viewModel: MainViewModel, navController: NavController) 
                         Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = tr("Export Garage to JSON (Local / Cloud Drive)", "Exportovať garáž do JSON (Lokálne / Cloud)"),
+                            text = tr("Export Garage to JSON (Local / Cloud Drive)", "Exportovať garáž do JSON (Lokálne / Cloud)", "ส่งออกโรงรถเป็น JSON (เครื่อง / คลาวด์)"),
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -227,7 +235,8 @@ fun OfflineBackupScreen(viewModel: MainViewModel, navController: NavController) 
                         Text(
                             text = tr(
                                 "Import JSON Backup File (${if (selectedRestoreMode == RestoreMode.MERGE) "Merge" else "Replace"})",
-                                "Importovať JSON zálohu (${if (selectedRestoreMode == RestoreMode.MERGE) "Zlúčenie" else "Nahradenie"})"
+                                "Importovať JSON zálohu (${if (selectedRestoreMode == RestoreMode.MERGE) "Zlúčenie" else "Nahradenie"})",
+                                "นำเข้าไฟล์สำรอง JSON (${if (selectedRestoreMode == RestoreMode.MERGE) "ผสาน" else "แทนที่"})"
                             ),
                             color = Color.White,
                             fontWeight = FontWeight.Bold
@@ -245,7 +254,7 @@ fun OfflineBackupScreen(viewModel: MainViewModel, navController: NavController) 
                             Icon(Icons.Default.Restore, contentDescription = null, tint = WarningGold, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = tr("Undo Last Replace (Restore Safety Snapshot)", "Vrátiť nahradenie (Obnoviť bezpečnú zálohu)"),
+                                text = tr("Undo Last Replace (Restore Safety Snapshot)", "Vrátiť nahradenie (Obnoviť bezpečnú zálohu)", "ย้อนกลับการแทนที่ล่าสุด (กู้คืนสแนปช็อตความปลอดภัย)"),
                                 color = WarningGold,
                                 fontWeight = FontWeight.Bold
                             )
@@ -279,15 +288,19 @@ fun OfflineBackupScreen(viewModel: MainViewModel, navController: NavController) 
                     if (res.isSuccess) {
                         val s = res.getOrNull()
                         snackbarHostState.showSnackbar(
-                            if (appLang == AppLang.SK)
-                                "Import dokončený! ${s?.motorcyclesImported ?: 0} motocyklov, ${s?.tasksImported ?: 0} úloh, ${s?.logsImported ?: 0} servisov, ${s?.fuelLogsImported ?: 0} tankovaní, ${s?.ridesImported ?: 0} jázd."
-                            else
-                                "Import Successful! ${s?.motorcyclesImported ?: 0} bikes, ${s?.tasksImported ?: 0} tasks, ${s?.logsImported ?: 0} service logs, ${s?.fuelLogsImported ?: 0} fuel logs, ${s?.ridesImported ?: 0} rides."
+                            appLang.pick(
+                                "Import Successful! ${s?.motorcyclesImported ?: 0} bikes, ${s?.tasksImported ?: 0} tasks, ${s?.logsImported ?: 0} service logs, ${s?.fuelLogsImported ?: 0} fuel logs, ${s?.ridesImported ?: 0} rides.",
+                                "Import dokončený! ${s?.motorcyclesImported ?: 0} motocyklov, ${s?.tasksImported ?: 0} úloh, ${s?.logsImported ?: 0} servisov, ${s?.fuelLogsImported ?: 0} tankovaní, ${s?.ridesImported ?: 0} jázd.",
+                                "นำเข้าสำเร็จ! รถ ${s?.motorcyclesImported ?: 0} คัน, รายการบำรุงรักษา ${s?.tasksImported ?: 0}, ประวัติบริการ ${s?.logsImported ?: 0}, เชื้อเพลิง ${s?.fuelLogsImported ?: 0}, การขี่ ${s?.ridesImported ?: 0}"
+                            )
                         )
                     } else {
                         snackbarHostState.showSnackbar(
-                            if (appLang == AppLang.SK) "Chyba importu: ${res.exceptionOrNull()?.message}"
-                            else "Import Error: ${res.exceptionOrNull()?.message}"
+                            appLang.pick(
+                                "Import Error: ${res.exceptionOrNull()?.message}",
+                                "Chyba importu: ${res.exceptionOrNull()?.message}",
+                                "ข้อผิดพลาดในการนำเข้า: ${res.exceptionOrNull()?.message}"
+                            )
                         )
                     }
                 }
@@ -305,7 +318,7 @@ fun OfflineBackupScreen(viewModel: MainViewModel, navController: NavController) 
             containerColor = TftSurfaceDark,
             title = {
                 Text(
-                    text = tr("Replace Entire Garage?", "Nahradiť celú garáž?"),
+                    text = tr("Replace Entire Garage?", "Nahradiť celú garáž?", "แทนที่โรงรถทั้งหมดหรือไม่?"),
                     color = Color.White,
                     fontWeight = FontWeight.Bold
                 )
@@ -314,7 +327,8 @@ fun OfflineBackupScreen(viewModel: MainViewModel, navController: NavController) 
                 Text(
                     text = tr(
                         "Warning: Replace mode will wipe all current motorcycles, service logs, and telemetry data and replace them with this backup. A pre-restore safety snapshot will be created automatically before wiping so you can undo.",
-                        "Upozornenie: Režim nahradenia vymaže všetky súčasné motocykle, servisné záznamy a telemetriu a nahradí ich touto zálohou. Pred zmazaním sa automaticky vytvorí bezpečnostná záloha na vrátenie zmien."
+                        "Upozornenie: Režim nahradenia vymaže všetky súčasné motocykle, servisné záznamy a telemetriu a nahradí ich touto zálohou. Pred zmazaním sa automaticky vytvorí bezpečnostná záloha na vrátenie zmien.",
+                        "คำเตือน: โหมดแทนที่จะลบรถจักรยานยนต์ บันทึกบริการ และข้อมูลเทเลเมทรีปัจจุบันทั้งหมด แล้วแทนที่ด้วยข้อมูลสำรองนี้ ระบบจะสร้างสแนปช็อตความปลอดภัยก่อนการลบโดยอัตโนมัติเพื่อให้คุณย้อนกลับได้"
                     ),
                     color = Color.LightGray,
                     fontSize = 13.sp
@@ -333,15 +347,19 @@ fun OfflineBackupScreen(viewModel: MainViewModel, navController: NavController) 
                                 if (res.isSuccess) {
                                     val s = res.getOrNull()
                                     snackbarHostState.showSnackbar(
-                                        if (appLang == AppLang.SK)
-                                            "Garáž úspešne nahradená! ${s?.motorcyclesImported ?: 0} motocyklov, ${s?.tasksImported ?: 0} úloh, ${s?.logsImported ?: 0} servisov, ${s?.ridesImported ?: 0} jázd."
-                                        else
-                                            "Garage Replaced Successfully! ${s?.motorcyclesImported ?: 0} bikes, ${s?.tasksImported ?: 0} tasks, ${s?.logsImported ?: 0} service logs, ${s?.ridesImported ?: 0} rides."
+                                        appLang.pick(
+                                            "Garage Replaced Successfully! ${s?.motorcyclesImported ?: 0} bikes, ${s?.tasksImported ?: 0} tasks, ${s?.logsImported ?: 0} service logs, ${s?.ridesImported ?: 0} rides.",
+                                            "Garáž úspešne nahradená! ${s?.motorcyclesImported ?: 0} motocyklov, ${s?.tasksImported ?: 0} úloh, ${s?.logsImported ?: 0} servisov, ${s?.ridesImported ?: 0} jázd.",
+                                            "แทนที่โรงรถสำเร็จ! รถ ${s?.motorcyclesImported ?: 0} คัน, รายการบำรุงรักษา ${s?.tasksImported ?: 0}, ประวัติบริการ ${s?.logsImported ?: 0}, การขี่ ${s?.ridesImported ?: 0}"
+                                        )
                                     )
                                 } else {
                                     snackbarHostState.showSnackbar(
-                                        if (appLang == AppLang.SK) "Chyba nahradenia: ${res.exceptionOrNull()?.message}"
-                                        else "Replace Error: ${res.exceptionOrNull()?.message}"
+                                        appLang.pick(
+                                            "Replace Error: ${res.exceptionOrNull()?.message}",
+                                            "Chyba nahradenia: ${res.exceptionOrNull()?.message}",
+                                            "ข้อผิดพลาดในการแทนที่: ${res.exceptionOrNull()?.message}"
+                                        )
                                     )
                                 }
                             }
@@ -349,7 +367,7 @@ fun OfflineBackupScreen(viewModel: MainViewModel, navController: NavController) 
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = RedlineCrimson)
                 ) {
-                    Text(tr("Replace Garage", "Nahradiť garáž"), color = Color.White, fontWeight = FontWeight.Bold)
+                    Text(tr("Replace Garage", "Nahradiť garáž", "แทนที่โรงรถ"), color = Color.White, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
@@ -359,7 +377,7 @@ fun OfflineBackupScreen(viewModel: MainViewModel, navController: NavController) 
                         pendingReplaceUri = null
                     }
                 ) {
-                    Text(tr("Cancel", "Zrušiť"), color = Color.Gray)
+                    Text(tr("Cancel", "Zrušiť", "ยกเลิก"), color = Color.Gray)
                 }
             }
         )
@@ -372,7 +390,7 @@ fun OfflineBackupScreen(viewModel: MainViewModel, navController: NavController) 
             containerColor = TftSurfaceDark,
             title = {
                 Text(
-                    text = tr("Restore Safety Snapshot?", "Obnoviť bezpečnostnú zálohu?"),
+                    text = tr("Restore Safety Snapshot?", "Obnoviť bezpečnostnú zálohu?", "กู้คืนสแนปช็อตความปลอดภัยหรือไม่?"),
                     color = Color.White,
                     fontWeight = FontWeight.Bold
                 )
@@ -381,7 +399,8 @@ fun OfflineBackupScreen(viewModel: MainViewModel, navController: NavController) 
                 Text(
                     text = tr(
                         "This will revert your garage to the snapshot automatically saved immediately before the last Replace operation. All data created since then will be reverted.",
-                        "Týmto obnovíte garáž zo zálohy vytvorenej tesne pred poslednou operáciou nahradenia. Údaje vytvorené odvtedy budú vrátené."
+                        "Týmto obnovíte garáž zo zálohy vytvorenej tesne pred poslednou operáciou nahradenia. Údaje vytvorené odvtedy budú vrátené.",
+                        "การดำเนินการนี้จะย้อนกลับโรงรถของคุณไปยังสแนปช็อตที่บันทึกไว้โดยอัตโนมัติก่อนการแทนที่ครั้งล่าสุด ข้อมูลทั้งหมดที่สร้างขึ้นหลังจากนั้นจะถูกย้อนกลับ"
                     ),
                     color = Color.LightGray,
                     fontSize = 13.sp
@@ -396,25 +415,31 @@ fun OfflineBackupScreen(viewModel: MainViewModel, navController: NavController) 
                             hasSafetySnapshot = viewModel.importExportManager.hasPreRestoreSnapshot()
                             if (res.isSuccess) {
                                 snackbarHostState.showSnackbar(
-                                    if (appLang == AppLang.SK) "Bezpečnostná záloha úspešne obnovená!"
-                                    else "Safety Snapshot Restored Successfully!"
+                                    appLang.pick(
+                                        "Safety Snapshot Restored Successfully!",
+                                        "Bezpečnostná záloha úspešne obnovená!",
+                                        "กู้คืนสแนปช็อตความปลอดภัยสำเร็จแล้ว!"
+                                    )
                                 )
                             } else {
                                 snackbarHostState.showSnackbar(
-                                    if (appLang == AppLang.SK) "Obnovenie zálohy zlyhalo: ${res.exceptionOrNull()?.message}"
-                                    else "Snapshot Restore Failed: ${res.exceptionOrNull()?.message}"
+                                    appLang.pick(
+                                        "Snapshot Restore Failed: ${res.exceptionOrNull()?.message}",
+                                        "Obnovenie zálohy zlyhalo: ${res.exceptionOrNull()?.message}",
+                                        "กู้คืนสแนปช็อตไม่สำเร็จ: ${res.exceptionOrNull()?.message}"
+                                    )
                                 )
                             }
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = WarningGold)
                 ) {
-                    Text(tr("Restore Snapshot", "Obnoviť zálohu"), color = Color.Black, fontWeight = FontWeight.Bold)
+                    Text(tr("Restore Snapshot", "Obnoviť zálohu", "กู้คืนสแนปช็อต"), color = Color.Black, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showRestoreSnapshotConfirmDialog = false }) {
-                    Text(tr("Cancel", "Zrušiť"), color = Color.Gray)
+                    Text(tr("Cancel", "Zrušiť", "ยกเลิก"), color = Color.Gray)
                 }
             }
         )
@@ -468,11 +493,15 @@ fun GoogleDriveCloudSyncCard(viewModel: MainViewModel, snackbarHostState: Snackb
                 if (res.isSuccess) {
                     lastCloudBackupTime = viewModel.googleDriveBackupManager.lastBackupTimestamp
                     snackbarHostState?.showSnackbar(
-                        appLang.pick("Cloud backup successful", "Cloudová záloha bola úspešne vytvorená")
+                        appLang.pick(
+                            "Cloud backup successful",
+                            "Cloudová záloha bola úspešne vytvorená",
+                            "สำรองข้อมูลบนคลาวด์สำเร็จแล้ว"
+                        )
                     )
                 } else {
                     accountError = res.exceptionOrNull()?.message
-                        ?: appLang.pick("Backup failed", "Zálohovanie zlyhalo")
+                        ?: appLang.pick("Backup failed", "Zálohovanie zlyhalo", "สำรองข้อมูลไม่สำเร็จ")
                 }
             }
         }
@@ -492,19 +521,20 @@ fun GoogleDriveCloudSyncCard(viewModel: MainViewModel, snackbarHostState: Snackb
                 }
                 if (res.isSuccess) {
                     val modeLabel = if (pendingRestoreMode == RestoreMode.MERGE) {
-                        appLang.pick("Merge", "Zlúčenie")
+                        appLang.pick("Merge", "Zlúčenie", "ผสาน")
                     } else {
-                        appLang.pick("Replace", "Nahradenie")
+                        appLang.pick("Replace", "Nahradenie", "แทนที่")
                     }
                     snackbarHostState?.showSnackbar(
                         appLang.pick(
                             "Restore from Drive ($modeLabel) successful",
-                            "Obnovenie z Disku ($modeLabel) bolo úspešné"
+                            "Obnovenie z Disku ($modeLabel) bolo úspešné",
+                            "กู้คืนจาก Drive ($modeLabel) สำเร็จแล้ว"
                         )
                     )
                 } else {
                     accountError = res.exceptionOrNull()?.message
-                        ?: appLang.pick("Restore failed", "Obnovenie zlyhalo")
+                        ?: appLang.pick("Restore failed", "Obnovenie zlyhalo", "กู้คืนไม่สำเร็จ")
                 }
             }
         }
@@ -516,12 +546,14 @@ fun GoogleDriveCloudSyncCard(viewModel: MainViewModel, snackbarHostState: Snackb
             DriveSyncScheduler.enqueue(context, afterCurrent = true)
             appLang.pick(
                 "Drive access granted. Sync queued.",
-                "Prístup k Disku povolený. Synchronizácia zaradená do frontu."
+                "Prístup k Disku povolený. Synchronizácia zaradená do frontu.",
+                "อนุญาตการเข้าถึง Drive แล้ว จัดคิวการซิงค์เรียบร้อย"
             )
         } else {
             appLang.pick(
                 "Drive access was cancelled. Allow access to back up or restore.",
-                "Prístup k Disku bol zrušený. Povoľte prístup pre zálohovanie alebo obnovenie."
+                "Prístup k Disku bol zrušený. Povoľte prístup pre zálohovanie alebo obnovenie.",
+                "ยกเลิกการเข้าถึง Drive แล้ว กรุณาอนุญาตเพื่อสำรองหรือกู้คืนข้อมูล"
             )
         }
     }
@@ -537,7 +569,8 @@ fun GoogleDriveCloudSyncCard(viewModel: MainViewModel, snackbarHostState: Snackb
         }
         accountError = error?.message ?: appLang.pick(
             "Google Drive operation failed. Please try again.",
-            "Operácia Disku Google zlyhala. Skúste to znova."
+            "Operácia Disku Google zlyhala. Skúste to znova.",
+            "การทำงานกับ Google Drive ไม่สำเร็จ กรุณาลองอีกครั้ง"
         )
         val recoveryIntent = (error as? com.google.api.client.googleapis.extensions.android.gms.auth.UserRecoverableAuthIOException)?.intent
         if (recoveryIntent != null) {
@@ -546,7 +579,8 @@ fun GoogleDriveCloudSyncCard(viewModel: MainViewModel, snackbarHostState: Snackb
             } catch (e: Exception) {
                 accountError = appLang.pick(
                     "Unable to open Google authorization. Check Google Play services and try again.",
-                    "Nepodarilo sa otvoriť autorizáciu Google. Skontrolujte Služby Google Play a skúste to znova."
+                    "Nepodarilo sa otvoriť autorizáciu Google. Skontrolujte Služby Google Play a skúste to znova.",
+                    "ไม่สามารถเปิดหน้าการยืนยันตัวตน Google ได้ กรุณาตรวจสอบ Google Play Services แล้วลองอีกครั้ง"
                 )
             }
         }
@@ -555,7 +589,11 @@ fun GoogleDriveCloudSyncCard(viewModel: MainViewModel, snackbarHostState: Snackb
     val googleSignInLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         isSigningIn = false
         if (result.resultCode == android.app.Activity.RESULT_CANCELED) {
-            accountError = appLang.pick("Google sign-in cancelled.", "Prihlásenie cez Google bolo zrušené.")
+            accountError = appLang.pick(
+                "Google sign-in cancelled.",
+                "Prihlásenie cez Google bolo zrušené.",
+                "ยกเลิกการลงชื่อเข้าใช้ Google แล้ว"
+            )
             return@rememberLauncherForActivityResult
         }
         try {
@@ -564,24 +602,32 @@ fun GoogleDriveCloudSyncCard(viewModel: MainViewModel, snackbarHostState: Snackb
             lastCloudBackupTime = viewModel.googleDriveBackupManager.lastBackupTimestamp
         } catch (e: com.google.android.gms.common.api.ApiException) {
             accountError = when (e.statusCode) {
-                12501 -> appLang.pick("Google sign-in cancelled.", "Prihlásenie cez Google bolo zrušené.")
+                12501 -> appLang.pick(
+                    "Google sign-in cancelled.",
+                    "Prihlásenie cez Google bolo zrušené.",
+                    "ยกเลิกการลงชื่อเข้าใช้ Google แล้ว"
+                )
                 7 -> appLang.pick(
                     "Check your internet connection and try signing in again.",
-                    "Skontrolujte pripojenie k internetu a skúste sa prihlásiť znova."
+                    "Skontrolujte pripojenie k internetu a skúste sa prihlásiť znova.",
+                    "ตรวจสอบการเชื่อมต่ออินเทอร์เน็ตแล้วลองลงชื่อเข้าใช้อีกครั้ง"
                 )
                 10, 12500 -> appLang.pick(
                     "Google sign-in configuration error. Check the Android OAuth client package and signing SHA-1 in Google Cloud.",
-                    "Chyba konfigurácie prihlásenia Google. Skontrolujte balík Android OAuth klienta a podpisový SHA-1 v Google Cloud."
+                    "Chyba konfigurácie prihlásenia Google. Skontrolujte balík Android OAuth klienta a podpisový SHA-1 v Google Cloud.",
+                    "ข้อผิดพลาดการตั้งค่าการลงชื่อเข้าใช้ Google กรุณาตรวจสอบแพ็กเกจ Android OAuth client และ SHA-1 ใน Google Cloud"
                 )
                 else -> appLang.pick(
                     "Google sign-in failed (${e.statusCode}). Please try again.",
-                    "Prihlásenie cez Google zlyhalo (${e.statusCode}). Skúste to znova."
+                    "Prihlásenie cez Google zlyhalo (${e.statusCode}). Skúste to znova.",
+                    "ลงชื่อเข้าใช้ Google ไม่สำเร็จ (${e.statusCode}) กรุณาลองอีกครั้ง"
                 )
             }
         } catch (e: Exception) {
             accountError = e.message ?: appLang.pick(
                 "Google sign-in failed. Please try again.",
-                "Prihlásenie cez Google zlyhalo. Skúste to znova."
+                "Prihlásenie cez Google zlyhalo. Skúste to znova.",
+                "ลงชื่อเข้าใช้ Google ไม่สำเร็จ กรุณาลองอีกครั้ง"
             )
         }
     }
@@ -595,7 +641,8 @@ fun GoogleDriveCloudSyncCard(viewModel: MainViewModel, snackbarHostState: Snackb
             isSigningIn = false
             accountError = appLang.pick(
                 "Unable to open Google sign-in. Check Google Play services and try again.",
-                "Nepodarilo sa otvoriť prihlásenie Google. Skontrolujte Služby Google Play a skúste to znova."
+                "Nepodarilo sa otvoriť prihlásenie Google. Skontrolujte Služby Google Play a skúste to znova.",
+                "ไม่สามารถเปิดหน้าลงชื่อเข้าใช้ Google ได้ กรุณาตรวจสอบ Google Play Services แล้วลองอีกครั้ง"
             )
         }
     }
@@ -610,7 +657,7 @@ fun GoogleDriveCloudSyncCard(viewModel: MainViewModel, snackbarHostState: Snackb
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Default.CloudSync, contentDescription = null, tint = ApexAmber, modifier = Modifier.size(24.dp))
                 Spacer(modifier = Modifier.width(8.dp))
-                Text(tr("Google Drive Cloud Backup", "Google Drive Cloudová záloha"), color = ApexAmber, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                Text(tr("Google Drive Cloud Backup", "Google Drive Cloudová záloha", "สำรองข้อมูลคลาวด์ Google Drive"), color = ApexAmber, fontWeight = FontWeight.Bold, fontSize = 18.sp)
             }
             Spacer(modifier = Modifier.height(8.dp))
 
@@ -622,7 +669,8 @@ fun GoogleDriveCloudSyncCard(viewModel: MainViewModel, snackbarHostState: Snackb
                 Text(
                     text = tr(
                         "Sign in or create a Google account to back up your garage and service history. Allow Drive access when asked.",
-                        "Prihláste sa k účtu Google pre zálohovanie garáže a servisnej histórie. Povoľte prístup k Disku Google."
+                        "Prihláste sa k účtu Google pre zálohovanie garáže a servisnej histórie. Povoľte prístup k Disku Google.",
+                        "ลงชื่อเข้าใช้หรือสร้างบัญชี Google เพื่อสำรองข้อมูลโรงรถและประวัติการบริการ กรุณาอนุญาตการเข้าถึง Drive เมื่อระบบถาม"
                     ),
                     color = Color.LightGray,
                     fontSize = 14.sp
@@ -636,15 +684,15 @@ fun GoogleDriveCloudSyncCard(viewModel: MainViewModel, snackbarHostState: Snackb
                 ) {
                     Icon(
                         Icons.Default.AccountCircle,
-                        contentDescription = tr("Google Icon", "Ikona Google"),
+                        contentDescription = tr("Google Icon", "Ikona Google", "ไอคอน Google"),
                         modifier = Modifier.size(20.dp),
                         tint = DarkCharcoalBg
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = if (isSigningIn) tr("Connecting…", "Pripája sa…")
-                        else if (googleAccount != null) tr("Allow Google Drive access", "Povoliť prístup k Disku Google")
-                        else tr("Sign in / Sign up with Google", "Prihlásiť sa cez Google"),
+                        text = if (isSigningIn) tr("Connecting…", "Pripája sa…", "กำลังเชื่อมต่อ…")
+                        else if (googleAccount != null) tr("Allow Google Drive access", "Povoliť prístup k Disku Google", "อนุญาตการเข้าถึง Google Drive")
+                        else tr("Sign in / Sign up with Google", "Prihlásiť sa cez Google", "ลงชื่อเข้าใช้ / สมัครด้วย Google"),
                         color = DarkCharcoalBg,
                         fontWeight = FontWeight.Bold
                     )
@@ -653,7 +701,8 @@ fun GoogleDriveCloudSyncCard(viewModel: MainViewModel, snackbarHostState: Snackb
                 Text(
                     text = tr(
                         "Signed in as: ${googleAccount?.email ?: googleAccount?.displayName}",
-                        "Prihlásený ako: ${googleAccount?.email ?: googleAccount?.displayName}"
+                        "Prihlásený ako: ${googleAccount?.email ?: googleAccount?.displayName}",
+                        "ลงชื่อเข้าใช้ในชื่อ: ${googleAccount?.email ?: googleAccount?.displayName}"
                     ),
                     color = Color.LightGray,
                     fontSize = 14.sp
@@ -662,18 +711,19 @@ fun GoogleDriveCloudSyncCard(viewModel: MainViewModel, snackbarHostState: Snackb
 
                 Text(
                     tr("Automatic sync on app start and after changes. Offline changes sync when internet returns.",
-                        "Automatická synchronizácia pri spustení a po zmenách. Offline zmeny sa odošlú po obnovení internetu."),
+                        "Automatická synchronizácia pri spustení a po zmenách. Offline zmeny sa odošlú po obnovení internetu.",
+                        "ซิงค์อัตโนมัติเมื่อเปิดแอปและหลังการแก้ไข การเปลี่ยนแปลงแบบออฟไลน์จะซิงค์เมื่อเชื่อมต่ออินเทอร์เน็ต"),
                     color = Color.LightGray, fontSize = 12.sp
                 )
                 val accountSync = syncStatus.takeIf { it.account == googleAccount?.email }
                 val syncLabel = when (accountSync?.phase) {
-                    DriveSyncPhase.SYNCING -> tr("Syncing devices…", "Synchronizujú sa zariadenia…")
-                    DriveSyncPhase.SYNCED -> tr("Garage synced with Google Drive", "Garáž synchronizovaná s Diskom Google")
-                    DriveSyncPhase.WAITING -> tr("Sync queued · waiting for connection or retry", "Synchronizácia čaká na pripojenie alebo opakovanie")
-                    DriveSyncPhase.NEEDS_PERMISSION -> tr("Google Drive permission required", "Vyžaduje sa povolenie Disku Google")
-                    DriveSyncPhase.ACCOUNT_MISMATCH -> tr("Confirm the new Google account to sync this garage", "Potvrďte nový účet Google pre synchronizáciu garáže")
-                    DriveSyncPhase.ERROR -> accountSync.message ?: tr("Sync failed", "Synchronizácia zlyhala")
-                    else -> tr("Automatic sync ready", "Automatická synchronizácia pripravená")
+                    DriveSyncPhase.SYNCING -> tr("Syncing devices…", "Synchronizujú sa zariadenia…", "กำลังซิงค์อุปกรณ์…")
+                    DriveSyncPhase.SYNCED -> tr("Garage synced with Google Drive", "Garáž synchronizovaná s Diskom Google", "ซิงค์โรงรถกับ Google Drive แล้ว")
+                    DriveSyncPhase.WAITING -> tr("Sync queued · waiting for connection or retry", "Synchronizácia čaká na pripojenie alebo opakovanie", "อยู่ในคิวซิงค์ · กำลังรอการเชื่อมต่อหรือลองใหม่")
+                    DriveSyncPhase.NEEDS_PERMISSION -> tr("Google Drive permission required", "Vyžaduje sa povolenie Disku Google", "ต้องได้รับสิทธิ์เข้าถึง Google Drive")
+                    DriveSyncPhase.ACCOUNT_MISMATCH -> tr("Confirm the new Google account to sync this garage", "Potvrďte nový účet Google pre synchronizáciu garáže", "ยืนยันบัญชี Google ใหม่เพื่อซิงค์โรงรถนี้")
+                    DriveSyncPhase.ERROR -> accountSync.message ?: tr("Sync failed", "Synchronizácia zlyhala", "การซิงค์ล้มเหลว")
+                    else -> tr("Automatic sync ready", "Automatická synchronizácia pripravená", "การซิงค์อัตโนมัติพร้อมใช้งาน")
                 }
                 Text(syncLabel, color = TelemetryIceCyan, fontSize = 12.sp)
                 OutlinedButton(
@@ -687,9 +737,9 @@ fun GoogleDriveCloudSyncCard(viewModel: MainViewModel, snackbarHostState: Snackb
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(when (accountSync?.phase) {
-                        DriveSyncPhase.NEEDS_PERMISSION -> tr("Allow Drive sync", "Povoliť synchronizáciu")
-                        DriveSyncPhase.ACCOUNT_MISMATCH -> tr("Use this Google account", "Použiť tento účet Google")
-                        else -> tr("Sync now", "Synchronizovať teraz")
+                        DriveSyncPhase.NEEDS_PERMISSION -> tr("Allow Drive sync", "Povoliť synchronizáciu", "อนุญาตการซิงค์ Drive")
+                        DriveSyncPhase.ACCOUNT_MISMATCH -> tr("Use this Google account", "Použiť tento účet Google", "ใช้บัญชี Google นี้")
+                        else -> tr("Sync now", "Synchronizovať teraz", "ซิงค์เลย")
                     })
                 }
                 Spacer(modifier = Modifier.height(8.dp))
@@ -699,13 +749,13 @@ fun GoogleDriveCloudSyncCard(viewModel: MainViewModel, snackbarHostState: Snackb
                         .atZone(java.time.ZoneId.systemDefault())
                         .format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
                     Text(
-                        text = tr("Last cloud backup: $timeStr", "Posledná cloud záloha: $timeStr"),
+                        text = tr("Last cloud backup: $timeStr", "Posledná cloud záloha: $timeStr", "สำรองข้อมูลคลาวด์ล่าสุด: $timeStr"),
                         color = ApexAmber,
                         fontSize = 12.sp
                     )
                 } else {
                     Text(
-                        text = tr("Last cloud backup: Never", "Posledná cloud záloha: Nikdy"),
+                        text = tr("Last cloud backup: Never", "Posledná cloud záloha: Nikdy", "สำรองข้อมูลคลาวด์ล่าสุด: ยังไม่เคย"),
                         color = Color.LightGray,
                         fontSize = 12.sp
                     )
@@ -726,7 +776,11 @@ fun GoogleDriveCloudSyncCard(viewModel: MainViewModel, snackbarHostState: Snackb
                                 if (res.isSuccess) {
                                     lastCloudBackupTime = viewModel.googleDriveBackupManager.lastBackupTimestamp
                                     snackbarHostState?.showSnackbar(
-                                        appLang.pick("Cloud backup successful", "Cloudová záloha bola úspešne vytvorená")
+                                        appLang.pick(
+                                            "Cloud backup successful",
+                                            "Cloudová záloha bola úspešne vytvorená",
+                                            "สำรองข้อมูลบนคลาวด์สำเร็จแล้ว"
+                                        )
                                     )
                                 } else {
                                     handleCloudFailure(res.exceptionOrNull())
@@ -740,7 +794,7 @@ fun GoogleDriveCloudSyncCard(viewModel: MainViewModel, snackbarHostState: Snackb
                         if (isBackingUp) {
                             CircularProgressIndicator(modifier = Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
                         } else {
-                            Text(tr("Backup to Drive", "Zálohovať na Disk"), color = Color.White, fontSize = 12.sp)
+                            Text(tr("Backup to Drive", "Zálohovať na Disk", "สำรองไปยัง Drive"), color = Color.White, fontSize = 12.sp)
                         }
                     }
                     Spacer(modifier = Modifier.width(8.dp))
@@ -754,7 +808,7 @@ fun GoogleDriveCloudSyncCard(viewModel: MainViewModel, snackbarHostState: Snackb
                         if (isRestoring) {
                             CircularProgressIndicator(modifier = Modifier.size(16.dp), color = ApexAmber, strokeWidth = 2.dp)
                         } else {
-                            Text(tr("Restore from Drive", "Obnoviť z Disku"), fontSize = 12.sp)
+                            Text(tr("Restore from Drive", "Obnoviť z Disku", "กู้คืนจาก Drive"), fontSize = 12.sp)
                         }
                     }
                 }
@@ -774,7 +828,8 @@ fun GoogleDriveCloudSyncCard(viewModel: MainViewModel, snackbarHostState: Snackb
                             } catch (e: Exception) {
                                 accountError = appLang.pick(
                                     "Sign-out failed. Please try again.",
-                                    "Odhlásenie zlyhalo. Skúste to znova."
+                                    "Odhlásenie zlyhalo. Skúste to znova.",
+                                    "ออกจากระบบไม่สำเร็จ กรุณาลองอีกครั้ง"
                                 )
                             } finally {
                                 isSigningOut = false
@@ -786,7 +841,10 @@ fun GoogleDriveCloudSyncCard(viewModel: MainViewModel, snackbarHostState: Snackb
                     enabled = !isBusy,
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.LightGray)
                 ) {
-                    Text(if (isSigningOut) tr("Signing out…", "Odhlasovanie…") else tr("Sign out", "Odhlásiť sa"))
+                    Text(
+                        if (isSigningOut) tr("Signing out…", "Odhlasovanie…", "กำลังออกจากระบบ…")
+                        else tr("Sign out", "Odhlásiť sa", "ออกจากระบบ")
+                    )
                 }
             }
         }
@@ -795,10 +853,11 @@ fun GoogleDriveCloudSyncCard(viewModel: MainViewModel, snackbarHostState: Snackb
     confirmSyncAccount?.let { email ->
         AlertDialog(
             onDismissRequest = { confirmSyncAccount = null },
-            title = { Text(tr("Sync with this Google account?", "Synchronizovať s týmto účtom Google?")) },
+            title = { Text(tr("Sync with this Google account?", "Synchronizovať s týmto účtom Google?", "ซิงค์กับบัญชี Google นี้หรือไม่?")) },
             text = { Text(tr(
                 "Your current garage will be merged with $email. Data already synced to the previous account stays there.",
-                "Vaša garáž sa zlúči s účtom $email. Údaje synchronizované s predchádzajúcim účtom tam zostanú."
+                "Vaša garáž sa zlúči s účtom $email. Údaje synchronizované s predchádzajúcim účtom tam zostanú.",
+                "โรงรถปัจจุบันของคุณจะถูกผสานกับ $email ข้อมูลที่ซิงค์ไว้กับบัญชีก่อนหน้าจะยังคงอยู่ที่เดิม"
             )) },
             confirmButton = {
                 TextButton(onClick = {
@@ -813,10 +872,10 @@ fun GoogleDriveCloudSyncCard(viewModel: MainViewModel, snackbarHostState: Snackb
                             accountError = e.message
                         }
                     }
-                }) { Text(tr("Use this account", "Použiť tento účet")) }
+                }) { Text(tr("Use this account", "Použiť tento účet", "ใช้บัญชีนี้")) }
             },
             dismissButton = {
-                TextButton(onClick = { confirmSyncAccount = null }) { Text(tr("Cancel", "Zrušiť")) }
+                TextButton(onClick = { confirmSyncAccount = null }) { Text(tr("Cancel", "Zrušiť", "ยกเลิก")) }
             }
         )
     }
@@ -825,11 +884,11 @@ fun GoogleDriveCloudSyncCard(viewModel: MainViewModel, snackbarHostState: Snackb
         var cloudRestoreMode by remember { mutableStateOf(RestoreMode.MERGE) }
         AlertDialog(
             onDismissRequest = { showRestoreConfirm = false },
-            title = { Text(tr("Restore from Cloud?", "Obnoviť z cloudu?"), color = Color.White) },
+            title = { Text(tr("Restore from Cloud?", "Obnoviť z cloudu?", "กู้คืนจากคลาวด์หรือไม่?"), color = Color.White) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        tr("Choose how to restore your Google Drive garage backup:", "Zvoľte spôsob obnovenia zálohy z Disku Google:"),
+                        tr("Choose how to restore your Google Drive garage backup:", "Zvoľte spôsob obnovenia zálohy z Disku Google:", "เลือกวิธีกู้คืนข้อมูลสำรองโรงรถจาก Google Drive:"),
                         color = Color.LightGray,
                         fontSize = 13.sp
                     )
@@ -837,19 +896,20 @@ fun GoogleDriveCloudSyncCard(viewModel: MainViewModel, snackbarHostState: Snackb
                         FilterChip(
                             selected = cloudRestoreMode == RestoreMode.MERGE,
                             onClick = { cloudRestoreMode = RestoreMode.MERGE },
-                            label = { Text(tr("Merge (Safe)", "Zlúčiť (Bezpečné)"), fontSize = 12.sp) }
+                            label = { Text(tr("Merge (Safe)", "Zlúčiť (Bezpečné)", "ผสาน (ปลอดภัย)"), fontSize = 12.sp) }
                         )
                         FilterChip(
                             selected = cloudRestoreMode == RestoreMode.REPLACE,
                             onClick = { cloudRestoreMode = RestoreMode.REPLACE },
-                            label = { Text(tr("Replace Garage", "Nahradiť garáž"), fontSize = 12.sp) }
+                            label = { Text(tr("Replace Garage", "Nahradiť garáž", "แทนที่โรงรถ"), fontSize = 12.sp) }
                         )
                     }
                     if (cloudRestoreMode == RestoreMode.REPLACE) {
                         Text(
                             tr(
                                 "A pre-restore safety snapshot of your current local garage will be saved automatically before replacing.",
-                                "Pred nahradením sa automaticky vytvorí bezpečnostná záloha lokálnej garáže."
+                                "Pred nahradením sa automaticky vytvorí bezpečnostná záloha lokálnej garáže.",
+                                "ระบบจะบันทึกสแนปช็อตความปลอดภัยของโรงรถในเครื่องปัจจุบันโดยอัตโนมัติก่อนแทนที่"
                             ),
                             color = ApexAmber,
                             fontSize = 11.sp
@@ -873,14 +933,15 @@ fun GoogleDriveCloudSyncCard(viewModel: MainViewModel, snackbarHostState: Snackb
                             }
                             if (res.isSuccess) {
                                 val modeLabel = if (cloudRestoreMode == RestoreMode.MERGE) {
-                                    appLang.pick("Merge", "Zlúčenie")
+                                    appLang.pick("Merge", "Zlúčenie", "ผสาน")
                                 } else {
-                                    appLang.pick("Replace", "Nahradenie")
+                                    appLang.pick("Replace", "Nahradenie", "แทนที่")
                                 }
                                 snackbarHostState?.showSnackbar(
                                     appLang.pick(
                                         "Restore from Drive ($modeLabel) successful",
-                                        "Obnovenie z Disku ($modeLabel) bolo úspešné"
+                                        "Obnovenie z Disku ($modeLabel) bolo úspešné",
+                                        "กู้คืนจาก Drive ($modeLabel) สำเร็จแล้ว"
                                     )
                                 )
                             } else {
@@ -891,11 +952,11 @@ fun GoogleDriveCloudSyncCard(viewModel: MainViewModel, snackbarHostState: Snackb
                     enabled = !isBusy && viewModel.googleAuthManager.hasDriveAccess(googleAccount),
                     colors = ButtonDefaults.buttonColors(containerColor = RacingRed)
                 ) {
-                    Text(tr("Confirm Restore", "Potvrdiť obnovenie"), color = Color.White)
+                    Text(tr("Confirm Restore", "Potvrdiť obnovenie", "ยืนยันการกู้คืน"), color = Color.White)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showRestoreConfirm = false }) { Text(tr("Cancel", "Zrušiť"), color = ApexAmber) }
+                TextButton(onClick = { showRestoreConfirm = false }) { Text(tr("Cancel", "Zrušiť", "ยกเลิก"), color = ApexAmber) }
             }
         )
     }

@@ -235,10 +235,10 @@ fun FuelScreen(viewModel: MainViewModel, navController: NavController) {
             onSave = { entity ->
                 if (editingFuelLog != null) {
                     viewModel.updateFuelLog(entity)
-                    scope.launch { snackbarHostState.showSnackbar(appLang.pick("Fuel log updated", "Záznam tankovania aktualizovaný")) }
+                    scope.launch { snackbarHostState.showSnackbar(appLang.pick("Fuel log updated", "Záznam tankovania aktualizovaný", "อัปเดตบันทึกเติมน้ำมันแล้ว")) }
                 } else {
                     viewModel.addFuelLog(entity)
-                    scope.launch { snackbarHostState.showSnackbar(appLang.pick("Fill-up logged", "Tankovanie zaznamenané")) }
+                    scope.launch { snackbarHostState.showSnackbar(appLang.pick("Fill-up logged", "Tankovanie zaznamenané", "บันทึกการเติมน้ำมันแล้ว")) }
                 }
                 showAddEditDialog = false
             }
@@ -251,7 +251,7 @@ fun FuelScreen(viewModel: MainViewModel, navController: NavController) {
             containerColor = TftSurfaceDark,
             title = {
                 Text(
-                    text = tr("Delete Fuel Log", "Vymazať záznam tankovania"),
+                    text = tr("Delete Fuel Log", "Vymazať záznam tankovania", "ลบบันทึกการเติมน้ำมัน"),
                     color = Color.White,
                     fontWeight = FontWeight.Bold
                 )
@@ -260,7 +260,8 @@ fun FuelScreen(viewModel: MainViewModel, navController: NavController) {
                 Text(
                     text = tr(
                         "Are you sure you want to delete the ${logToDelete.liters} L fill-up from ${logToDelete.dateIso}? This cannot be undone.",
-                        "Naozaj chcete vymazať tankovanie ${logToDelete.liters} L zo dňa ${logToDelete.dateIso}? Túto akciu nemožno vrátiť späť."
+                        "Naozaj chcete vymazať tankovanie ${logToDelete.liters} L zo dňa ${logToDelete.dateIso}? Túto akciu nemožno vrátiť späť.",
+                        "คุณแน่ใจหรือไม่ว่าต้องการลบการเติมน้ำมัน ${logToDelete.liters} ลิตร เมื่อวันที่ ${logToDelete.dateIso}? การดำเนินการนี้ไม่สามารถย้อนกลับได้"
                     ),
                     color = Color.LightGray
                 )
@@ -270,15 +271,15 @@ fun FuelScreen(viewModel: MainViewModel, navController: NavController) {
                     viewModel.deleteFuelLog(logToDelete.fuelId)
                     pendingDeleteFuelLog = null
                     scope.launch {
-                        snackbarHostState.showSnackbar(appLang.pick("Fuel log deleted", "Záznam tankovania vymazaný"))
+                        snackbarHostState.showSnackbar(appLang.pick("Fuel log deleted", "Záznam tankovania vymazaný", "ลบบันทึกการเติมน้ำมันแล้ว"))
                     }
                 }) {
-                    Text(tr("Delete", "Vymazať"), color = RedlineCrimson, fontWeight = FontWeight.Bold)
+                    Text(tr("Delete", "Vymazať", "ลบ"), color = RedlineCrimson, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { pendingDeleteFuelLog = null }) {
-                    Text(tr("Cancel", "Zrušiť"), color = Color.Gray)
+                    Text(tr("Cancel", "Zrušiť", "ยกเลิก"), color = Color.Gray)
                 }
             }
         )
@@ -409,7 +410,7 @@ private fun AddEditFuelDialog(
         containerColor = TftSurfaceDark,
         title = {
             Text(
-                text = if (existing != null) tr("Edit Fuel Fill-Up", "Upraviť tankovanie") else tr("Record Fuel Fill-Up", "Zaznamenať tankovanie"),
+                text = if (existing != null) tr("Edit Fuel Fill-Up", "Upraviť tankovanie", "แก้ไขการเติมน้ำมัน") else tr("Record Fuel Fill-Up", "Zaznamenať tankovanie", "บันทึกการเติมน้ำมัน"),
                 color = Color.White,
                 fontWeight = FontWeight.Bold
             )
@@ -420,7 +421,7 @@ private fun AddEditFuelDialog(
                     OutlinedTextField(
                         value = dateIso,
                         onValueChange = { dateIso = it },
-                        label = { Text(tr("Date (YYYY-MM-DD)", "Dátum (RRRR-MM-DD)")) },
+                        label = { Text(tr("Date (YYYY-MM-DD)", "Dátum (RRRR-MM-DD)", "วันที่ (YYYY-MM-DD)")) },
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = RacingAmberPrimary,
                             unfocusedBorderColor = TitaniumBorder,
@@ -432,7 +433,7 @@ private fun AddEditFuelDialog(
                     OutlinedTextField(
                         value = odoText,
                         onValueChange = { odoText = it },
-                        label = { Text(tr("Odo (km)", "Tachometer (km)")) },
+                        label = { Text(tr("Odo (km)", "Tachometer (km)", "เลขไมล์ (กม.)")) },
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = RacingAmberPrimary,
                             unfocusedBorderColor = TitaniumBorder,
@@ -450,10 +451,10 @@ private fun AddEditFuelDialog(
                             litersText = it
                             if (showLitersError) showLitersError = false
                         },
-                        label = { Text(tr("Liters (L)", "Litre (L)")) },
+                        label = { Text(tr("Liters (L)", "Litre (L)", "ปริมาณ (ลิตร)")) },
                         isError = showLitersError,
                         supportingText = if (showLitersError) {
-                            { Text(tr("Enter liters > 0", "Zadajte litre > 0"), color = RedlineCrimson, fontSize = 11.sp) }
+                            { Text(tr("Enter liters > 0", "Zadajte litre > 0", "กรุณากรอกปริมาณ > 0"), color = RedlineCrimson, fontSize = 11.sp) }
                         } else null,
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = RacingAmberPrimary,
@@ -467,7 +468,7 @@ private fun AddEditFuelDialog(
                     OutlinedTextField(
                         value = pricePerLiterText,
                         onValueChange = { pricePerLiterText = it },
-                        label = { Text(tr("Price/L", "Cena/L")) },
+                        label = { Text(tr("Price/L", "Cena/L", "ราคา/ลิตร")) },
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = RacingAmberPrimary,
                             unfocusedBorderColor = TitaniumBorder,
@@ -481,7 +482,7 @@ private fun AddEditFuelDialog(
                 OutlinedTextField(
                     value = totalCostText,
                     onValueChange = { totalCostText = it },
-                    label = { Text(tr("Total Cost ($currency)", "Celková cena ($currency)")) },
+                    label = { Text(tr("Total Cost ($currency)", "Celková cena ($currency)", "ราคารวม ($currency)")) },
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = RacingAmberPrimary,
                         unfocusedBorderColor = TitaniumBorder,
@@ -494,7 +495,7 @@ private fun AddEditFuelDialog(
                 OutlinedTextField(
                     value = notes,
                     onValueChange = { notes = it },
-                    label = { Text(tr("Fuel Station / Brand / Notes", "Čerpacia stanica / Značka / Poznámky")) },
+                    label = { Text(tr("Fuel Station / Brand / Notes", "Čerpacia stanica / Značka / Poznámky", "ปั๊มน้ำมัน / ชนิดน้ำมัน / หมายเหตุ")) },
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = RacingAmberPrimary,
                         unfocusedBorderColor = TitaniumBorder,
@@ -548,11 +549,11 @@ private fun AddEditFuelDialog(
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = RacingAmberPrimary)
             ) {
-                Text(tr("Save Fill-up", "Uložiť tankovanie"), fontWeight = FontWeight.Bold)
+                Text(tr("Save Fill-up", "Uložiť tankovanie", "บันทึกการเติมน้ำมัน"), fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(tr("Cancel", "Zrušiť"), color = Color.Gray) }
+            TextButton(onClick = onDismiss) { Text(tr("Cancel", "Zrušiť", "ยกเลิก"), color = Color.Gray) }
         }
     )
 }

@@ -18,6 +18,7 @@ import com.motogeek.telemetry.car.CarRoutePoint
 import com.motogeek.telemetry.car.CarSavedRouteItem
 import com.motogeek.telemetry.data.local.*
 import com.motogeek.telemetry.domain.ble.BleTelemetryManager
+import com.motogeek.telemetry.domain.dsp.LeanAngleFilterPolicy
 import com.motogeek.telemetry.domain.offroad.ControllerAction
 import com.motogeek.telemetry.domain.offroad.ControllerContext
 import com.motogeek.telemetry.domain.offroad.DispatchedControllerEvent
@@ -40,6 +41,7 @@ import com.motogeek.telemetry.domain.poi.OsmCorridorPoiFinder
 import com.motogeek.telemetry.domain.poi.OsmFreeSearchClient
 import com.motogeek.telemetry.domain.routing.ComputedRoute
 import com.motogeek.telemetry.domain.routing.GeoUtils
+import com.motogeek.telemetry.domain.routing.MapRoutePreviewSession
 import com.motogeek.telemetry.domain.routing.PolylineCodec
 import com.motogeek.telemetry.domain.routing.PreferredRoadSegment
 import com.motogeek.telemetry.domain.routing.RoundtripPlannerEngine
@@ -344,7 +346,10 @@ object RiderAnalyticsCalculator {
         )
     }
 
-    fun computeRiderAnalytics(rides: List<RideSessionEntity>): RiderAnalyticsSummary {
+    fun computeRiderAnalytics(
+        rides: List<RideSessionEntity>,
+        profileCode: String? = null
+    ): RiderAnalyticsSummary {
         if (rides.isEmpty()) return RiderAnalyticsSummary()
 
         val totalRides = rides.size
@@ -363,8 +368,14 @@ object RiderAnalyticsCalculator {
             if (speedList.isNotEmpty()) speedList.average().takeIf { it.isFinite() } ?: 0.0 else 0.0
         }
 
-        val peakLeanLeftDeg = rides.map { it.maxLeanLeftDeg }.filter { it.isFinite() && it > 0.0 }.maxOrNull() ?: 0.0
-        val peakLeanRightDeg = rides.map { it.maxLeanRightDeg }.filter { it.isFinite() && it > 0.0 }.maxOrNull() ?: 0.0
+        val peakLeanLeftDeg = LeanAngleFilterPolicy.selectPlausibleHistoricalPeak(
+            rides.map { it.maxLeanLeftDeg },
+            profileCode
+        )
+        val peakLeanRightDeg = LeanAngleFilterPolicy.selectPlausibleHistoricalPeak(
+            rides.map { it.maxLeanRightDeg },
+            profileCode
+        )
 
         val totalLeftCorners = rides.sumOf { it.leftCornersCount.coerceAtLeast(0) }
         val totalRightCorners = rides.sumOf { it.rightCornersCount.coerceAtLeast(0) }
@@ -389,8 +400,14 @@ object RiderAnalyticsCalculator {
         val peakTurnInRateDegPerSec = rides.map { it.maxTurnInRateDegPerSec }.filter { it.isFinite() && it > 0.0 }.maxOrNull() ?: 0.0
 
         val topLeanRide = rides
-            .filter { (it.maxLeanLeftDeg.isFinite() && it.maxLeanLeftDeg > 0.0) || (it.maxLeanRightDeg.isFinite() && it.maxLeanRightDeg > 0.0) }
-            .maxByOrNull { kotlin.math.max(if (it.maxLeanLeftDeg.isFinite()) it.maxLeanLeftDeg else 0.0, if (it.maxLeanRightDeg.isFinite()) it.maxLeanRightDeg else 0.0) }
+            .mapNotNull { ride ->
+                val safeLeft = LeanAngleFilterPolicy.sanitizeHistoricalPeakDeg(ride.maxLeanLeftDeg, profileCode) ?: 0.0
+                val safeRight = LeanAngleFilterPolicy.sanitizeHistoricalPeakDeg(ride.maxLeanRightDeg, profileCode) ?: 0.0
+                val bestPeak = kotlin.math.max(safeLeft, safeRight)
+                if (bestPeak > 0.0) ride to bestPeak else null
+            }
+            .maxByOrNull { it.second }
+            ?.first
 
         val fastestRide = rides
             .filter { it.maxSpeedKmh.isFinite() && it.maxSpeedKmh > 0.0 }
@@ -437,8 +454,11 @@ fun computeTcoStats(
     nowMs: Long = System.currentTimeMillis()
 ): TcoStats = RiderAnalyticsCalculator.computeTcoStats(bike, fuelLogs, serviceLogs, partLogs, rides, nowMs)
 
-fun computeRiderAnalytics(rides: List<RideSessionEntity>): RiderAnalyticsSummary =
-    RiderAnalyticsCalculator.computeRiderAnalytics(rides)
+fun computeRiderAnalytics(
+    rides: List<RideSessionEntity>,
+    profileCode: String? = null
+): RiderAnalyticsSummary =
+    RiderAnalyticsCalculator.computeRiderAnalytics(rides, profileCode)
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -523,8 +543,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _activeControllerContext = MutableStateFlow(ControllerContext.MAP_VIEW)
     val activeControllerContext: StateFlow<ControllerContext> = _activeControllerContext.asStateFlow()
 
+    private val _mapRoutePreviewSession = MutableStateFlow(MapRoutePreviewSession())
+    val mapRoutePreviewSession: StateFlow<MapRoutePreviewSession> = _mapRoutePreviewSession.asStateFlow()
+
+    fun saveMapRoutePreviewSession(session: MapRoutePreviewSession) {
+        _mapRoutePreviewSession.value = session
+    }
+
+    fun clearMapRoutePreviewSession() {
+        _mapRoutePreviewSession.value = MapRoutePreviewSession()
+    }
+
     init {
         telemetryPrefs.refreshFlow()
+        viewModelScope.launch {
+            TelemetryPreferences.settingsFlow
+                .map { AppLang.fromCode(it.appLanguageCode) }
+                .distinctUntilChanged()
+                .collect { lang ->
+                    if (_appLanguage.value != lang) {
+                        _appLanguage.value = lang
+                    }
+                }
+        }
         keyEventMapper.setBindings(KeyEventMapper.loadFromPrefs(application))
         importExportManager = ImportExportManager(application, repository)
         googleDriveBackupManager = com.motogeek.telemetry.domain.backup.GoogleDriveBackupManager(application, importExportManager)
@@ -694,14 +735,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val lang = _appLanguage.value
                     _tutorialStatusMessage.value = lang.pick(
                         "Parsed JSON: ${persisted.maintenanceTasks.size} maintenance tasks applied.",
-                        "JSON spracovaný: použitých ${persisted.maintenanceTasks.size} úloh údržby."
+                        "JSON spracovaný: použitých ${persisted.maintenanceTasks.size} úloh údržby.",
+                        "วิเคราะห์ JSON สำเร็จ: นำเข้ารายการบำรุงรักษา ${persisted.maintenanceTasks.size} รายการแล้ว"
                     )
                 } else {
                     val err = result.exceptionOrNull()?.message ?: "Invalid JSON"
                     val lang = _appLanguage.value
                     _tutorialStatusMessage.value = lang.pick(
                         "JSON parse failed: $err",
-                        "Spracovanie JSON zlyhalo: $err"
+                        "Spracovanie JSON zlyhalo: $err",
+                        "วิเคราะห์ JSON ไม่สำเร็จ: $err"
                     )
                 }
             }
@@ -849,6 +892,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val current = _tutorialDraft.value ?: return@withLock
                 tutorialEditVersion.incrementAndGet()
                 tutorialCoordinator.saveFinal(current)
+                DriveSyncScheduler.syncNow(getApplication())
                 _tutorialStatusMessage.value = null
                 _tutorialDraft.value = null
             }
@@ -919,8 +963,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), TcoStats())
 
     // --- Rider Analytics Flow ---
-    val riderAnalytics: StateFlow<RiderAnalyticsSummary> = currentRideSessions.map { rides ->
-        RiderAnalyticsCalculator.computeRiderAnalytics(rides)
+    val riderAnalytics: StateFlow<RiderAnalyticsSummary> = combine(
+        currentRideSessions,
+        activeMotorcycle
+    ) { rides, bike ->
+        RiderAnalyticsCalculator.computeRiderAnalytics(rides, bike?.vehicleProfileType)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), RiderAnalyticsSummary())
 
     // --- Bike Management ---
@@ -928,6 +975,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repository.selectActiveMotorcycle(id)
             repository.logActivity(id, "SYSTEM", "Motorcycle Selected", "Switched active bike")
+            DriveSyncScheduler.syncNow(getApplication())
         }
     }
 
@@ -978,6 +1026,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             repository.insertMaintenanceTasks(toMaintenanceTaskEntities(defaultTasks, id, json))
             repository.logActivity(id, "SYSTEM", "Vehicle Created", "Added ${newBike.displayName} (${resolvedProfile.code})")
+            DriveSyncScheduler.syncNow(getApplication())
         }
     }
 
@@ -1011,6 +1060,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (remaining.isNotEmpty()) {
                 repository.selectActiveMotorcycle(remaining.first().id)
             }
+            DriveSyncScheduler.syncNow(getApplication())
         }
     }
 
@@ -1029,6 +1079,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     "Odometer Calibrated",
                     "Adjusted odometer to ${newKm.toInt()} km"
                 )
+                DriveSyncScheduler.syncNow(getApplication())
             }
         }
     }
@@ -1057,6 +1108,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 "Fuel Added",
                 "${fuelLog.liters} L for ${fuelLog.totalCost} at ${fuelLog.odometerKm.toInt()} km"
             )
+            DriveSyncScheduler.syncNow(getApplication())
         }
     }
 
@@ -1064,6 +1116,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repository.updateFuelLog(fuelLog)
             syncOdometerMonotonicallyIfNeeded(fuelLog.motorcycleId, fuelLog.odometerKm)
+            DriveSyncScheduler.syncNow(getApplication())
         }
     }
 
@@ -1083,6 +1136,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 "Part Installed",
                 "${partLog.partName} (${partLog.brand}) at ${partLog.odometerKm.toInt()} km"
             )
+            DriveSyncScheduler.syncNow(getApplication())
         }
     }
 
@@ -1090,6 +1144,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repository.updatePartLog(partLog)
             syncOdometerMonotonicallyIfNeeded(partLog.motorcycleId, partLog.odometerKm)
+            DriveSyncScheduler.syncNow(getApplication())
         }
     }
 
@@ -1112,6 +1167,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 remappedLog.serviceTitle,
                 "Serviced at ${remappedLog.odometerAtServiceKm.toInt()} km"
             )
+            DriveSyncScheduler.syncNow(getApplication())
         }
     }
 
@@ -1122,6 +1178,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             repository.updateServiceLog(remappedLog)
             repository.deduplicateMaintenanceTasksForBike(serviceLog.motorcycleId)
             syncOdometerMonotonicallyIfNeeded(remappedLog.motorcycleId, remappedLog.odometerAtServiceKm)
+            DriveSyncScheduler.syncNow(getApplication())
         }
     }
 
@@ -1232,6 +1289,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val taskEntities = toMaintenanceTaskEntities(standardTasks, targetBikeId, json)
             repository.insertMaintenanceTasks(taskEntities)
             repository.deduplicateMaintenanceTasksForBike(targetBikeId)
+            DriveSyncScheduler.syncNow(getApplication())
         }
     }
 
@@ -1324,6 +1382,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             repository.insertServiceLog(serviceLog)
             lastLoggedServiceId = logId
             repository.logActivity(motorcycle.id, "SERVICE", "Quick Service", notes)
+            DriveSyncScheduler.syncNow(getApplication())
         }
     }
 
@@ -1332,6 +1391,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             lastLoggedServiceId?.let { logId ->
                 repository.deleteServiceLog(logId)
                 lastLoggedServiceId = null
+                DriveSyncScheduler.syncNow(getApplication())
             }
         }
     }

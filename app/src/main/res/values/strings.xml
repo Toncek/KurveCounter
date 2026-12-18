@@ -77,10 +77,10 @@
     <string name="nav_search_this_area">Search this area</string>
     <string name="nav_show_list">List</string>
     <string name="nav_show_map">Map</string>
-    <string name="nav_terrain_road">Road</string>
-    <string name="nav_terrain_paved">Paved</string>
-    <string name="nav_terrain_unpaved">Unpaved</string>
-    <string name="nav_terrain_enduro">OffRoad</string>
+    <string name="nav_terrain_road">Road 1st Class</string>
+    <string name="nav_terrain_paved">Road 2nd–3rd</string>
+    <string name="nav_terrain_unpaved">Road 4th–5th</string>
+    <string name="nav_terrain_enduro">Enduro</string>
     <string name="nav_bike_types_title">Motorbike Types (multi-select)</string>
     <string name="nav_strict_road_badge" formatted="false">100% Road</string>
     <string name="nav_longer_scenic_badge">+%1$s longer</string>

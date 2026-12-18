@@ -692,14 +692,14 @@ private fun Step1BikeBasicsContent(
             TutorialTextField(
                 value = draft.make,
                 onValueChange = { onDraftChanged(draft.copy(make = it)) },
-                label = tr("Make *", "Značka *"),
+                label = tr("Make *", "Značka *", "ยี่ห้อ *"),
                 placeholder = "e.g. Honda, Yamaha, KTM",
                 modifier = Modifier.weight(1f)
             )
             TutorialTextField(
                 value = draft.model,
                 onValueChange = { onDraftChanged(draft.copy(model = it)) },
-                label = tr("Model *", "Model *"),
+                label = tr("Model *", "Model *", "รุ่น *"),
                 placeholder = "e.g. CB650R, MT-09",
                 modifier = Modifier.weight(1f)
             )
@@ -708,8 +708,8 @@ private fun Step1BikeBasicsContent(
         TutorialTextField(
             value = draft.nickname,
             onValueChange = { onDraftChanged(draft.copy(nickname = it)) },
-            label = tr("Nickname (optional)", "Prezývka (voliteľné)"),
-            placeholder = tr("e.g. Track Beast, Daily Commuter", "napr. Môj miláčik, Denný stroj"),
+            label = tr("Nickname (optional)", "Prezývka (voliteľné)", "ชื่อเล่น (ไม่บังคับ)"),
+            placeholder = tr("e.g. Track Beast, Daily Commuter", "napr. Môj miláčik, Denný stroj", "เช่น ตัวแข่ง, รถใช้ประจำวัน"),
             modifier = Modifier.fillMaxWidth()
         )
 
@@ -717,7 +717,7 @@ private fun Step1BikeBasicsContent(
             TutorialTextField(
                 value = draft.yearText,
                 onValueChange = { onDraftChanged(draft.copy(yearText = it)) },
-                label = tr("Year", "Rok výroby"),
+                label = tr("Year", "Rok výroby", "ปีที่ผลิต"),
                 placeholder = "e.g. 2023",
                 keyboardType = KeyboardType.Number,
                 modifier = Modifier.weight(1f)
@@ -725,7 +725,7 @@ private fun Step1BikeBasicsContent(
             TutorialTextField(
                 value = draft.engineDisplacementCcText,
                 onValueChange = { onDraftChanged(draft.copy(engineDisplacementCcText = it)) },
-                label = tr("Displacement cc (optional)", "Objem cm³ (voliteľné)"),
+                label = tr("Displacement cc (optional)", "Objem cm³ (voliteľné)", "ความจุ cc (ไม่บังคับ)"),
                 placeholder = "e.g. 649",
                 keyboardType = KeyboardType.Number,
                 modifier = Modifier.weight(1f)
@@ -733,7 +733,7 @@ private fun Step1BikeBasicsContent(
         }
 
         Text(
-            text = tr("Category", "Kategória"),
+            text = tr("Category", "Kategória", "ประเภทรถ"),
             color = Color.LightGray,
             fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold
@@ -768,8 +768,8 @@ private fun Step1BikeBasicsContent(
         TutorialTextField(
             value = draft.bikeType,
             onValueChange = { onDraftChanged(draft.copy(bikeType = it)) },
-            label = tr("Category / Style", "Kategória / Typ"),
-            placeholder = tr("e.g. Naked, Sport, Adventure", "napr. Naked, Sport, Adventure"),
+            label = tr("Category / Style", "Kategória / Typ", "ประเภท / สไตล์"),
+            placeholder = tr("e.g. Naked, Sport, Adventure", "napr. Naked, Sport, Adventure", "เช่น Naked, Sport, Adventure"),
             modifier = Modifier.fillMaxWidth()
         )
     }
@@ -780,7 +780,7 @@ private fun Step1BikeBasicsContent(
             TutorialTextField(
                 value = draft.currentOdometerKmText,
                 onValueChange = { onDraftChanged(draft.copy(currentOdometerKmText = it)) },
-                label = tr("Current Mileage (km)", "Aktuálny stav km"),
+                label = tr("Current Mileage (km)", "Aktuálny stav km", "เลขไมล์ปัจจุบัน (km)"),
                 placeholder = "e.g. 12500",
                 keyboardType = KeyboardType.Decimal,
                 modifier = Modifier.weight(1f)
@@ -789,7 +789,7 @@ private fun Step1BikeBasicsContent(
                 TutorialTextField(
                     value = draft.purchaseOdometerKmText,
                     onValueChange = { onDraftChanged(draft.copy(purchaseOdometerKmText = it)) },
-                    label = tr("Purchase Mileage (km, optional)", "Km pri kúpe (voliteľné)"),
+                    label = tr("Purchase Mileage (km, optional)", "Km pri kúpe (voliteľné)", "เลขไมล์ตอนซื้อ (km, ไม่บังคับ)"),
                     placeholder = "e.g. 10000",
                     keyboardType = KeyboardType.Decimal,
                     modifier = Modifier.weight(1f)
@@ -800,7 +800,7 @@ private fun Step1BikeBasicsContent(
         TutorialTextField(
             value = draft.buyingPriceText,
             onValueChange = { onDraftChanged(draft.copy(buyingPriceText = it)) },
-            label = tr("Purchase Price (optional)", "Kúpna cena (voliteľné)"),
+            label = tr("Purchase Price (optional)", "Kúpna cena (voliteľné)", "ราคาซื้อ (ไม่บังคับ)"),
             placeholder = "e.g. 7500",
             keyboardType = KeyboardType.Decimal,
             modifier = Modifier.fillMaxWidth()
@@ -812,7 +812,7 @@ private fun Step1BikeBasicsContent(
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Text(
-                text = tr("Currency:", "Mena:"),
+                text = tr("Currency:", "Mena:", "สกุลเงิน:"),
                 color = Color.Gray,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold
@@ -847,7 +847,7 @@ private fun Step1BikeBasicsContent(
             TutorialTextField(
                 value = draft.purchaseDateIso,
                 onValueChange = { onDraftChanged(draft.copy(purchaseDateIso = it)) },
-                label = tr("Purchase Date (YYYY-MM-DD)", "Dátum kúpy (RRRR-MM-DD)"),
+                label = tr("Purchase Date (YYYY-MM-DD)", "Dátum kúpy (RRRR-MM-DD)", "วันที่ซื้อ (YYYY-MM-DD)"),
                 placeholder = "YYYY-MM-DD",
                 modifier = Modifier.weight(1f)
             )
@@ -1195,7 +1195,9 @@ private fun Step2SpecsAndScheduleContent(
             if (!statusMessage.isNullOrBlank()) {
                 val isError = statusMessage.contains("fail", ignoreCase = true) ||
                     statusMessage.contains("zlyh", ignoreCase = true) ||
-                    statusMessage.contains("error", ignoreCase = true)
+                    statusMessage.contains("error", ignoreCase = true) ||
+                    statusMessage.contains("ไม่สำเร็จ") ||
+                    statusMessage.contains("ผิดพลาด")
                 val feedbackColor = if (isError) RedlineCrimson else ApexEmeraldGreen
                 Surface(
                     shape = RoundedCornerShape(8.dp),
@@ -1252,7 +1254,7 @@ private fun Step2SpecsAndScheduleContent(
                 TutorialTextField(
                     value = draft.oilCapacityLitersText,
                     onValueChange = { onDraftChanged(draft.copy(oilCapacityLitersText = it)) },
-                    label = tr("Oil w/ Filter (L)", "Olej s filtrom (L)"),
+                    label = tr("Oil w/ Filter (L)", "Olej s filtrom (L)", "น้ำมันเครื่อง+กรอง (L)"),
                     placeholder = "e.g. 2.7",
                     keyboardType = KeyboardType.Decimal,
                     modifier = Modifier.weight(1f)
@@ -1260,7 +1262,7 @@ private fun Step2SpecsAndScheduleContent(
                 TutorialTextField(
                     value = draft.oilViscosityAndSpec,
                     onValueChange = { onDraftChanged(draft.copy(oilViscosityAndSpec = it)) },
-                    label = tr("Oil Grade / Spec", "Viskozita oleja"),
+                    label = tr("Oil Grade / Spec", "Viskozita oleja", "เบอร์ / มาตรฐานน้ำมัน"),
                     placeholder = "e.g. 10W-40 JASO MA2",
                     modifier = Modifier.weight(1f)
                 )
@@ -1269,7 +1271,7 @@ private fun Step2SpecsAndScheduleContent(
                 TutorialTextField(
                     value = draft.oilCapacityNoFilterLitersText,
                     onValueChange = { onDraftChanged(draft.copy(oilCapacityNoFilterLitersText = it)) },
-                    label = tr("Oil No Filter (L)", "Olej bez filtra (L)"),
+                    label = tr("Oil No Filter (L)", "Olej bez filtra (L)", "น้ำมันเครื่องไม่เปลี่ยนกรอง (L)"),
                     placeholder = "e.g. 2.4",
                     keyboardType = KeyboardType.Decimal,
                     modifier = Modifier.weight(1f)
@@ -1277,7 +1279,7 @@ private fun Step2SpecsAndScheduleContent(
                 TutorialTextField(
                     value = draft.oilTotalDryCapacityLitersText,
                     onValueChange = { onDraftChanged(draft.copy(oilTotalDryCapacityLitersText = it)) },
-                    label = tr("Oil Dry Cap (L)", "Olej suchá náplň (L)"),
+                    label = tr("Oil Dry Cap (L)", "Olej suchá náplň (L)", "ความจุน้ำมันเครื่องแห้ง (L)"),
                     placeholder = "e.g. 3.2",
                     keyboardType = KeyboardType.Decimal,
                     modifier = Modifier.weight(1f)
@@ -1287,7 +1289,7 @@ private fun Step2SpecsAndScheduleContent(
                 TutorialTextField(
                     value = draft.coolantCapacityLitersText,
                     onValueChange = { onDraftChanged(draft.copy(coolantCapacityLitersText = it)) },
-                    label = tr("Coolant (L)", "Chladiaca kvap. (L)"),
+                    label = tr("Coolant (L)", "Chladiaca kvap. (L)", "น้ำยาหล่อเย็น (L)"),
                     placeholder = "e.g. 1.8",
                     keyboardType = KeyboardType.Decimal,
                     modifier = Modifier.weight(1f)
@@ -1295,7 +1297,7 @@ private fun Step2SpecsAndScheduleContent(
                 TutorialTextField(
                     value = draft.coolantType,
                     onValueChange = { onDraftChanged(draft.copy(coolantType = it)) },
-                    label = tr("Coolant Type", "Typ chladiacej"),
+                    label = tr("Coolant Type", "Typ chladiacej", "ชนิดน้ำยาหล่อเย็น"),
                     placeholder = "e.g. Ethylene glycol",
                     modifier = Modifier.weight(1f)
                 )
@@ -1304,14 +1306,14 @@ private fun Step2SpecsAndScheduleContent(
                 TutorialTextField(
                     value = draft.brakeFluidType,
                     onValueChange = { onDraftChanged(draft.copy(brakeFluidType = it)) },
-                    label = tr("Brake Fluid", "Brzdová kvapalina"),
+                    label = tr("Brake Fluid", "Brzdová kvapalina", "น้ำมันเบรก"),
                     placeholder = "e.g. DOT 4",
                     modifier = Modifier.weight(1f)
                 )
                 TutorialTextField(
                     value = draft.brakeFluidVolumeMlText,
                     onValueChange = { onDraftChanged(draft.copy(brakeFluidVolumeMlText = it)) },
-                    label = tr("Brake Vol (ml)", "Objem bŕzd (ml)"),
+                    label = tr("Brake Vol (ml)", "Objem bŕzd (ml)", "ปริมาณน้ำมันเบรก (ml)"),
                     placeholder = "e.g. 250",
                     keyboardType = KeyboardType.Number,
                     modifier = Modifier.weight(1f)
@@ -1321,7 +1323,7 @@ private fun Step2SpecsAndScheduleContent(
                 TutorialTextField(
                     value = draft.forkOilCapacityPerLegMlText,
                     onValueChange = { onDraftChanged(draft.copy(forkOilCapacityPerLegMlText = it)) },
-                    label = tr("Fork Oil / Leg (ml)", "Olej vidlice (ml)"),
+                    label = tr("Fork Oil / Leg (ml)", "Olej vidlice (ml)", "น้ำมันโช้คหน้า/ข้าง (ml)"),
                     placeholder = "e.g. 460",
                     keyboardType = KeyboardType.Decimal,
                     modifier = Modifier.weight(1f)
@@ -1329,7 +1331,7 @@ private fun Step2SpecsAndScheduleContent(
                 TutorialTextField(
                     value = draft.forkOilWeight,
                     onValueChange = { onDraftChanged(draft.copy(forkOilWeight = it)) },
-                    label = tr("Fork Oil Weight", "Viskozita vidlice"),
+                    label = tr("Fork Oil Weight", "Viskozita vidlice", "เบอร์น้ำมันโช้ค"),
                     placeholder = "e.g. 10W",
                     modifier = Modifier.weight(1f)
                 )
@@ -1338,7 +1340,7 @@ private fun Step2SpecsAndScheduleContent(
                 TutorialTextField(
                     value = draft.frontTirePressurePsiText,
                     onValueChange = { onDraftChanged(draft.copy(frontTirePressurePsiText = it)) },
-                    label = tr("Front Tire (PSI)", "Predná pneu (PSI)"),
+                    label = tr("Front Tire (PSI)", "Predná pneu (PSI)", "ลมยางหน้า (PSI)"),
                     placeholder = "e.g. 36",
                     keyboardType = KeyboardType.Decimal,
                     modifier = Modifier.weight(1f)
@@ -1346,7 +1348,7 @@ private fun Step2SpecsAndScheduleContent(
                 TutorialTextField(
                     value = draft.rearTirePressurePsiText,
                     onValueChange = { onDraftChanged(draft.copy(rearTirePressurePsiText = it)) },
-                    label = tr("Rear Tire (PSI)", "Zadná pneu (PSI)"),
+                    label = tr("Rear Tire (PSI)", "Zadná pneu (PSI)", "ลมยางหลัง (PSI)"),
                     placeholder = "e.g. 42",
                     keyboardType = KeyboardType.Decimal,
                     modifier = Modifier.weight(1f)
@@ -1356,14 +1358,14 @@ private fun Step2SpecsAndScheduleContent(
                 TutorialTextField(
                     value = draft.frontTireSize,
                     onValueChange = { onDraftChanged(draft.copy(frontTireSize = it)) },
-                    label = tr("Front Tire Size", "Rozmer prednej pneu"),
+                    label = tr("Front Tire Size", "Rozmer prednej pneu", "ขนาดยางหน้า"),
                     placeholder = "e.g. 120/70 ZR17",
                     modifier = Modifier.weight(1f)
                 )
                 TutorialTextField(
                     value = draft.rearTireSize,
                     onValueChange = { onDraftChanged(draft.copy(rearTireSize = it)) },
-                    label = tr("Rear Tire Size", "Rozmer zadnej pneu"),
+                    label = tr("Rear Tire Size", "Rozmer zadnej pneu", "ขนาดยางหลัง"),
                     placeholder = "e.g. 180/55 ZR17",
                     modifier = Modifier.weight(1f)
                 )
@@ -1372,14 +1374,14 @@ private fun Step2SpecsAndScheduleContent(
                 TutorialTextField(
                     value = draft.chainSlackMm,
                     onValueChange = { onDraftChanged(draft.copy(chainSlackMm = it)) },
-                    label = tr("Chain Slack (mm)", "Prieves reťaze (mm)"),
+                    label = tr("Chain Slack (mm)", "Prieves reťaze (mm)", "ระยะหย่อนโซ่ (mm)"),
                     placeholder = "e.g. 25-35",
                     modifier = Modifier.weight(1f)
                 )
                 TutorialTextField(
                     value = draft.idleSpeedRpm,
                     onValueChange = { onDraftChanged(draft.copy(idleSpeedRpm = it)) },
-                    label = tr("Idle Speed (RPM)", "Voľnobeh (RPM)"),
+                    label = tr("Idle Speed (RPM)", "Voľnobeh (RPM)", "รอบเดินเบา (RPM)"),
                     placeholder = "e.g. 1250",
                     modifier = Modifier.weight(1f)
                 )
@@ -1388,14 +1390,14 @@ private fun Step2SpecsAndScheduleContent(
                 TutorialTextField(
                     value = draft.sparkPlugModel,
                     onValueChange = { onDraftChanged(draft.copy(sparkPlugModel = it)) },
-                    label = tr("Spark Plug", "Sviečka"),
+                    label = tr("Spark Plug", "Sviečka", "หัวเทียน"),
                     placeholder = "e.g. NGK CR9EIA-9",
                     modifier = Modifier.weight(1f)
                 )
                 TutorialTextField(
                     value = draft.sparkPlugGapMm,
                     onValueChange = { onDraftChanged(draft.copy(sparkPlugGapMm = it)) },
-                    label = tr("Plug Gap (mm)", "Odtrh sviečky (mm)"),
+                    label = tr("Plug Gap (mm)", "Odtrh sviečky (mm)", "ระยะเขี้ยวหัวเทียน (mm)"),
                     placeholder = "e.g. 0.8-0.9",
                     modifier = Modifier.weight(1f)
                 )
@@ -1404,14 +1406,14 @@ private fun Step2SpecsAndScheduleContent(
                 TutorialTextField(
                     value = draft.valveClearanceIntakeMm,
                     onValueChange = { onDraftChanged(draft.copy(valveClearanceIntakeMm = it)) },
-                    label = tr("Intake Valve (mm)", "Sacie ventily (mm)"),
+                    label = tr("Intake Valve (mm)", "Sacie ventily (mm)", "วาล์วไอดี (mm)"),
                     placeholder = "e.g. 0.11-0.20",
                     modifier = Modifier.weight(1f)
                 )
                 TutorialTextField(
                     value = draft.valveClearanceExhaustMm,
                     onValueChange = { onDraftChanged(draft.copy(valveClearanceExhaustMm = it)) },
-                    label = tr("Exhaust Valve (mm)", "Výfukové ventily (mm)"),
+                    label = tr("Exhaust Valve (mm)", "Výfukové ventily (mm)", "วาล์วไอเสีย (mm)"),
                     placeholder = "e.g. 0.21-0.30",
                     modifier = Modifier.weight(1f)
                 )
@@ -1446,7 +1448,7 @@ private fun Step2SpecsAndScheduleContent(
                         TutorialTextField(
                             value = draft.oilDrainPlugTorqueNmText,
                             onValueChange = { onDraftChanged(draft.copy(oilDrainPlugTorqueNmText = it)) },
-                            label = tr("Oil Drain Plug (Nm)", "Výpustná skrutka (Nm)"),
+                            label = tr("Oil Drain Plug (Nm)", "Výpustná skrutka (Nm)", "น็อตถ่ายน้ำมัน (Nm)"),
                             placeholder = "Nm",
                             keyboardType = KeyboardType.Decimal,
                             modifier = Modifier.weight(1f)
@@ -1454,7 +1456,7 @@ private fun Step2SpecsAndScheduleContent(
                         TutorialTextField(
                             value = draft.oilFilterTorqueNmText,
                             onValueChange = { onDraftChanged(draft.copy(oilFilterTorqueNmText = it)) },
-                            label = tr("Oil Filter (Nm)", "Olejový filter (Nm)"),
+                            label = tr("Oil Filter (Nm)", "Olejový filter (Nm)", "กรองน้ำมันเครื่อง (Nm)"),
                             placeholder = "Nm",
                             keyboardType = KeyboardType.Decimal,
                             modifier = Modifier.weight(1f)
@@ -1464,7 +1466,7 @@ private fun Step2SpecsAndScheduleContent(
                         TutorialTextField(
                             value = draft.rearAxleNutTorqueNmText,
                             onValueChange = { onDraftChanged(draft.copy(rearAxleNutTorqueNmText = it)) },
-                            label = tr("Rear Axle Nut (Nm)", "Matica zadnej osi (Nm)"),
+                            label = tr("Rear Axle Nut (Nm)", "Matica zadnej osi (Nm)", "น็อตแกนล้อหลัง (Nm)"),
                             placeholder = "Nm",
                             keyboardType = KeyboardType.Decimal,
                             modifier = Modifier.weight(1f)
@@ -1472,7 +1474,7 @@ private fun Step2SpecsAndScheduleContent(
                         TutorialTextField(
                             value = draft.frontAxleTorqueNmText,
                             onValueChange = { onDraftChanged(draft.copy(frontAxleTorqueNmText = it)) },
-                            label = tr("Front Axle (Nm)", "Predná os (Nm)"),
+                            label = tr("Front Axle (Nm)", "Predná os (Nm)", "แกนล้อหน้า (Nm)"),
                             placeholder = "Nm",
                             keyboardType = KeyboardType.Decimal,
                             modifier = Modifier.weight(1f)
@@ -1482,7 +1484,7 @@ private fun Step2SpecsAndScheduleContent(
                         TutorialTextField(
                             value = draft.frontPinchBoltsTorqueNmText,
                             onValueChange = { onDraftChanged(draft.copy(frontPinchBoltsTorqueNmText = it)) },
-                            label = tr("Front Pinch Bolts (Nm)", "Poistné skrutky (Nm)"),
+                            label = tr("Front Pinch Bolts (Nm)", "Poistné skrutky (Nm)", "น็อตยึดแกนล้อหน้า (Nm)"),
                             placeholder = "Nm",
                             keyboardType = KeyboardType.Decimal,
                             modifier = Modifier.weight(1f)
@@ -1490,7 +1492,7 @@ private fun Step2SpecsAndScheduleContent(
                         TutorialTextField(
                             value = draft.sparkPlugTorqueNmText,
                             onValueChange = { onDraftChanged(draft.copy(sparkPlugTorqueNmText = it)) },
-                            label = tr("Spark Plug (Nm)", "Sviečka (Nm)"),
+                            label = tr("Spark Plug (Nm)", "Sviečka (Nm)", "หัวเทียน (Nm)"),
                             placeholder = "Nm",
                             keyboardType = KeyboardType.Decimal,
                             modifier = Modifier.weight(1f)
@@ -1500,7 +1502,7 @@ private fun Step2SpecsAndScheduleContent(
                         TutorialTextField(
                             value = draft.frontCaliperBoltsTorqueNmText,
                             onValueChange = { onDraftChanged(draft.copy(frontCaliperBoltsTorqueNmText = it)) },
-                            label = tr("Front Caliper (Nm)", "Predný strmeň (Nm)"),
+                            label = tr("Front Caliper (Nm)", "Predný strmeň (Nm)", "คาลิปเปอร์หน้า (Nm)"),
                             placeholder = "Nm",
                             keyboardType = KeyboardType.Decimal,
                             modifier = Modifier.weight(1f)
@@ -1508,7 +1510,7 @@ private fun Step2SpecsAndScheduleContent(
                         TutorialTextField(
                             value = draft.rearCaliperBoltsTorqueNmText,
                             onValueChange = { onDraftChanged(draft.copy(rearCaliperBoltsTorqueNmText = it)) },
-                            label = tr("Rear Caliper (Nm)", "Zadný strmeň (Nm)"),
+                            label = tr("Rear Caliper (Nm)", "Zadný strmeň (Nm)", "คาลิปเปอร์หลัง (Nm)"),
                             placeholder = "Nm",
                             keyboardType = KeyboardType.Decimal,
                             modifier = Modifier.weight(1f)
@@ -1518,7 +1520,7 @@ private fun Step2SpecsAndScheduleContent(
                         TutorialTextField(
                             value = draft.waterPumpDrainBoltTorqueNmText,
                             onValueChange = { onDraftChanged(draft.copy(waterPumpDrainBoltTorqueNmText = it)) },
-                            label = tr("Water Pump Drain (Nm)", "Vyp. vod. pumpy (Nm)"),
+                            label = tr("Water Pump Drain (Nm)", "Vyp. vod. pumpy (Nm)", "น็อตถ่ายปั๊มน้ำ (Nm)"),
                             placeholder = "Nm",
                             keyboardType = KeyboardType.Decimal,
                             modifier = Modifier.weight(1f)
@@ -1526,7 +1528,7 @@ private fun Step2SpecsAndScheduleContent(
                         TutorialTextField(
                             value = draft.cylinderDrainBoltTorqueNmText,
                             onValueChange = { onDraftChanged(draft.copy(cylinderDrainBoltTorqueNmText = it)) },
-                            label = tr("Cylinder Drain (Nm)", "Vyp. valca (Nm)"),
+                            label = tr("Cylinder Drain (Nm)", "Vyp. valca (Nm)", "น็อตถ่ายเสื้อสูบ (Nm)"),
                             placeholder = "Nm",
                             keyboardType = KeyboardType.Decimal,
                             modifier = Modifier.weight(1f)
@@ -1535,7 +1537,7 @@ private fun Step2SpecsAndScheduleContent(
                     TutorialTextField(
                         value = draft.brakeBleedNippleTorqueNmText,
                         onValueChange = { onDraftChanged(draft.copy(brakeBleedNippleTorqueNmText = it)) },
-                        label = tr("Brake Bleed Nipple (Nm)", "Odvzdušňovák bŕzd (Nm)"),
+                        label = tr("Brake Bleed Nipple (Nm)", "Odvzdušňovák bŕzd (Nm)", "น็อตไล่ลมเบรก (Nm)"),
                         placeholder = "Nm",
                         keyboardType = KeyboardType.Decimal,
                         modifier = Modifier.fillMaxWidth()
@@ -1562,11 +1564,11 @@ private fun Step2SpecsAndScheduleContent(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 QUICK_INTERVAL_PRESETS.forEach { preset ->
-                    val label = when {
-                        appLangCode.equals("sk", ignoreCase = true) -> preset.skLabel
-                        appLangCode.equals("th", ignoreCase = true) -> preset.thLabel
-                        else -> preset.enLabel
-                    }
+                    val label = AppLang.fromCode(appLangCode).pick(
+                        preset.enLabel,
+                        preset.skLabel,
+                        preset.thLabel
+                    )
                     AssistChip(
                         onClick = {
                             val newTask = MaintenanceTaskDto(
@@ -1665,7 +1667,7 @@ private fun EditableIntervalCard(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = task.category.ifBlank { tr("Task", "Úkon") },
+                    text = task.category.ifBlank { tr("Task", "Úkon", "รายการ") },
                     color = RacingAmberPrimary,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
@@ -1680,14 +1682,14 @@ private fun EditableIntervalCard(
                 TutorialTextField(
                     value = task.taskName,
                     onValueChange = { onTaskChanged(task.copy(taskName = it)) },
-                    label = tr("Task Name", "Názov úkonu"),
-                    placeholder = tr("e.g. Engine Oil & Filter", "napr. Výmena oleja"),
+                    label = tr("Task Name", "Názov úkonu", "ชื่อรายการ"),
+                    placeholder = tr("e.g. Engine Oil & Filter", "napr. Výmena oleja", "เช่น น้ำมันเครื่องและไส้กรอง"),
                     modifier = Modifier.weight(1.4f)
                 )
                 TutorialTextField(
                     value = task.category,
                     onValueChange = { onTaskChanged(task.copy(category = it)) },
-                    label = tr("Category", "Kategória"),
+                    label = tr("Category", "Kategória", "หมวดหมู่"),
                     placeholder = "Engine",
                     modifier = Modifier.weight(1f)
                 )
@@ -1701,7 +1703,7 @@ private fun EditableIntervalCard(
                         val parsed = raw.trim().replace(',', '.').toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
                         onTaskChanged(task.copy(firstBreakInAtKm = parsed))
                     },
-                    label = tr("Break-in (km)", "Zábeh (km)"),
+                    label = tr("Break-in (km)", "Zábeh (km)", "รันอิน (km)"),
                     placeholder = "e.g. 1000",
                     keyboardType = KeyboardType.Decimal,
                     modifier = Modifier.weight(1f)
@@ -1713,7 +1715,7 @@ private fun EditableIntervalCard(
                         val parsed = raw.trim().replace(',', '.').toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
                         onTaskChanged(task.copy(intervalKm = parsed))
                     },
-                    label = tr("Every (km)", "Každých (km)"),
+                    label = tr("Every (km)", "Každých (km)", "ทุกๆ (km)"),
                     placeholder = "e.g. 10000",
                     keyboardType = KeyboardType.Decimal,
                     modifier = Modifier.weight(1f)
@@ -1725,7 +1727,7 @@ private fun EditableIntervalCard(
                         val parsed = raw.trim().toIntOrNull()?.takeIf { it > 0 }
                         onTaskChanged(task.copy(intervalMonths = parsed))
                     },
-                    label = tr("Months", "Mesiace"),
+                    label = tr("Months", "Mesiace", "เดือน"),
                     placeholder = "e.g. 12",
                     keyboardType = KeyboardType.Number,
                     modifier = Modifier.weight(1f)

@@ -68,7 +68,7 @@ fun RemindersScreen(viewModel: MainViewModel, navController: NavController) {
             TopAppBar(
                 title = {
                     Text(
-                        text = tr("Reminders & Alerts", "Pripomienky & upozornenia"),
+                        text = tr("Reminders & Alerts", "Pripomienky & upozornenia", "การแจ้งเตือนและเตือนความจำ"),
                         color = Color.White,
                         fontWeight = FontWeight.Bold,
                         fontSize = 18.sp
@@ -82,7 +82,7 @@ fun RemindersScreen(viewModel: MainViewModel, navController: NavController) {
                     }) {
                         Icon(
                             Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = tr("Back", "Späť"),
+                            contentDescription = tr("Back", "Späť", "กลับ"),
                             tint = RacingAmberPrimary
                         )
                     }
@@ -92,7 +92,7 @@ fun RemindersScreen(viewModel: MainViewModel, navController: NavController) {
                         editingReminder = null
                         showAddDialog = true
                     }) {
-                        Text(tr("+ ADD REMINDER", "+ PRIDAŤ PRIPOMIENKU"), color = RacingAmberPrimary, fontWeight = FontWeight.Bold)
+                        Text(tr("+ ADD REMINDER", "+ PRIDAŤ PRIPOMIENKU", "+ เพิ่มการแจ้งเตือน"), color = RacingAmberPrimary, fontWeight = FontWeight.Bold)
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = CarbonObsidianBg)
@@ -108,7 +108,7 @@ fun RemindersScreen(viewModel: MainViewModel, navController: NavController) {
         ) {
             if (activeBike == null) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(tr("No active motorcycle selected.", "Nie je vybraný žiadny aktívny motocykel."), color = Color.Gray)
+                    Text(tr("No active motorcycle selected.", "Nie je vybraný žiadny aktívny motocykel.", "ยังไม่ได้เลือกรถจักรยานยนต์ที่ใช้งาน"), color = Color.Gray)
                 }
                 return@Scaffold
             }
@@ -124,7 +124,8 @@ fun RemindersScreen(viewModel: MainViewModel, navController: NavController) {
                     Text(
                         text = tr(
                             "AUTOMATIC MAINTENANCE ALERTS (${autoAlerts.size})",
-                            "AUTOMATICKÉ SERVISNÉ UPOZORNENIA (${autoAlerts.size})"
+                            "AUTOMATICKÉ SERVISNÉ UPOZORNENIA (${autoAlerts.size})",
+                            "การแจ้งเตือนบำรุงรักษาอัตโนมัติ (${autoAlerts.size})"
                         ),
                         color = Color(0xFF6B7A99),
                         fontSize = 11.sp,
@@ -152,7 +153,8 @@ fun RemindersScreen(viewModel: MainViewModel, navController: NavController) {
                                 Text(
                                     tr(
                                         "All service schedule intervals are currently within limits.",
-                                        "Všetky servisné intervaly sú momentálne v norme."
+                                        "Všetky servisné intervaly sú momentálne v norme.",
+                                        "ทุกรายการบำรุงรักษายังอยู่ในกำหนด"
                                     ),
                                     color = Color.White,
                                     fontSize = 13.sp
@@ -174,7 +176,7 @@ fun RemindersScreen(viewModel: MainViewModel, navController: NavController) {
                 // Section 2: Custom User Reminders
                 item {
                     Text(
-                        text = tr("CUSTOM REMINDERS (${reminders.size})", "VLASTNÉ PRIPOMIENKY (${reminders.size})"),
+                        text = tr("CUSTOM REMINDERS (${reminders.size})", "VLASTNÉ PRIPOMIENKY (${reminders.size})", "การแจ้งเตือนที่กำหนดเอง (${reminders.size})"),
                         color = Color(0xFF6B7A99),
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
@@ -195,7 +197,8 @@ fun RemindersScreen(viewModel: MainViewModel, navController: NavController) {
                             Text(
                                 text = tr(
                                     "No custom reminders set. Tap '+ ADD REMINDER' to create alerts for tire swaps, insurance, chain lube, etc.",
-                                    "Zatiaľ nemáte vlastné pripomienky. Klepnite na '+ PRIDAŤ PRIPOMIENKU' pre upozornenia na výmenu pneu, STK, mazanie reťaze a pod."
+                                    "Zatiaľ nemáte vlastné pripomienky. Klepnite na '+ PRIDAŤ PRIPOMIENKU' pre upozornenia na výmenu pneu, STK, mazanie reťaze a pod.",
+                                    "ยังไม่มีการแจ้งเตือนที่กำหนดเอง แตะ '+ เพิ่มการแจ้งเตือน' เพื่อสร้างการแจ้งเตือนเปลี่ยนยาง ต่อ พ.ร.บ./ประกัน หล่อลื่นโซ่ ฯลฯ"
                                 ),
                                 color = Color.Gray,
                                 fontSize = 13.sp,
@@ -235,10 +238,10 @@ fun RemindersScreen(viewModel: MainViewModel, navController: NavController) {
             onSave = { entity ->
                 if (editingReminder != null) {
                     viewModel.updateReminder(entity)
-                    scope.launch { snackbarHostState.showSnackbar(appLang.pick("Reminder updated", "Pripomienka aktualizovaná")) }
+                    scope.launch { snackbarHostState.showSnackbar(appLang.pick("Reminder updated", "Pripomienka aktualizovaná", "อัปเดตการแจ้งเตือนแล้ว")) }
                 } else {
                     viewModel.addReminder(entity)
-                    scope.launch { snackbarHostState.showSnackbar(appLang.pick("Reminder added", "Pripomienka pridaná")) }
+                    scope.launch { snackbarHostState.showSnackbar(appLang.pick("Reminder added", "Pripomienka pridaná", "เพิ่มการแจ้งเตือนแล้ว")) }
                 }
                 showAddDialog = false
                 editingReminder = null
@@ -252,7 +255,7 @@ fun RemindersScreen(viewModel: MainViewModel, navController: NavController) {
             containerColor = TftSurfaceDark,
             title = {
                 Text(
-                    text = tr("Delete Reminder", "Vymazať pripomienku"),
+                    text = tr("Delete Reminder", "Vymazať pripomienku", "ลบการแจ้งเตือน"),
                     color = Color.White,
                     fontWeight = FontWeight.Bold
                 )
@@ -261,7 +264,8 @@ fun RemindersScreen(viewModel: MainViewModel, navController: NavController) {
                 Text(
                     text = tr(
                         "Are you sure you want to delete \"${reminderToDelete.title}\"? This cannot be undone.",
-                        "Naozaj chcete vymazať pripomienku \"${reminderToDelete.title}\"? Túto akciu nemožno vrátiť späť."
+                        "Naozaj chcete vymazať pripomienku \"${reminderToDelete.title}\"? Túto akciu nemožno vrátiť späť.",
+                        "คุณแน่ใจหรือไม่ว่าต้องการลบ \"${reminderToDelete.title}\"? การดำเนินการนี้ไม่สามารถย้อนกลับได้"
                     ),
                     color = Color.LightGray
                 )
@@ -271,15 +275,15 @@ fun RemindersScreen(viewModel: MainViewModel, navController: NavController) {
                     viewModel.deleteReminder(reminderToDelete.reminderId)
                     pendingDeleteReminder = null
                     scope.launch {
-                        snackbarHostState.showSnackbar(appLang.pick("Reminder deleted", "Pripomienka vymazaná"))
+                        snackbarHostState.showSnackbar(appLang.pick("Reminder deleted", "Pripomienka vymazaná", "ลบการแจ้งเตือนแล้ว"))
                     }
                 }) {
-                    Text(tr("Delete", "Vymazať"), color = RedlineCrimson, fontWeight = FontWeight.Bold)
+                    Text(tr("Delete", "Vymazať", "ลบ"), color = RedlineCrimson, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { pendingDeleteReminder = null }) {
-                    Text(tr("Cancel", "Zrušiť"), color = Color.Gray)
+                    Text(tr("Cancel", "Zrušiť", "ยกเลิก"), color = Color.Gray)
                 }
             }
         )
@@ -315,7 +319,7 @@ private fun AutoAlertCard(
                         border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.5f))
                     ) {
                         Text(
-                            text = if (isOverdue) tr("OVERDUE", "PO TERMÍNE") else tr("DUE SOON", "ČOSKORO"),
+                            text = if (isOverdue) tr("OVERDUE", "PO TERMÍNE", "เกินกำหนด") else tr("DUE SOON", "ČOSKORO", "ใกล้ครบกำหนด"),
                             color = badgeColor,
                             fontWeight = FontWeight.Bold,
                             fontSize = 9.sp,
@@ -332,9 +336,9 @@ private fun AutoAlertCard(
                 }
 
                 Spacer(modifier = Modifier.height(4.dp))
-                val remainingKm = alert.remainingKm?.let { tr("${it.toInt()} km remaining", "zostáva ${it.toInt()} km") } ?: ""
-                val remainingDays = alert.remainingDays?.let { tr(" • $it days", " • $it dní") } ?: ""
-                val dueAt = alert.nextDueOdometerKm?.let { tr(" (Due at ${it.toInt()} km)", " (Termín pri ${it.toInt()} km)") } ?: ""
+                val remainingKm = alert.remainingKm?.let { tr("${it.toInt()} km remaining", "zostáva ${it.toInt()} km", "เหลืออีก ${it.toInt()} กม.") } ?: ""
+                val remainingDays = alert.remainingDays?.let { tr(" • $it days", " • $it dní", " • $it วัน") } ?: ""
+                val dueAt = alert.nextDueOdometerKm?.let { tr(" (Due at ${it.toInt()} km)", " (Termín pri ${it.toInt()} km)", " (ครบกำหนดที่ ${it.toInt()} กม.)") } ?: ""
                 Text(
                     text = "$remainingKm$remainingDays$dueAt",
                     color = Color.LightGray,
@@ -349,7 +353,7 @@ private fun AutoAlertCard(
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                 modifier = Modifier.height(32.dp)
             ) {
-                Text(tr("Service", "Servis"), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Text(tr("Service", "Servis", "บันทึกบริการ"), fontSize = 11.sp, fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -399,8 +403,8 @@ private fun CustomReminderCard(
                         textDecoration = if (reminder.isCompleted) TextDecoration.LineThrough else null
                     )
                     val targetParts = mutableListOf<String>()
-                    reminder.targetOdometerKm?.let { targetParts.add(tr("Target: ${it.toInt()} km", "Cieľ: ${it.toInt()} km")) }
-                    reminder.targetDateIso?.takeIf { it.isNotBlank() }?.let { targetParts.add(tr("Date: $it", "Dátum: $it")) }
+                    reminder.targetOdometerKm?.let { targetParts.add(tr("Target: ${it.toInt()} km", "Cieľ: ${it.toInt()} km", "เป้าหมาย: ${it.toInt()} กม.")) }
+                    reminder.targetDateIso?.takeIf { it.isNotBlank() }?.let { targetParts.add(tr("Date: $it", "Dátum: $it", "วันที่: $it")) }
 
                     if (targetParts.isNotEmpty()) {
                         Text(
@@ -413,7 +417,7 @@ private fun CustomReminderCard(
             }
 
             IconButton(onClick = onDelete) {
-                Icon(Icons.Default.Delete, contentDescription = tr("Delete", "Vymazať"), tint = RedlineCrimson.copy(alpha = 0.7f), modifier = Modifier.size(18.dp))
+                Icon(Icons.Default.Delete, contentDescription = tr("Delete", "Vymazať", "ลบ"), tint = RedlineCrimson.copy(alpha = 0.7f), modifier = Modifier.size(18.dp))
             }
         }
     }
@@ -448,7 +452,7 @@ private fun AddCustomReminderDialog(
         containerColor = TftSurfaceDark,
         title = {
             Text(
-                text = if (existing != null) tr("Edit Custom Reminder", "Upraviť pripomienku") else tr("Add Custom Reminder", "Pridať vlastnú pripomienku"),
+                text = if (existing != null) tr("Edit Custom Reminder", "Upraviť pripomienku", "แก้ไขการแจ้งเตือน") else tr("Add Custom Reminder", "Pridať vlastnú pripomienku", "เพิ่มการแจ้งเตือน"),
                 color = Color.White,
                 fontWeight = FontWeight.Bold
             )
@@ -461,10 +465,10 @@ private fun AddCustomReminderDialog(
                         title = it
                         if (showTitleError && it.isNotBlank()) showTitleError = false
                     },
-                    label = { Text(tr("Reminder Title (e.g. Clean & Lube Chain)", "Názov pripomienky (napr. Vyčistiť & namazať reťaz)")) },
+                    label = { Text(tr("Reminder Title (e.g. Clean & Lube Chain)", "Názov pripomienky (napr. Vyčistiť & namazať reťaz)", "ชื่อการแจ้งเตือน (เช่น ล้างและหล่อลื่นโซ่)")) },
                     isError = showTitleError,
                     supportingText = if (showTitleError) {
-                        { Text(tr("Title is required", "Názov je povinný"), color = RedlineCrimson, fontSize = 11.sp) }
+                        { Text(tr("Title is required", "Názov je povinný", "กรุณาระบุชื่อการแจ้งเตือน"), color = RedlineCrimson, fontSize = 11.sp) }
                     } else null,
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = RacingAmberPrimary,
@@ -479,7 +483,7 @@ private fun AddCustomReminderDialog(
                 OutlinedTextField(
                     value = targetOdoText,
                     onValueChange = { targetOdoText = it },
-                    label = { Text(tr("Target Odometer km (Optional)", "Cieľový nájazd km (voliteľné)")) },
+                    label = { Text(tr("Target Odometer km (Optional)", "Cieľový nájazd km (voliteľné)", "เลขไมล์เป้าหมาย กม. (ไม่บังคับ)")) },
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = RacingAmberPrimary,
                         unfocusedBorderColor = TitaniumBorder,
@@ -492,7 +496,7 @@ private fun AddCustomReminderDialog(
                 OutlinedTextField(
                     value = targetDateIso,
                     onValueChange = { targetDateIso = it },
-                    label = { Text(tr("Target Date YYYY-MM-DD (Optional)", "Cieľový dátum RRRR-MM-DD (voliteľné)")) },
+                    label = { Text(tr("Target Date YYYY-MM-DD (Optional)", "Cieľový dátum RRRR-MM-DD (voliteľné)", "วันที่เป้าหมาย YYYY-MM-DD (ไม่บังคับ)")) },
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = RacingAmberPrimary,
                         unfocusedBorderColor = TitaniumBorder,
@@ -507,7 +511,7 @@ private fun AddCustomReminderDialog(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     datePresets.forEach { (chipKey, presetDate) ->
-                        val chipText = if (chipKey == "+1y") tr("+1y", "+1r") else chipKey
+                        val chipText = if (chipKey == "+1y") tr("+1y", "+1r", "+1ปี") else chipKey
                         FilterChip(
                             selected = targetDateIso == presetDate,
                             onClick = { targetDateIso = presetDate },
@@ -544,11 +548,11 @@ private fun AddCustomReminderDialog(
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = RacingAmberPrimary)
             ) {
-                Text(tr("Save Reminder", "Uložiť pripomienku"), fontWeight = FontWeight.Bold)
+                Text(tr("Save Reminder", "Uložiť pripomienku", "บันทึกการแจ้งเตือน"), fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(tr("Cancel", "Zrušiť"), color = Color.Gray) }
+            TextButton(onClick = onDismiss) { Text(tr("Cancel", "Zrušiť", "ยกเลิก"), color = Color.Gray) }
         }
     )
 }

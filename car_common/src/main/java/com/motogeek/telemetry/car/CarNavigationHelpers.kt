@@ -136,98 +136,103 @@ data class MappedCarManeuver(
 )
 
 object CarManeuverMapper {
+    private fun singleLane(shape: Int): List<Lane> = listOf(
+        Lane.Builder()
+            .addDirection(LaneDirection.create(shape, true))
+            .build()
+    )
+
+    private fun twoLanes(
+        leftShape: Int,
+        leftRecommended: Boolean,
+        rightShape: Int,
+        rightRecommended: Boolean
+    ): List<Lane> = listOf(
+        Lane.Builder()
+            .addDirection(LaneDirection.create(leftShape, leftRecommended))
+            .build(),
+        Lane.Builder()
+            .addDirection(LaneDirection.create(rightShape, rightRecommended))
+            .build()
+    )
+
     fun mapTurn(turnType: String): MappedCarManeuver {
         val normalized = turnType.trim().uppercase(Locale.US)
         return when (normalized) {
             "LEFT" -> MappedCarManeuver(
                 maneuverType = Maneuver.TYPE_TURN_NORMAL_LEFT,
                 iconResId = R.drawable.ic_car_turn_left,
-                lanes = listOf(
-                    Lane.Builder()
-                        .addDirection(LaneDirection.create(LaneDirection.SHAPE_NORMAL_LEFT, true))
-                        .build(),
-                    Lane.Builder()
-                        .addDirection(LaneDirection.create(LaneDirection.SHAPE_STRAIGHT, false))
-                        .build()
-                )
+                lanes = twoLanes(LaneDirection.SHAPE_NORMAL_LEFT, true, LaneDirection.SHAPE_STRAIGHT, false)
             )
             "SHARP_LEFT" -> MappedCarManeuver(
                 maneuverType = Maneuver.TYPE_TURN_SHARP_LEFT,
                 iconResId = R.drawable.ic_car_turn_sharp_left,
-                lanes = listOf(
-                    Lane.Builder()
-                        .addDirection(LaneDirection.create(LaneDirection.SHAPE_SHARP_LEFT, true))
-                        .build(),
-                    Lane.Builder()
-                        .addDirection(LaneDirection.create(LaneDirection.SHAPE_STRAIGHT, false))
-                        .build()
-                )
+                lanes = twoLanes(LaneDirection.SHAPE_SHARP_LEFT, true, LaneDirection.SHAPE_STRAIGHT, false)
             )
             "SLIGHT_LEFT" -> MappedCarManeuver(
                 maneuverType = Maneuver.TYPE_TURN_SLIGHT_LEFT,
                 iconResId = R.drawable.ic_car_turn_left,
-                lanes = listOf(
-                    Lane.Builder()
-                        .addDirection(LaneDirection.create(LaneDirection.SHAPE_SLIGHT_LEFT, true))
-                        .build(),
-                    Lane.Builder()
-                        .addDirection(LaneDirection.create(LaneDirection.SHAPE_STRAIGHT, false))
-                        .build()
-                )
+                lanes = twoLanes(LaneDirection.SHAPE_SLIGHT_LEFT, true, LaneDirection.SHAPE_STRAIGHT, false)
             )
             "RIGHT" -> MappedCarManeuver(
                 maneuverType = Maneuver.TYPE_TURN_NORMAL_RIGHT,
                 iconResId = R.drawable.ic_car_turn_right,
-                lanes = listOf(
-                    Lane.Builder()
-                        .addDirection(LaneDirection.create(LaneDirection.SHAPE_STRAIGHT, false))
-                        .build(),
-                    Lane.Builder()
-                        .addDirection(LaneDirection.create(LaneDirection.SHAPE_NORMAL_RIGHT, true))
-                        .build()
-                )
+                lanes = twoLanes(LaneDirection.SHAPE_STRAIGHT, false, LaneDirection.SHAPE_NORMAL_RIGHT, true)
             )
             "SHARP_RIGHT" -> MappedCarManeuver(
                 maneuverType = Maneuver.TYPE_TURN_SHARP_RIGHT,
                 iconResId = R.drawable.ic_car_turn_sharp_right,
-                lanes = listOf(
-                    Lane.Builder()
-                        .addDirection(LaneDirection.create(LaneDirection.SHAPE_STRAIGHT, false))
-                        .build(),
-                    Lane.Builder()
-                        .addDirection(LaneDirection.create(LaneDirection.SHAPE_SHARP_RIGHT, true))
-                        .build()
-                )
+                lanes = twoLanes(LaneDirection.SHAPE_STRAIGHT, false, LaneDirection.SHAPE_SHARP_RIGHT, true)
             )
             "SLIGHT_RIGHT" -> MappedCarManeuver(
                 maneuverType = Maneuver.TYPE_TURN_SLIGHT_RIGHT,
                 iconResId = R.drawable.ic_car_turn_right,
-                lanes = listOf(
-                    Lane.Builder()
-                        .addDirection(LaneDirection.create(LaneDirection.SHAPE_STRAIGHT, false))
-                        .build(),
-                    Lane.Builder()
-                        .addDirection(LaneDirection.create(LaneDirection.SHAPE_SLIGHT_RIGHT, true))
-                        .build()
-                )
+                lanes = twoLanes(LaneDirection.SHAPE_STRAIGHT, false, LaneDirection.SHAPE_SLIGHT_RIGHT, true)
             )
             "ROUNDABOUT" -> MappedCarManeuver(
                 maneuverType = Maneuver.TYPE_ROUNDABOUT_ENTER_AND_EXIT_CCW,
                 iconResId = R.drawable.ic_car_roundabout,
-                lanes = listOf(
-                    Lane.Builder()
-                        .addDirection(LaneDirection.create(LaneDirection.SHAPE_STRAIGHT, true))
-                        .build()
-                )
+                lanes = singleLane(LaneDirection.SHAPE_STRAIGHT)
             )
             "UTURN" -> MappedCarManeuver(
                 maneuverType = Maneuver.TYPE_U_TURN_LEFT,
-                iconResId = R.drawable.ic_car_turn_sharp_left,
-                lanes = listOf(
-                    Lane.Builder()
-                        .addDirection(LaneDirection.create(LaneDirection.SHAPE_U_TURN_LEFT, true))
-                        .build()
-                )
+                iconResId = R.drawable.ic_car_uturn,
+                lanes = singleLane(LaneDirection.SHAPE_U_TURN_LEFT)
+            )
+            "MERGE" -> MappedCarManeuver(
+                maneuverType = Maneuver.TYPE_MERGE_SIDE_UNSPECIFIED,
+                iconResId = R.drawable.ic_car_turn_straight,
+                lanes = singleLane(LaneDirection.SHAPE_STRAIGHT)
+            )
+            "FORK_LEFT" -> MappedCarManeuver(
+                maneuverType = Maneuver.TYPE_FORK_LEFT,
+                iconResId = R.drawable.ic_car_turn_left,
+                lanes = twoLanes(LaneDirection.SHAPE_SLIGHT_LEFT, true, LaneDirection.SHAPE_SLIGHT_RIGHT, false)
+            )
+            "FORK_RIGHT" -> MappedCarManeuver(
+                maneuverType = Maneuver.TYPE_FORK_RIGHT,
+                iconResId = R.drawable.ic_car_turn_right,
+                lanes = twoLanes(LaneDirection.SHAPE_SLIGHT_LEFT, false, LaneDirection.SHAPE_SLIGHT_RIGHT, true)
+            )
+            "RAMP_LEFT" -> MappedCarManeuver(
+                maneuverType = Maneuver.TYPE_OFF_RAMP_SLIGHT_LEFT,
+                iconResId = R.drawable.ic_car_turn_left,
+                lanes = twoLanes(LaneDirection.SHAPE_SLIGHT_LEFT, true, LaneDirection.SHAPE_STRAIGHT, false)
+            )
+            "RAMP_RIGHT" -> MappedCarManeuver(
+                maneuverType = Maneuver.TYPE_OFF_RAMP_SLIGHT_RIGHT,
+                iconResId = R.drawable.ic_car_turn_right,
+                lanes = twoLanes(LaneDirection.SHAPE_STRAIGHT, false, LaneDirection.SHAPE_SLIGHT_RIGHT, true)
+            )
+            "KEEP_LEFT" -> MappedCarManeuver(
+                maneuverType = Maneuver.TYPE_KEEP_LEFT,
+                iconResId = R.drawable.ic_car_turn_left,
+                lanes = twoLanes(LaneDirection.SHAPE_SLIGHT_LEFT, true, LaneDirection.SHAPE_STRAIGHT, false)
+            )
+            "KEEP_RIGHT" -> MappedCarManeuver(
+                maneuverType = Maneuver.TYPE_KEEP_RIGHT,
+                iconResId = R.drawable.ic_car_turn_right,
+                lanes = twoLanes(LaneDirection.SHAPE_STRAIGHT, false, LaneDirection.SHAPE_SLIGHT_RIGHT, true)
             )
             "ARRIVE" -> MappedCarManeuver(
                 maneuverType = Maneuver.TYPE_DESTINATION,
@@ -237,11 +242,7 @@ object CarManeuverMapper {
             else -> MappedCarManeuver(
                 maneuverType = Maneuver.TYPE_STRAIGHT,
                 iconResId = R.drawable.ic_car_turn_straight,
-                lanes = listOf(
-                    Lane.Builder()
-                        .addDirection(LaneDirection.create(LaneDirection.SHAPE_STRAIGHT, true))
-                        .build()
-                )
+                lanes = singleLane(LaneDirection.SHAPE_STRAIGHT)
             )
         }
     }
@@ -254,6 +255,18 @@ object CarDistanceFormatter {
             Distance.create(safeM / 1000.0, Distance.UNIT_KILOMETERS_P1)
         } else {
             Distance.create(safeM, Distance.UNIT_METERS)
+        }
+    }
+
+    fun formatDurationShort(seconds: Long): String {
+        if (seconds <= 0L) return "0 min"
+        val totalMinutes = (seconds / 60L).coerceAtLeast(1L)
+        val hours = totalMinutes / 60L
+        val mins = totalMinutes % 60L
+        return when {
+            hours > 0L && mins > 0L -> "$hours h $mins min"
+            hours > 0L -> "$hours h"
+            else -> "$mins min"
         }
     }
 
@@ -284,7 +297,14 @@ data class CarTemplateSignature(
     val remainingDistanceBucket: Int,
     val remainingMinutes: Long,
     val languageCode: String,
-    val isDarkMode: Boolean
+    val isDarkMode: Boolean,
+    val isRecalculating: Boolean = false,
+    val nextStepInstructionText: String = "",
+    val nextStepTurnType: String = "STRAIGHT",
+    val isVoiceMuted: Boolean = false,
+    val showOffRouteOptions: Boolean = false,
+    val canSkipWaypoint: Boolean = false,
+    val activeProfileCode: String = "MOTO_TWISTY"
 ) {
     companion object {
         fun from(snapshot: CarNavSnapshot, isDarkMode: Boolean): CarTemplateSignature {
@@ -308,7 +328,14 @@ data class CarTemplateSignature(
                 remainingDistanceBucket = remainingBucket,
                 remainingMinutes = remMinutes,
                 languageCode = snapshot.languageCode,
-                isDarkMode = isDarkMode
+                isDarkMode = isDarkMode,
+                isRecalculating = snapshot.isRecalculating,
+                nextStepInstructionText = snapshot.nextStepInstructionText,
+                nextStepTurnType = snapshot.nextStepTurnType,
+                isVoiceMuted = snapshot.isVoiceMuted,
+                showOffRouteOptions = snapshot.showOffRouteOptions,
+                canSkipWaypoint = snapshot.canSkipWaypoint,
+                activeProfileCode = snapshot.activeProfileCode
             )
         }
     }

@@ -3,6 +3,7 @@ package com.motogeek.telemetry.domain.maps
 import android.content.Context
 import android.graphics.Bitmap
 import android.util.LruCache
+import com.motogeek.telemetry.BuildConfig
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -26,6 +27,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStreamReader
+import java.lang.ref.WeakReference
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -33,6 +35,7 @@ import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -49,8 +52,8 @@ class MapsforgeTileServer(context: Context) {
 
     private val appContext = context.applicationContext
     private val displayModel = FixedTileSizeDisplayModel(TILE_SIZE)
-    private val internalTileCache = InMemoryTileCache(32)
-    private val pngCache = LruCache<String, ByteArray>(256)
+    private val internalTileCache = InMemoryTileCache(if (BuildConfig.IS_DVR_LAUNCHER) 24 else 32)
+    private val pngCache = LruCache<String, ByteArray>(if (BuildConfig.IS_DVR_LAUNCHER) 96 else 256)
     private val renderLock = Any()
 
     @Volatile
@@ -81,7 +84,11 @@ class MapsforgeTileServer(context: Context) {
     val activeStyleMenu: StateFlow<MapsforgeStyleMenuSnapshot?> = _activeStyleMenu.asStateFlow()
 
     private val themeFutures = mutableMapOf<String, RenderThemeFuture>()
-    private val workerPool = Executors.newFixedThreadPool(8)
+    private val workerPool = Executors.newFixedThreadPool(if (BuildConfig.IS_DVR_LAUNCHER) 4 else 8)
+
+    init {
+        instances.add(WeakReference(this))
+    }
 
     private data class TilePackRegistration(
         val packDir: File,
@@ -660,6 +667,11 @@ class MapsforgeTileServer(context: Context) {
         out.flush()
     }
 
+    fun trimMemoryCaches() {
+        pngCache.evictAll()
+        runCatching { internalTileCache.purge() }
+    }
+
     fun shutdown() {
         try {
             serverSocket?.close()
@@ -686,5 +698,21 @@ class MapsforgeTileServer(context: Context) {
 
     companion object {
         private const val TILE_SIZE = 256
+        private val instances = CopyOnWriteArrayList<WeakReference<MapsforgeTileServer>>()
+
+        fun trimAllMemoryCaches() {
+            val dead = mutableListOf<WeakReference<MapsforgeTileServer>>()
+            for (ref in instances) {
+                val server = ref.get()
+                if (server != null) {
+                    server.trimMemoryCaches()
+                } else {
+                    dead.add(ref)
+                }
+            }
+            if (dead.isNotEmpty()) {
+                instances.removeAll(dead)
+            }
+        }
     }
 }

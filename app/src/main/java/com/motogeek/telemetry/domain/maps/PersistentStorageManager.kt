@@ -12,6 +12,9 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.Arrays
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 /**
  * Resolves persistent, non-cache storage roots for offline maps, BRouter segments,
@@ -23,6 +26,7 @@ object PersistentStorageManager {
     private const val PREFS_NAME = "kurve_persistent_storage_prefs"
     private const val KEY_PERMANENT_BACKUP_TREE_URI = "permanent_backup_tree_uri"
     private const val VECTOR_DB_FILENAME = "mbgl-offline.db"
+    const val POI_CACHE_ARCHIVE_FILENAME = "kurve_poi_cache.zip"
     private const val MEDIASTORE_RELATIVE_PATH = "Download/KurveCounter/OfflineMaps"
     private const val MIN_VALID_SQLITE_BYTES = 4096L
     private val SQLITE_HEADER_BYTES = "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII)
@@ -238,7 +242,253 @@ object PersistentStorageManager {
         getPermanentBackupTreeUri(appCtx)?.let { rawUri ->
             runCatching { exportVaultToTreeUri(appCtx, Uri.parse(rawUri)) }
         }
+        runCatching { backupPoiCacheToVault(appCtx) }
         return backedUpToVault || isValidSqliteHeader(vaultDb)
+    }
+
+    fun poiCacheVaultZipFile(context: Context): File =
+        File(vectorVaultDir(context), POI_CACHE_ARCHIVE_FILENAME)
+
+    /**
+     * Archives cached/downloaded POI `.json` tiles into `kurve_poi_cache.zip`,
+     * mirrors to MediaStore `Download/KurveCounter/OfflineMaps` and any linked SAF Permanent Folder.
+     */
+    fun backupPoiCacheToVault(context: Context): Int {
+        val appCtx = context.applicationContext
+        val cacheDir = poiCacheDir(appCtx)
+        val tileFiles = cacheDir.listFiles()
+            ?.filter { it.isFile && it.name.endsWith(".json", ignoreCase = true) && it.length() > 0L }
+            .orEmpty()
+        if (tileFiles.isEmpty()) return 0
+
+        val vaultZip = poiCacheVaultZipFile(appCtx)
+        val tmpZip = File(vaultZip.parentFile, "${vaultZip.name}.tmp")
+        var packed = 0
+        try {
+            vaultZip.parentFile?.mkdirs()
+            if (tmpZip.exists()) tmpZip.delete()
+            ZipOutputStream(FileOutputStream(tmpZip)).use { zos ->
+                for (f in tileFiles) {
+                    zos.putNextEntry(ZipEntry(f.name))
+                    FileInputStream(f).use { input -> input.copyTo(zos) }
+                    zos.closeEntry()
+                    packed++
+                }
+            }
+            if (packed == 0 || tmpZip.length() <= 22L) {
+                tmpZip.delete()
+                return 0
+            }
+            if (vaultZip.exists()) vaultZip.delete()
+            if (!tmpZip.renameTo(vaultZip)) {
+                tmpZip.copyTo(vaultZip, overwrite = true)
+                tmpZip.delete()
+            }
+        } catch (_: Throwable) {
+            runCatching { tmpZip.delete() }
+            return 0
+        }
+
+        if (Build.VERSION.SDK_INT >= 29) {
+            mirrorFileToMediaStore(appCtx, vaultZip, POI_CACHE_ARCHIVE_FILENAME, "application/zip")
+        }
+        getPermanentBackupTreeUri(appCtx)?.let { rawUri ->
+            runCatching { exportFileToTreeUri(appCtx, Uri.parse(rawUri), vaultZip, POI_CACHE_ARCHIVE_FILENAME, "application/zip") }
+        }
+        return packed
+    }
+
+    /**
+     * Restores cached POI `.json` tiles from linked SAF Permanent Folder, internal vault, or MediaStore.
+     */
+    fun restorePoiCacheFromVaultOrUri(context: Context, explicitTreeUri: Uri? = null): Int {
+        val appCtx = context.applicationContext
+        val cacheDir = poiCacheDir(appCtx)
+        cacheDir.mkdirs()
+
+        val treeCandidates = listOfNotNull(
+            explicitTreeUri,
+            getPermanentBackupTreeUri(appCtx)?.let { runCatching { Uri.parse(it) }.getOrNull() }
+        ).distinct()
+
+        for (tree in treeCandidates) {
+            val docUri = findChildDocumentInTree(appCtx, tree, POI_CACHE_ARCHIVE_FILENAME) ?: continue
+            val restored = runCatching {
+                appCtx.contentResolver.openInputStream(docUri)?.use { extractPoiZipStream(it, cacheDir) } ?: 0
+            }.getOrDefault(0)
+            if (restored > 0) {
+                runCatching { backupPoiCacheToVault(appCtx) }
+                return restored
+            }
+        }
+
+        val vaultZip = poiCacheVaultZipFile(appCtx)
+        if (vaultZip.exists() && vaultZip.isFile && vaultZip.length() > 22L) {
+            val restored = runCatching {
+                FileInputStream(vaultZip).use { extractPoiZipStream(it, cacheDir) }
+            }.getOrDefault(0)
+            if (restored > 0) return restored
+        }
+
+        if (Build.VERSION.SDK_INT >= 29) {
+            val msUri = findMediaStoreFileUri(appCtx, POI_CACHE_ARCHIVE_FILENAME)
+            if (msUri != null) {
+                val restored = runCatching {
+                    appCtx.contentResolver.openInputStream(msUri)?.use { extractPoiZipStream(it, cacheDir) } ?: 0
+                }.getOrDefault(0)
+                if (restored > 0) {
+                    runCatching { backupPoiCacheToVault(appCtx) }
+                    return restored
+                }
+            }
+        }
+        return 0
+    }
+
+    private fun extractPoiZipStream(input: java.io.InputStream, destDir: File): Int {
+        var restored = 0
+        ZipInputStream(input).use { zis ->
+            var entry = zis.nextEntry
+            while (entry != null) {
+                if (!entry.isDirectory) {
+                    val safeName = File(entry.name).name
+                    if (safeName.isNotBlank() && safeName.endsWith(".json", ignoreCase = true) && !safeName.contains("..")) {
+                        val outFile = File(destDir, safeName)
+                        val tmpFile = File(destDir, "$safeName.tmp")
+                        FileOutputStream(tmpFile).use { out -> zis.copyTo(out) }
+                        if (tmpFile.length() > 0L) {
+                            if (outFile.exists()) outFile.delete()
+                            if (!tmpFile.renameTo(outFile)) {
+                                tmpFile.copyTo(outFile, overwrite = true)
+                                tmpFile.delete()
+                            }
+                            restored++
+                        } else {
+                            tmpFile.delete()
+                        }
+                    }
+                }
+                zis.closeEntry()
+                entry = zis.nextEntry
+            }
+        }
+        return restored
+    }
+
+    private fun findMediaStoreFileUri(context: Context, displayName: String): Uri? {
+        if (Build.VERSION.SDK_INT < 29) return null
+        val resolver = context.contentResolver
+        val projection = arrayOf(MediaStore.Downloads._ID, MediaStore.Downloads.RELATIVE_PATH)
+        val selection = "${MediaStore.Downloads.DISPLAY_NAME} = ? AND ${MediaStore.Downloads.RELATIVE_PATH} LIKE ?"
+        val args = arrayOf(displayName, "$MEDIASTORE_RELATIVE_PATH%")
+        return try {
+            resolver.query(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                projection,
+                selection,
+                args,
+                "${MediaStore.Downloads.DATE_MODIFIED} DESC"
+            )?.use { cursor ->
+                val idIdx = cursor.getColumnIndex(MediaStore.Downloads._ID)
+                if (idIdx >= 0 && cursor.moveToFirst()) {
+                    Uri.withAppendedPath(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cursor.getLong(idIdx).toString())
+                } else null
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun mirrorFileToMediaStore(context: Context, file: File, displayName: String, mimeType: String): Boolean {
+        if (Build.VERSION.SDK_INT < 29 || !file.exists() || !file.isFile || file.length() == 0L) return false
+        val resolver = context.contentResolver
+        val existingUri = findMediaStoreFileUri(context, displayName)
+        if (existingUri != null) {
+            try {
+                val stream = resolver.openOutputStream(existingUri, "wt")
+                    ?: resolver.openOutputStream(existingUri, "w")
+                if (stream != null) {
+                    stream.use { out -> file.inputStream().use { input -> input.copyTo(out) } }
+                    return true
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, displayName)
+            put(MediaStore.Downloads.MIME_TYPE, mimeType)
+            put(MediaStore.Downloads.RELATIVE_PATH, MEDIASTORE_RELATIVE_PATH)
+            put(MediaStore.Downloads.IS_PENDING, 1)
+        }
+        val insertedUri = try {
+            resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+        } catch (_: Throwable) {
+            null
+        } ?: return false
+        return try {
+            val out = resolver.openOutputStream(insertedUri, "w") ?: return false
+            out.use { stream -> file.inputStream().use { input -> input.copyTo(stream) } }
+            resolver.update(insertedUri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
+            true
+        } catch (_: Throwable) {
+            runCatching { resolver.delete(insertedUri, null, null) }
+            false
+        }
+    }
+
+    private fun findChildDocumentInTree(context: Context, treeUri: Uri, fileName: String): Uri? {
+        val resolver = context.contentResolver
+        val treeDocId = try {
+            DocumentsContract.getTreeDocumentId(treeUri)
+        } catch (_: Throwable) {
+            return null
+        }
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, treeDocId)
+        try {
+            resolver.query(
+                childrenUri,
+                arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                while (cursor.moveToNext()) {
+                    val name = if (nameIdx >= 0) cursor.getString(nameIdx) else null
+                    if (name == fileName && idIdx >= 0) {
+                        return DocumentsContract.buildDocumentUriUsingTree(treeUri, cursor.getString(idIdx))
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return null
+    }
+
+    private fun exportFileToTreeUri(context: Context, treeUri: Uri, file: File, fileName: String, mimeType: String): Boolean {
+        if (!file.exists() || !file.isFile || file.length() == 0L) return false
+        val resolver = context.contentResolver
+        val treeDocId = try {
+            DocumentsContract.getTreeDocumentId(treeUri)
+        } catch (_: Throwable) {
+            return false
+        }
+        val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, treeDocId)
+        val targetDocUri = findChildDocumentInTree(context, treeUri, fileName) ?: try {
+            DocumentsContract.createDocument(resolver, parentDocUri, mimeType, fileName)
+        } catch (_: Throwable) {
+            null
+        } ?: return false
+        return try {
+            val out = resolver.openOutputStream(targetDocUri, "wt")
+                ?: resolver.openOutputStream(targetDocUri, "w")
+                ?: return false
+            out.use { stream -> file.inputStream().use { input -> input.copyTo(stream) } }
+            true
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     private fun findMediaStoreBackupUri(context: Context): Uri? {
@@ -343,56 +593,20 @@ object PersistentStorageManager {
     }
 
     fun exportVaultToTreeUri(context: Context, treeUri: Uri): Int {
+        var exportedCount = 0
         val vaultDb = vectorVaultDbFile(context)
-        if (!isValidSqliteHeader(vaultDb)) return 0
-        val resolver = context.contentResolver
-        val treeDocId = try {
-            DocumentsContract.getTreeDocumentId(treeUri)
-        } catch (_: Throwable) {
-            return 0
+        if (isValidSqliteHeader(vaultDb) &&
+            exportFileToTreeUri(context, treeUri, vaultDb, VECTOR_DB_FILENAME, "application/octet-stream")
+        ) {
+            exportedCount++
         }
-        val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, treeDocId)
-        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, treeDocId)
-        var existingDocUri: Uri? = null
-        try {
-            resolver.query(
-                childrenUri,
-                arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME),
-                null,
-                null,
-                null
-            )?.use { cursor ->
-                val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
-                val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-                while (cursor.moveToNext()) {
-                    val name = if (nameIdx >= 0) cursor.getString(nameIdx) else null
-                    if (name == VECTOR_DB_FILENAME && idIdx >= 0) {
-                        val docId = cursor.getString(idIdx)
-                        existingDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-                        break
-                    }
-                }
-            }
-        } catch (_: Throwable) {
+        val poiZip = poiCacheVaultZipFile(context)
+        if (poiZip.exists() && poiZip.isFile && poiZip.length() > 22L &&
+            exportFileToTreeUri(context, treeUri, poiZip, POI_CACHE_ARCHIVE_FILENAME, "application/zip")
+        ) {
+            exportedCount++
         }
-
-        val targetDocUri = existingDocUri ?: try {
-            DocumentsContract.createDocument(resolver, parentDocUri, "application/octet-stream", VECTOR_DB_FILENAME)
-        } catch (_: Throwable) {
-            null
-        } ?: return 0
-
-        return try {
-            val out = resolver.openOutputStream(targetDocUri, "wt")
-                ?: resolver.openOutputStream(targetDocUri, "w")
-                ?: return 0
-            out.use { stream ->
-                vaultDb.inputStream().use { input -> input.copyTo(stream) }
-            }
-            1
-        } catch (_: Throwable) {
-            0
-        }
+        return exportedCount
     }
 
     fun stageDbFromTreeUri(context: Context, treeUri: Uri): File? {

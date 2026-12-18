@@ -4,6 +4,7 @@ import com.motogeek.telemetry.domain.poi.OsmFreeSearchClient
 import com.motogeek.telemetry.domain.poi.OsmPoiCategory
 import com.motogeek.telemetry.domain.poi.PoiLayerSource
 import com.motogeek.telemetry.domain.poi.PoiResultItem
+import com.motogeek.telemetry.ui.theme.AppLang
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -41,14 +42,23 @@ enum class RoundtripStyle(
     val code: String,
     val labelEn: String,
     val labelSk: String,
-    val routeStyle: RoutePreviewStyle
+    val routeStyle: RoutePreviewStyle,
+    val labelTh: String = ""
 ) {
-    CURVY("CURVY", "Curvy", "Kľukatá", RoutePreviewStyle.CURVY),
-    SCENIC("SCENIC", "Scenic", "Výhľady", RoutePreviewStyle.NICEST),
-    ADVENTURE("ADVENTURE", "Adventure", "Adventure", RoutePreviewStyle.ADVENTURE),
-    ENDURO("ENDURO", "OffRoad", "OffRoad", RoutePreviewStyle.MOSTLY_ENDURO);
+    CURVY("CURVY", "Curvy", "Kľukatá", RoutePreviewStyle.CURVY, "เส้นทางโค้ง"),
+    SCENIC("SCENIC", "Scenic", "Výhľady", RoutePreviewStyle.NICEST, "ชมวิว"),
+    ADVENTURE("ADVENTURE", "Adventure", "Adventure", RoutePreviewStyle.ADVENTURE, "แอดเวนเจอร์"),
+    ENDURO("ENDURO", "OffRoad", "OffRoad", RoutePreviewStyle.MOSTLY_ENDURO, "ออฟโรด");
 
-    fun label(isSk: Boolean): String = if (isSk) labelSk else labelEn
+    fun label(lang: AppLang): String = when (lang) {
+        AppLang.SK -> labelSk
+        AppLang.TH -> labelTh.ifBlank { labelEn }
+        AppLang.EN -> labelEn
+    }
+
+    fun label(langCode: String): String = label(AppLang.fromCode(langCode))
+
+    fun label(isSk: Boolean): String = label(if (isSk) AppLang.SK else AppLang.EN)
 
     companion object {
         fun fromCode(code: String?): RoundtripStyle? =
@@ -60,15 +70,24 @@ enum class RoundtripDirection(
     val code: String,
     val labelEn: String,
     val labelSk: String,
-    val bearingDeg: Double?
+    val bearingDeg: Double?,
+    val labelTh: String = ""
 ) {
-    ANY("ANY", "Any", "Akýkoľvek", null),
-    NORTH("NORTH", "North", "Sever", 0.0),
-    EAST("EAST", "East", "Východ", 90.0),
-    SOUTH("SOUTH", "South", "Juh", 180.0),
-    WEST("WEST", "West", "Západ", 270.0);
+    ANY("ANY", "Any", "Akýkoľvek", null, "ทุกทิศ"),
+    NORTH("NORTH", "North", "Sever", 0.0, "ทิศเหนือ"),
+    EAST("EAST", "East", "Východ", 90.0, "ทิศตะวันออก"),
+    SOUTH("SOUTH", "South", "Juh", 180.0, "ทิศใต้"),
+    WEST("WEST", "West", "Západ", 270.0, "ทิศตะวันตก");
 
-    fun label(isSk: Boolean): String = if (isSk) labelSk else labelEn
+    fun label(lang: AppLang): String = when (lang) {
+        AppLang.SK -> labelSk
+        AppLang.TH -> labelTh.ifBlank { labelEn }
+        AppLang.EN -> labelEn
+    }
+
+    fun label(langCode: String): String = label(AppLang.fromCode(langCode))
+
+    fun label(isSk: Boolean): String = label(if (isSk) AppLang.SK else AppLang.EN)
 }
 
 enum class RoundtripEndGoal(
@@ -85,7 +104,15 @@ enum class RoundtripEndGoal(
     SIGHTS("SIGHTS", "Sight / Temple", "Pamiatka", "วัด / ที่เที่ยว", OsmPoiCategory.SIGHTS),
     OTHER("OTHER", "Other POI", "Iné miesto", "จุดอื่น ๆ", null);
 
-    fun label(isSk: Boolean): String = if (isSk) labelSk else labelEn
+    fun label(lang: AppLang): String = when (lang) {
+        AppLang.SK -> labelSk
+        AppLang.TH -> labelTh
+        AppLang.EN -> labelEn
+    }
+
+    fun label(langCode: String): String = labelForCode(langCode)
+
+    fun label(isSk: Boolean): String = label(if (isSk) AppLang.SK else AppLang.EN)
 
     fun labelForCode(langCode: String): String {
         val normalized = langCode.trim().lowercase(Locale.ROOT)

@@ -1,12 +1,20 @@
 package com.motogeek.telemetry
 
 import android.Manifest
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -49,17 +57,33 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.lifecycle.lifecycleScope
 import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
 import androidx.navigation.compose.*
 import androidx.navigation.navArgument
+import com.motogeek.telemetry.domain.navigation.NavAudioFocusPolicy
 import com.motogeek.telemetry.domain.onboarding.TutorialStage
+import com.motogeek.telemetry.domain.sync.DriveSyncScheduler
+import com.motogeek.telemetry.launcher.AmbientLightHysteresis
+import com.motogeek.telemetry.launcher.DvrBrightnessPolicy
+import com.motogeek.telemetry.launcher.DvrBrightnessPreset
+import com.motogeek.telemetry.launcher.DvrWifiPitStopScheduler
+import com.motogeek.telemetry.launcher.MotoKeyAccessibilityService
+import com.motogeek.telemetry.launcher.MotoMediaNotificationListener
+import com.motogeek.telemetry.launcher.OemSystemBridge
+import com.motogeek.telemetry.launcher.OemTelemetryState
+import com.motogeek.telemetry.launcher.PowerLossRecoveryManager
+import com.motogeek.telemetry.launcher.VStromSystemWallpaperHelper
+import com.motogeek.telemetry.launcher.ui.MotoDvrCockpitScreen
 import com.motogeek.telemetry.service.OrientationLockMode
 import com.motogeek.telemetry.service.TelemetryForegroundService
 import com.motogeek.telemetry.ui.*
 import com.motogeek.telemetry.ui.components.AddMotorcycleTutorialDialog
 import com.motogeek.telemetry.ui.components.MaintenanceHistoryReviewDialog
+import com.motogeek.telemetry.ui.components.MapCameraCommand
+import com.motogeek.telemetry.worker.AutoWifiOfflineSyncScheduler
 import com.motogeek.telemetry.ui.theme.AppLang
 import com.motogeek.telemetry.ui.theme.CarbonObsidianBg
 import com.motogeek.telemetry.ui.theme.CrimsonHeaderRed
@@ -73,11 +97,31 @@ import com.motogeek.telemetry.ui.theme.tr
 import com.motogeek.telemetry.ui.theme.trRes
 import com.motogeek.telemetry.service.TelemetryPreferences
 import com.motogeek.telemetry.ui.components.MotoGeekDrawerSheet
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import java.io.File
 
 class MainActivity : ComponentActivity() {
 
     private val viewModel: MainViewModel by viewModels()
+
+    private var oemSystemBridge: OemSystemBridge? = null
+    private val handlebarCameraCommand = mutableStateOf<MapCameraCommand?>(null)
+    private var handlebarReceiverRegistered = false
+    private val handlebarKeyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != MotoKeyAccessibilityService.ACTION_HANDLEBAR_KEY) return
+            val cmd = intent.getStringExtra(MotoKeyAccessibilityService.EXTRA_CMD) ?: return
+            val id = System.nanoTime()
+            handlebarCameraCommand.value = when (cmd) {
+                "MAP_ZOOM_IN" -> MapCameraCommand(id = id, zoomDelta = 1.0)
+                "MAP_ZOOM_OUT" -> MapCameraCommand(id = id, zoomDelta = -1.0)
+                "MAP_RECENTER" -> MapCameraCommand(id = id, recenter = true)
+                else -> return
+            }
+        }
+    }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         if (event != null && keyCode != KeyEvent.KEYCODE_BACK && keyCode != KeyEvent.KEYCODE_HOME) {
@@ -130,15 +174,83 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         viewModel.googleAuthManager.refreshAccount()
         com.motogeek.telemetry.domain.sync.DriveSyncScheduler.enqueue(this)
+        com.motogeek.telemetry.domain.sync.DriveSyncScheduler.schedulePeriodic(this)
+        if (BuildConfig.IS_DVR_LAUNCHER) {
+            oemSystemBridge?.start()
+            if (!handlebarReceiverRegistered) {
+                ContextCompat.registerReceiver(
+                    this,
+                    handlebarKeyReceiver,
+                    IntentFilter(MotoKeyAccessibilityService.ACTION_HANDLEBAR_KEY),
+                    ContextCompat.RECEIVER_NOT_EXPORTED
+                )
+                handlebarReceiverRegistered = true
+            }
+        }
+    }
+
+    override fun onStop() {
+        if (BuildConfig.IS_DVR_LAUNCHER) {
+            oemSystemBridge?.stop()
+            if (handlebarReceiverRegistered) {
+                runCatching { unregisterReceiver(handlebarKeyReceiver) }
+                handlebarReceiverRegistered = false
+            }
+        }
+        viewModel.navigationController.persistStateImmediately()
+        super.onStop()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
 
+        if (BuildConfig.IS_DVR_LAUNCHER) {
+            NavAudioFocusPolicy.isAudiobookPlayingProvider = {
+                MotoMediaNotificationListener.isAudiobookPlaying()
+            }
+            oemSystemBridge = OemSystemBridge(
+                context = applicationContext,
+                ioScope = lifecycleScope,
+                onEmergencyFlushRequested = {
+                    runCatching {
+                        startService(
+                            Intent(this@MainActivity, TelemetryForegroundService::class.java).apply {
+                                action = TelemetryForegroundService.ACTION_EMERGENCY_FLUSH
+                            }
+                        )
+                    }
+                }
+            )
+            lifecycleScope.launch(Dispatchers.IO) {
+                PowerLossRecoveryManager.recoverAfterColdBoot(applicationContext)
+                VStromSystemWallpaperHelper.applySystemWallpaperOnce(applicationContext)
+                kotlinx.coroutines.delay(10_000L)
+                DvrWifiPitStopScheduler.schedulePeriodic(applicationContext)
+                AutoWifiOfflineSyncScheduler.schedulePeriodic(applicationContext)
+            }
+        }
+
         requestRequiredPermissions()
         checkAndStartMonitoring()
         handleLaunchIntent(intent)
+
+        lifecycleScope.launch(Dispatchers.IO) {
+            kotlinx.coroutines.delay(3_000L)
+            if (!TelemetryForegroundService.state.value.isRiding) {
+                runCatching {
+                    val purged = viewModel.repository.purgeZeroAvgSpeedRides(File(filesDir, "gpx"))
+                    if (purged > 0) {
+                        DriveSyncScheduler.enqueue(applicationContext)
+                    }
+                }
+            }
+        }
+
+        lifecycleScope.launch(Dispatchers.IO) {
+            kotlinx.coroutines.delay(4_500L)
+            viewModel.bleTelemetryManager.startObd2AutoConnect()
+        }
 
         setContent {
             val appLang by viewModel.appLanguage.collectAsState()
@@ -148,6 +260,74 @@ class MainActivity : ComponentActivity() {
                     OrientationLockMode.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
                     OrientationLockMode.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
                     OrientationLockMode.AUTO -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                }
+            }
+            if (BuildConfig.IS_DVR_LAUNCHER) {
+                val oemStateFlow = remember(oemSystemBridge) {
+                    oemSystemBridge?.state ?: MutableStateFlow(OemTelemetryState())
+                }
+                val oemState by oemStateFlow.collectAsState()
+                val brightnessPreset = DvrBrightnessPolicy.fromCode(settings.dvrBrightnessPreset)
+                val ambientHysteresis = remember { AmbientLightHysteresis() }
+                var ambientLux by remember { mutableStateOf<Float?>(null) }
+
+                LaunchedEffect(oemSystemBridge, settings.dvrTpmsSwapped) {
+                    oemSystemBridge?.applyTpmsSwap(settings.dvrTpmsSwapped)
+                }
+
+                DisposableEffect(brightnessPreset) {
+                    if (brightnessPreset != DvrBrightnessPreset.AUTO) {
+                        ambientLux = null
+                        onDispose { }
+                    } else {
+                        val sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+                        val lightSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_LIGHT)
+                        if (sensorManager == null || lightSensor == null) {
+                            ambientLux = null
+                            onDispose { }
+                        } else {
+                            val listener = object : SensorEventListener {
+                                override fun onSensorChanged(event: SensorEvent?) {
+                                    val lux = event?.values?.firstOrNull()
+                                    if (lux != null && lux.isFinite() && lux >= 0f) {
+                                        ambientLux = lux
+                                    }
+                                }
+
+                                override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+                            }
+                            sensorManager.registerListener(listener, lightSensor, SensorManager.SENSOR_DELAY_NORMAL)
+                            onDispose {
+                                sensorManager.unregisterListener(listener)
+                            }
+                        }
+                    }
+                }
+
+                LaunchedEffect(brightnessPreset, ambientLux, oemState.cpuTempStatus, oemState.socTempC) {
+                    val applyBrightness: () -> Unit = {
+                        val attrs = window.attributes
+                        val targetBrightness = ambientHysteresis.resolveWindowBrightness(
+                            preset = brightnessPreset,
+                            lux = if (brightnessPreset == DvrBrightnessPreset.AUTO) ambientLux else null,
+                            cpuTempStatus = oemState.cpuTempStatus,
+                            socTempC = oemState.socTempC
+                        )
+                        if (attrs.screenBrightness != targetBrightness) {
+                            attrs.screenBrightness = targetBrightness
+                            window.attributes = attrs
+                        }
+                    }
+                    applyBrightness()
+                    val remainingMs = if (brightnessPreset == DvrBrightnessPreset.AUTO && ambientLux != null) {
+                        ambientHysteresis.remainingDwellMs()
+                    } else {
+                        null
+                    }
+                    if (remainingMs != null) {
+                        kotlinx.coroutines.delay(remainingMs + 50L)
+                        applyBrightness()
+                    }
                 }
             }
             CompositionLocalProvider(LocalAppLang provides appLang) {
@@ -162,17 +342,6 @@ class MainActivity : ComponentActivity() {
                     val allBikes by viewModel.repository.getAllMotorcycles().collectAsState(initial = emptyList())
                     val activeNavState by viewModel.navigationController.state.collectAsState()
                     var didAutoRestoreNavScreen by remember { mutableStateOf(false) }
-
-                    LaunchedEffect(activeNavState.isNavigating) {
-                        if (activeNavState.isNavigating && !didAutoRestoreNavScreen) {
-                            didAutoRestoreNavScreen = true
-                            if (navController.currentDestination?.route != "map") {
-                                navController.navigate("map") {
-                                    launchSingleTop = true
-                                }
-                            }
-                        }
-                    }
 
                     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
                     val scope = rememberCoroutineScope()
@@ -229,11 +398,31 @@ class MainActivity : ComponentActivity() {
                     val activeTutorialDraft = tutorialDraft
                     val navBackStackEntry by navController.currentBackStackEntryAsState()
                     val currentRoute = navBackStackEntry?.destination?.route
+                    val homeRoute = if (BuildConfig.IS_DVR_LAUNCHER) "launcher_home" else "home"
+                    val isLauncherHome = currentRoute == "launcher_home" ||
+                        (BuildConfig.IS_DVR_LAUNCHER && currentRoute == null)
+                    val isDvrCockpit = BuildConfig.IS_DVR_LAUNCHER && currentRoute == "cockpit"
+
+                    LaunchedEffect(activeNavState.isNavigating, currentRoute) {
+                        if (currentRoute == null) return@LaunchedEffect
+                        if (activeNavState.isNavigating && !didAutoRestoreNavScreen) {
+                            didAutoRestoreNavScreen = true
+                            if (currentRoute != "map") {
+                                navController.navigate("map") {
+                                    popUpTo(navController.graph.findStartDestination().id) {
+                                        saveState = true
+                                    }
+                                    launchSingleTop = true
+                                    restoreState = true
+                                }
+                            }
+                        }
+                    }
 
                     Box(modifier = Modifier.fillMaxSize()) {
                         ModalNavigationDrawer(
                         drawerState = drawerState,
-                        gesturesEnabled = drawerState.isOpen || (currentRoute != "map" && currentRoute?.startsWith("planner") != true),
+                        gesturesEnabled = drawerState.isOpen || (!isLauncherHome && currentRoute != "map" && currentRoute?.startsWith("planner") != true),
                         drawerContent = {
                             MotoGeekDrawerSheet(
                                 activeBike = activeBike,
@@ -253,7 +442,8 @@ class MainActivity : ComponentActivity() {
                                 currentRoute = currentRoute,
                                 onNavigate = { route ->
                                     scope.launch { drawerState.close() }
-                                    navController.navigate(route) {
+                                    val targetRoute = if (BuildConfig.IS_DVR_LAUNCHER && route == "home") "launcher_home" else route
+                                    navController.navigate(targetRoute) {
                                         popUpTo(navController.graph.findStartDestination().id) {
                                             saveState = true
                                         }
@@ -266,7 +456,7 @@ class MainActivity : ComponentActivity() {
                     ) {
                         Scaffold(
                             topBar = {
-                                if (currentRoute == "home" || currentRoute == null || currentRoute == "cockpit") {
+                                if (!isLauncherHome && !isDvrCockpit && (currentRoute == "home" || currentRoute == null || currentRoute == "cockpit")) {
                                     @OptIn(ExperimentalMaterial3Api::class)
                                     TopAppBar(
                                         title = {
@@ -295,7 +485,7 @@ class MainActivity : ComponentActivity() {
                                             if (currentRoute == "cockpit") {
                                                 IconButton(
                                                     onClick = {
-                                                        navController.navigate("home") {
+                                                        navController.navigate(homeRoute) {
                                                             popUpTo(navController.graph.findStartDestination().id) {
                                                                 saveState = true
                                                             }
@@ -338,10 +528,12 @@ class MainActivity : ComponentActivity() {
                                 }
                             },
                             bottomBar = {
-                                val hideBottomBar = currentRoute == "map" && activeNavState.isNavigating
+                                val hideBottomBar = isLauncherHome ||
+                                    isDvrCockpit ||
+                                    (currentRoute == "map" && activeNavState.isNavigating)
                                 if (!hideBottomBar) {
                                     val bottomNavRoutes = listOf(
-                                        Triple("home", trRes(R.string.nav_home), Icons.Default.Home),
+                                        Triple(homeRoute, trRes(R.string.nav_home), Icons.Default.Home),
                                         Triple("map", trRes(R.string.nav_map), Icons.Default.Map),
                                         Triple("cockpit", trRes(R.string.nav_cockpit), Icons.Default.Speed),
                                         Triple("maintenance", trRes(R.string.nav_service), Icons.Default.Build),
@@ -379,13 +571,71 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                     ) { innerPadding ->
-                        NavHost(navController, startDestination = "home", Modifier.padding(innerPadding).consumeWindowInsets(innerPadding)) {
+                        NavHost(navController, startDestination = homeRoute, Modifier.padding(innerPadding).consumeWindowInsets(innerPadding)) {
+                            composable("launcher_home") {
+                                val oemStateFlow = remember(oemSystemBridge) {
+                                    oemSystemBridge?.state ?: MutableStateFlow(OemTelemetryState())
+                                }
+                                val oemState by oemStateFlow.collectAsState()
+                                val telemetryState by viewModel.liveTelemetryState.collectAsState()
+                                val camCmd by handlebarCameraCommand
+                                MotoDvrCockpitScreen(
+                                    viewModel = viewModel,
+                                    oemState = oemState,
+                                    cameraCommand = camCmd,
+                                    onOpenCockpit = {
+                                        navController.navigate("cockpit") {
+                                            popUpTo(navController.graph.findStartDestination().id) {
+                                                saveState = true
+                                            }
+                                            launchSingleTop = true
+                                            restoreState = true
+                                        }
+                                    },
+                                    onOpenNav = {
+                                        navController.navigate("map") {
+                                            popUpTo(navController.graph.findStartDestination().id) {
+                                                saveState = true
+                                            }
+                                            launchSingleTop = true
+                                            restoreState = true
+                                        }
+                                    },
+                                    onNavigateRoute = { route ->
+                                        navController.navigate(route) {
+                                            popUpTo(navController.graph.findStartDestination().id) {
+                                                saveState = true
+                                            }
+                                            launchSingleTop = true
+                                            restoreState = true
+                                        }
+                                    },
+                                    onToggleRide = {
+                                        if (telemetryState.isRiding) {
+                                            stopRideService()
+                                        } else {
+                                            startRideService(activeBike?.id)
+                                        }
+                                    }
+                                )
+                            }
                             composable("home") { HomeScreen(viewModel, navController) }
                             composable("cockpit") {
                                 CockpitScreen(
                                     viewModel = viewModel,
                                     onStartRide = { startRideService(activeBike?.id) },
-                                    onStopRide = { stopRideService() }
+                                    onStopRide = { stopRideService() },
+                                    onBackToHome = {
+                                        if (!navController.popBackStack()) {
+                                            navController.navigate(homeRoute) {
+                                                popUpTo(navController.graph.findStartDestination().id) {
+                                                    saveState = true
+                                                }
+                                                launchSingleTop = true
+                                                restoreState = true
+                                            }
+                                        }
+                                    }
                                 )
                             }
                             composable(
@@ -403,7 +653,7 @@ class MainActivity : ComponentActivity() {
                                     initialRideId = initialRideId,
                                     onBack = {
                                         if (!navController.popBackStack()) {
-                                            navController.navigate("home")
+                                            navController.navigate(homeRoute)
                                         }
                                     }
                                 )

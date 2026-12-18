@@ -22,27 +22,48 @@ data class DriveSyncStatus(
 
 object DriveSyncScheduler {
     private const val WORK_NAME = "garage-google-account-sync"
+    private const val PERIODIC_WORK_NAME = "garage-google-account-sync-periodic"
+    @Volatile private var applyingRemoteSync = false
     private val mutableStatus = MutableStateFlow(DriveSyncStatus())
     val status = mutableStatus.asStateFlow()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var pendingChange: Job? = null
     private var observer: InvalidationTracker.Observer? = null
 
+    fun setApplyingRemoteSync(active: Boolean) { applyingRemoteSync = active }
+
     @Synchronized fun observeChanges(context: Context) {
         if (observer != null) return
         val app = context.applicationContext
-        observer = object : InvalidationTracker.Observer(garageSyncTables.map { it.name }.toTypedArray()) {
+        val observedTables = garageSyncTables
+            .filterNot { it.name == "telemetry_track_points" }
+            .map { it.name }
+            .toTypedArray()
+        observer = object : InvalidationTracker.Observer(observedTables) {
             override fun onInvalidated(tables: Set<String>) {
-                synchronized(DriveSyncScheduler) {
-                    pendingChange?.cancel()
-                    pendingChange = scope.launch {
-                        delay(5_000)
-                        // Append one trailing pass if edits arrived during a running upload.
-                        enqueue(app, afterCurrent = true)
-                    }
-                }
+                if (applyingRemoteSync) return
+                scheduleDebouncedSync(app)
             }
         }.also { MotoGeekDatabase.getDatabase(app).invalidationTracker.addObserver(it) }
+    }
+
+    fun notifySettingsChanged(context: Context) {
+        val app = context.applicationContext
+        val prefs = com.motogeek.telemetry.service.TelemetryPreferences(app)
+        if (!prefs.autoSyncGarageAndRoutes) return
+        if (GoogleAuthManager(app).getSignedInAccount()?.email == null) return
+        scheduleDebouncedSync(app)
+    }
+
+    private fun scheduleDebouncedSync(app: Context) {
+        synchronized(DriveSyncScheduler) {
+            pendingChange?.cancel()
+            pendingChange = scope.launch {
+                delay(5_000)
+                // Append one trailing pass if edits arrived during a running upload.
+                enqueue(app, afterCurrent = true)
+            }
+        }
     }
 
     fun enqueue(context: Context, afterCurrent: Boolean = false) {
@@ -79,12 +100,35 @@ object DriveSyncScheduler {
         WorkManager.getInstance(context).enqueueUniqueWork(WORK_NAME, ExistingWorkPolicy.APPEND_OR_REPLACE, request)
     }
 
+    fun schedulePeriodic(context: Context, replaceExisting: Boolean = false) {
+        val app = context.applicationContext
+        val prefs = com.motogeek.telemetry.service.TelemetryPreferences(app)
+        if (!prefs.autoSyncGarageAndRoutes) {
+            WorkManager.getInstance(app).cancelUniqueWork(PERIODIC_WORK_NAME)
+            return
+        }
+        val email = GoogleAuthManager(app).getSignedInAccount()?.email ?: return
+        val netType = if (prefs.syncWifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED
+        val request = PeriodicWorkRequestBuilder<GarageSyncWorker>(15, TimeUnit.MINUTES)
+            .setInputData(workDataOf("account" to email))
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(netType).build())
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+            .build()
+        WorkManager.getInstance(app).enqueueUniquePeriodicWork(
+            PERIODIC_WORK_NAME,
+            if (replaceExisting) ExistingPeriodicWorkPolicy.UPDATE else ExistingPeriodicWorkPolicy.KEEP,
+            request
+        )
+    }
+
     fun report(value: DriveSyncStatus) { mutableStatus.value = value }
 
     @Synchronized fun cancel(context: Context) {
         pendingChange?.cancel()
         pendingChange = null
-        WorkManager.getInstance(context).cancelUniqueWork(WORK_NAME)
+        val wm = WorkManager.getInstance(context)
+        wm.cancelUniqueWork(WORK_NAME)
+        wm.cancelUniqueWork(PERIODIC_WORK_NAME)
         mutableStatus.value = DriveSyncStatus()
     }
 }

@@ -18,25 +18,27 @@ fun DriveSyncAuthorizationPrompt() {
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
             dismissedAccount = null
-            DriveSyncScheduler.enqueue(context, afterCurrent = true)
+            DriveSyncScheduler.syncNow(context)
+            DriveSyncScheduler.schedulePeriodic(context)
         }
     }
     if (status.phase == DriveSyncPhase.NEEDS_PERMISSION && status.account != dismissedAccount) {
         AlertDialog(
             onDismissRequest = { dismissedAccount = status.account },
-            title = { Text(tr("Sync your devices", "Synchronizovať zariadenia")) },
+            title = { Text(tr("Sync your devices", "Synchronizovať zariadenia", "ซิงค์อุปกรณ์ของคุณ")) },
             text = { Text(tr(
                 "Allow Google Drive access for ${status.account} to sync your garage, service history and rides automatically. You can enable it later in JSON & Cloud Backup.",
-                "Povoľte prístup k Disku Google pre ${status.account} a automaticky synchronizujte garáž, servisnú históriu a jazdy. Môžete ho povoliť aj neskôr v JSON a Cloud zálohe."
+                "Povoľte prístup k Disku Google pre ${status.account} a automaticky synchronizujte garáž, servisnú históriu a jazdy. Môžete ho povoliť aj neskôr v JSON a Cloud zálohe.",
+                "อนุญาตการเข้าถึง Google Drive สำหรับ ${status.account} เพื่อซิงค์โรงรถ ประวัติการบริการ และการขี่ของคุณโดยอัตโนมัติ คุณสามารถเปิดใช้ภายหลังได้ในเมนูสำรองข้อมูล JSON และคลาวด์"
             )) },
             confirmButton = {
                 TextButton(onClick = {
                     dismissedAccount = status.account
                     status.authorizationIntent?.let { launcher.launch(it) }
-                }) { Text(tr("Allow Drive sync", "Povoliť synchronizáciu")) }
+                }) { Text(tr("Allow Drive sync", "Povoliť synchronizáciu", "อนุญาตการซิงค์ Drive")) }
             },
             dismissButton = {
-                TextButton(onClick = { dismissedAccount = status.account }) { Text(tr("Later", "Neskôr")) }
+                TextButton(onClick = { dismissedAccount = status.account }) { Text(tr("Later", "Neskôr", "ภายหลัง")) }
             }
         )
     }

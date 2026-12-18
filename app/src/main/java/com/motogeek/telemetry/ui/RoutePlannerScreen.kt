@@ -124,6 +124,7 @@ import com.motogeek.telemetry.domain.routing.ComputedRoute
 import com.motogeek.telemetry.domain.routing.GeoUtils
 import com.motogeek.telemetry.domain.routing.MotorbikeType
 import com.motogeek.telemetry.domain.routing.PlannerWaypointHelper
+import com.motogeek.telemetry.domain.routing.PolylineCodec
 import com.motogeek.telemetry.domain.routing.PreferredRoadHelper
 import com.motogeek.telemetry.domain.routing.PreferredRoadSegment
 import com.motogeek.telemetry.domain.routing.PuzzleState
@@ -149,6 +150,7 @@ import com.motogeek.telemetry.ui.planner.PlannerStartPickerCard
 import com.motogeek.telemetry.ui.planner.PreferredRoadsSheet
 import com.motogeek.telemetry.ui.planner.SaveRouteSheetDialog
 import com.motogeek.telemetry.ui.planner.UnifiedSavedRoutesSheet
+import com.motogeek.telemetry.ui.planner.localizedLabel
 import com.motogeek.telemetry.ui.theme.ApexEmeraldGreen
 import com.motogeek.telemetry.ui.theme.AppLang
 import com.motogeek.telemetry.ui.theme.CarbonObsidianBg
@@ -183,7 +185,6 @@ fun RoutePlannerScreen(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val appLang = LocalAppLang.current
-    val isSk = appLang == AppLang.SK
     val settings by viewModel.settingsSnapshot.collectAsState()
     val activeVehicle by viewModel.activeMotorcycle.collectAsState()
     val savedRoutes by viewModel.plannedRoutes.collectAsState()
@@ -301,6 +302,7 @@ fun RoutePlannerScreen(
     var selectedOptionId by remember { mutableStateOf<String?>(null) }
     var puzzleModeEnabled by remember { mutableStateOf(false) }
     var puzzleState by remember { mutableStateOf<PuzzleState?>(null) }
+    var puzzleWorkJob by remember { mutableStateOf<Job?>(null) }
     var plannerScenicCandidates by remember { mutableStateOf<List<PoiResultItem>>(emptyList()) }
     var loadingExtraStyleCode by remember { mutableStateOf<String?>(null) }
     val selectedRoute = routeOptions.firstOrNull { it.routeId == selectedOptionId }
@@ -384,7 +386,7 @@ fun RoutePlannerScreen(
     LaunchedEffect(homeWaypoint) {
         if (!hasInitializedStart && waypoints.isEmpty() && homeWaypoint != null) {
             val home = homeWaypoint ?: return@LaunchedEffect
-            waypoints = listOf(buildHomeStartWaypoint(home, selectedDefaultProfile.code))
+            waypoints = listOf(buildHomeStartWaypoint(home, selectedDefaultProfile.code, homeLabelDefault))
             hasInitializedStart = true
         }
     }
@@ -417,39 +419,13 @@ fun RoutePlannerScreen(
                         limit = 40
                     )
                 }
-                var partialViewpoints = emptyList<PoiResultItem>()
-                var partialSights = emptyList<PoiResultItem>()
-                val fetchedScenic = withTimeoutOrNull(2200L) {
-                    coroutineScope {
-                        val vpJob = async(Dispatchers.IO) {
-                            viewModel.osmFreeSearchClient.searchCategoryNoKey(
-                                category = OsmPoiCategory.VIEWPOINT,
-                                centerLat = midLat,
-                                centerLon = midLon,
-                                radiusMeters = viewRadius,
-                                limit = 20,
-                                onPartialResults = { partialViewpoints = it }
-                            ).getOrNull()
-                        }
-                        val sightsJob = async(Dispatchers.IO) {
-                            viewModel.osmFreeSearchClient.searchCategoryNoKey(
-                                category = OsmPoiCategory.SIGHTS,
-                                centerLat = midLat,
-                                centerLon = midLon,
-                                radiusMeters = viewRadius,
-                                limit = 20,
-                                onPartialResults = { partialSights = it }
-                            ).getOrNull()
-                        }
-                        (vpJob.await() ?: partialViewpoints) + (sightsJob.await() ?: partialSights)
-                    }
-                } ?: (partialViewpoints + partialSights)
                 val scenicCandidates = OsmFreeSearchClient.mergeAndDeduplicatePois(
-                    cachedScenic + fetchedScenic,
+                    cachedScenic,
                     sortByDetour = false
                 )
                 plannerScenicCandidates = scenicCandidates
 
+                var hasEmittedPartial = false
                 val res = viewModel.routePlannerEngine.planRouteOptions(
                     waypoints = waypoints,
                     primaryProfile = selectedDefaultProfile,
@@ -458,30 +434,93 @@ fun RoutePlannerScreen(
                     scenicCandidates = scenicCandidates,
                     bikeTypes = if (isCarProfile) emptySet() else bikeTypesOverride,
                     isCar = isCarProfile,
-                    avoidBorders = avoidBordersOverride
+                    avoidBorders = avoidBordersOverride,
+                    onPartialRoutes = { partial ->
+                        if (partial.isNotEmpty()) {
+                            withContext(Dispatchers.Main) {
+                                routeOptions = partial
+                                if (!hasEmittedPartial) {
+                                    hasEmittedPartial = true
+                                    isCalculating = false
+                                    loadingExtraStyleCode = "__LOADING_MORE__"
+                                    val firstRoute = partial.first()
+                                    selectedOptionId = firstRoute.routeId
+                                    computedRoute = firstRoute
+                                    val boundsPts = partial.flatMap { opt ->
+                                        opt.points.map { pt -> pt.latitude to pt.longitude }
+                                    }
+                                    if (boundsPts.size >= 2) {
+                                        cameraCommand = MapCameraCommand(
+                                            id = System.nanoTime(),
+                                            fitBounds = boundsPts,
+                                            fitPaddingBottomPx = 120
+                                        )
+                                    }
+                                } else {
+                                    val currentSelId = selectedOptionId
+                                    val kept = if (currentSelId != null) {
+                                        partial.firstOrNull { it.routeId == currentSelId }
+                                    } else {
+                                        null
+                                    }
+                                    if (kept != null) {
+                                        computedRoute = kept
+                                    } else {
+                                        val fallback = partial.first()
+                                        selectedOptionId = fallback.routeId
+                                        computedRoute = fallback
+                                    }
+                                }
+                            }
+                        }
+                    }
                 )
                 if (res.isSuccess) {
                     val options = res.getOrThrow()
                     routeOptions = options
                     if (options.isNotEmpty()) {
-                        selectedOptionId = options.first().routeId
-                        computedRoute = options.first()
-                        val boundsPts = options.flatMap { opt ->
-                            opt.points.map { pt -> pt.latitude to pt.longitude }
-                        }
-                        if (boundsPts.size >= 2) {
-                            cameraCommand = MapCameraCommand(
-                                id = System.nanoTime(),
-                                fitBounds = boundsPts,
-                                fitPaddingBottomPx = 120
-                            )
+                        if (!hasEmittedPartial) {
+                            selectedOptionId = options.first().routeId
+                            computedRoute = options.first()
+                            val boundsPts = options.flatMap { opt ->
+                                opt.points.map { pt -> pt.latitude to pt.longitude }
+                            }
+                            if (boundsPts.size >= 2) {
+                                cameraCommand = MapCameraCommand(
+                                    id = System.nanoTime(),
+                                    fitBounds = boundsPts,
+                                    fitPaddingBottomPx = 120
+                                )
+                            }
+                        } else {
+                            val currentSelId = selectedOptionId
+                            val kept = if (currentSelId != null) {
+                                options.firstOrNull { it.routeId == currentSelId }
+                            } else {
+                                null
+                            }
+                            if (kept != null) {
+                                computedRoute = kept
+                            } else {
+                                selectedOptionId = options.first().routeId
+                                computedRoute = options.first()
+                            }
                         }
                     }
                 } else {
-                    snackbarHostState.showSnackbar(res.exceptionOrNull()?.message ?: "Routing error")
+                    snackbarHostState.showSnackbar(
+                        res.exceptionOrNull()?.message ?: appLang.pick(
+                            "Routing error",
+                            "Chyba výpočtu trasy",
+                            "เกิดข้อผิดพลาดในการคำนวณเส้นทาง"
+                        )
+                    )
                 }
             } finally {
                 isCalculating = false
+                if (loadingExtraStyleCode == "__LOADING_MORE__") {
+                    loadingExtraStyleCode = null
+                }
             }
         }
     }
@@ -627,7 +666,7 @@ fun RoutePlannerScreen(
     fun setStartFromHome() {
         val home = homeWaypoint
         if (home != null) {
-            applyStartWaypoint(buildHomeStartWaypoint(home, selectedDefaultProfile.code))
+            applyStartWaypoint(buildHomeStartWaypoint(home, selectedDefaultProfile.code, homeLabelDefault))
         } else {
             val targetLat = resolvedGpsLat ?: mapFocusLat
             val targetLon = resolvedGpsLon ?: mapFocusLon
@@ -690,10 +729,10 @@ fun RoutePlannerScreen(
         val effectiveIcon = if (addAsShapingPoint) MapPinCategory.SHAPING else selectedPointIcon
         val provisionalLabel = when {
             effectiveIcon != MapPinCategory.WAYPOINT && effectiveIcon != MapPinCategory.SHAPING ->
-                "${effectiveIcon.label(isSk)} $idx"
-            waypoints.isEmpty() -> if (isSk) "Štart" else "Start"
-            addAsShapingPoint -> "Shape $idx"
-            else -> "Stop $idx"
+                "${effectiveIcon.label(appLang)} $idx"
+            waypoints.isEmpty() -> appLang.pick("Start", "Štart", "เริ่มต้น")
+            addAsShapingPoint -> "${appLang.pick("Shape", "Tvar", "จุดดึง")} $idx"
+            else -> "${appLang.pick("Stop", "Bod", "จุดแวะ")} $idx"
         }
         val wpId = UUID.randomUUID().toString()
         val newWp = RouteWaypoint(
@@ -1091,14 +1130,20 @@ fun RoutePlannerScreen(
                             val currentPuzzle = puzzleState
                             val clickedRoute = routeOptions.firstOrNull { it.routeId == tappedRouteId }
                             if (currentPuzzle != null && clickedRoute != null) {
-                                val piece = RoutePuzzleEngine.extractPieceAtTap(
-                                    clickedRoute = clickedRoute,
-                                    referenceRoutes = currentPuzzle.sourceRoutes,
-                                    tapLat = lat,
-                                    tapLon = lon
-                                )
-                                if (piece != null) {
-                                    puzzleState = RoutePuzzleEngine.applyPiece(currentPuzzle, piece)
+                                puzzleWorkJob?.cancel()
+                                puzzleWorkJob = scope.launch {
+                                    val nextState = withContext(Dispatchers.Default) {
+                                        val piece = RoutePuzzleEngine.extractPieceAtTap(
+                                            clickedRoute = clickedRoute,
+                                            referenceRoutes = currentPuzzle.sourceRoutes,
+                                            tapLat = lat,
+                                            tapLon = lon
+                                        ) ?: return@withContext null
+                                        RoutePuzzleEngine.applyPiece(currentPuzzle, piece)
+                                    }
+                                    if (nextState != null && puzzleModeEnabled && puzzleState === currentPuzzle) {
+                                        puzzleState = nextState
+                                    }
                                 }
                             }
                         }
@@ -1414,7 +1459,7 @@ fun RoutePlannerScreen(
                             modifier = Modifier.heightIn(min = 48.dp),
                             label = {
                                 Text(
-                                    text = if (isSk) prof.labelSk else prof.labelEn,
+                                    text = prof.localizedLabel(appLang),
                                     fontSize = 11.sp
                                 )
                             }
@@ -1539,7 +1584,7 @@ fun RoutePlannerScreen(
                                                     }
                                                 }
                                             },
-                                            label = { Text(motoType.label(isSk), fontSize = 11.sp) }
+                                            label = { Text(motoType.localizedLabel(appLang), fontSize = 11.sp) }
                                         )
                                     }
                                 }
@@ -1571,7 +1616,7 @@ fun RoutePlannerScreen(
                                             )
                                         },
                                         label = {
-                                            Text(text = cat.label(isSk), fontSize = 11.sp)
+                                            Text(text = cat.label(appLang), fontSize = 11.sp)
                                         }
                                     )
                                 }
@@ -1662,31 +1707,58 @@ fun RoutePlannerScreen(
                     }
                 )
 
-                Button(
-                    onClick = { calculateRouteOptions() },
-                    enabled = waypoints.size >= 2 && !isCalculating,
-                    colors = ButtonDefaults.buttonColors(containerColor = RacingAmberPrimary),
-                    contentPadding = PaddingValues(vertical = 12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (isCalculating) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
-                    } else {
-                        Icon(Icons.Default.Route, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = tr("Calculate Route", "Vypočítať trasu", "คำนวณเส้นทาง"),
-                            fontWeight = FontWeight.Bold
-                        )
+                    Button(
+                        onClick = { calculateRouteOptions() },
+                        enabled = waypoints.size >= 2 && !isCalculating,
+                        colors = ButtonDefaults.buttonColors(containerColor = RacingAmberPrimary),
+                        contentPadding = PaddingValues(vertical = 12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                    ) {
+                        if (isCalculating) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
+                        } else {
+                            Icon(Icons.Default.Route, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = tr("Calculate Route", "Vypočítať trasu", "คำนวณเส้นทาง"),
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                    if (waypoints.size >= 2 && activeRoute == null && !isCalculating) {
+                        OutlinedButton(
+                            onClick = { showSaveDialog = true },
+                            border = BorderStroke(1.dp, TelemetryIceCyan),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Save,
+                                contentDescription = null,
+                                tint = TelemetryIceCyan,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = trRes(R.string.action_save),
+                                color = TelemetryIceCyan,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
 
                 // Computed Route Summary + Route Options + Terrain Breakdown + Elevation Profile
                 activeRoute?.let { route ->
                     val distKm = route.distanceMeters / 1000.0
-                    val durationText = formatPlannerDuration(route.durationSeconds)
+                    val durationText = formatPlannerDuration(route.durationSeconds, appLang)
                     val routeTitleForStyle = routeNameInput.ifBlank {
                         if (waypoints.size >= 2) "${waypoints.first().name} → ${waypoints.last().name}" else route.name
                     }
@@ -1743,7 +1815,7 @@ fun RoutePlannerScreen(
                                             shape = RoundedCornerShape(6.dp)
                                         ) {
                                             Text(
-                                                text = "${route.curveCount} ${if (isSk) "zákrut" else "curves"}",
+                                                text = "${route.curveCount} ${tr("curves", "zákrut", "โค้ง")}",
                                                 color = RacingAmberPrimary,
                                                 fontSize = 10.sp,
                                                 fontWeight = FontWeight.SemiBold,
@@ -1758,7 +1830,7 @@ fun RoutePlannerScreen(
                                             shape = RoundedCornerShape(6.dp)
                                         ) {
                                             Text(
-                                                text = "★ ${route.scenicPoiCount} ${if (isSk) "vyhliadky" else "viewpoints"}",
+                                                text = "★ ${route.scenicPoiCount} ${tr("viewpoints", "vyhliadky", "จุดชมวิว")}",
                                                 color = TelemetryIceCyan,
                                                 fontSize = 10.sp,
                                                 fontWeight = FontWeight.SemiBold,
@@ -1795,7 +1867,7 @@ fun RoutePlannerScreen(
                                         val existing = routeOptions.firstOrNull { it.styleCode.equals(style.code, ignoreCase = true) }
                                         val isSelectedStyle = !puzzleModeEnabled && route.styleCode.equals(style.code, ignoreCase = true)
                                         val isLoadingStyle = loadingExtraStyleCode == style.code
-                                        val chipLabel = if (isSk) style.labelSk else style.labelEn
+                                        val chipLabel = style.localizedLabel(appLang)
                                         Surface(
                                             onClick = {
                                                 puzzleModeEnabled = false
@@ -1822,7 +1894,11 @@ fun RoutePlannerScreen(
                                                                 computedRoute = newRoute
                                                             } else {
                                                                 snackbarHostState.showSnackbar(
-                                                                    styleRes.exceptionOrNull()?.message ?: "Routing error"
+                                                                    styleRes.exceptionOrNull()?.message ?: appLang.pick(
+                                                                        "Routing error",
+                                                                        "Chyba výpočtu trasy",
+                                                                        "เกิดข้อผิดพลาดในการคำนวณเส้นทาง"
+                                                                    )
                                                                 )
                                                             }
                                                         } finally {
@@ -1958,7 +2034,17 @@ fun RoutePlannerScreen(
                                                 }
                                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                                     OutlinedButton(
-                                                        onClick = { puzzleState = RoutePuzzleEngine.undoLastPiece(pState) },
+                                                        onClick = {
+                                                            puzzleWorkJob?.cancel()
+                                                            puzzleWorkJob = scope.launch {
+                                                                val undone = withContext(Dispatchers.Default) {
+                                                                    RoutePuzzleEngine.undoLastPiece(pState)
+                                                                }
+                                                                if (puzzleModeEnabled && puzzleState === pState) {
+                                                                    puzzleState = undone
+                                                                }
+                                                            }
+                                                        },
                                                         enabled = pState.pieces.isNotEmpty(),
                                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                                         modifier = Modifier.heightIn(min = 48.dp)
@@ -2016,10 +2102,8 @@ fun RoutePlannerScreen(
                                     routeOptions.forEach { option ->
                                         val isSelected = !puzzleModeEnabled && option.routeId == (selectedOptionId ?: route.routeId)
                                         val optDistKm = option.distanceMeters / 1000.0
-                                        val optDurationText = formatPlannerDuration(option.durationSeconds)
-                                        val optLabel = (if (isSk) option.optionLabelSk else option.optionLabelEn).ifBlank {
-                                            RoutingProfile.fromCode(option.profileCode).let { if (isSk) it.labelSk else it.labelEn }
-                                        }
+                                        val optDurationText = formatPlannerDuration(option.durationSeconds, appLang)
+                                        val optLabel = option.localizedOptionLabel(appLang)
                                         val breakdown = option.terrainBreakdown
                                         val isStrictRoad = (breakdown.hasData() &&
                                             breakdown.percent(RouteTerrainType.UNPAVED) == 0 &&
@@ -2135,7 +2219,7 @@ fun RoutePlannerScreen(
                                                                 shape = RoundedCornerShape(5.dp)
                                                             ) {
                                                                 Text(
-                                                                    text = "${option.curveCount} ${if (isSk) "zákrut" else "curves"}",
+                                                                    text = "${option.curveCount} ${tr("curves", "zákrut", "โค้ง")}",
                                                                     color = RacingAmberPrimary,
                                                                     fontSize = 9.sp,
                                                                     fontWeight = FontWeight.SemiBold,
@@ -2151,7 +2235,7 @@ fun RoutePlannerScreen(
                                                                 shape = RoundedCornerShape(5.dp)
                                                             ) {
                                                                 Text(
-                                                                    text = "★ ${option.scenicPoiCount} ${if (isSk) "vyhliadky" else "viewpoints"}",
+                                                                    text = "★ ${option.scenicPoiCount} ${tr("viewpoints", "vyhliadky", "จุดชมวิว")}",
                                                                     color = TelemetryIceCyan,
                                                                     fontSize = 9.sp,
                                                                     fontWeight = FontWeight.SemiBold,
@@ -2175,7 +2259,7 @@ fun RoutePlannerScreen(
                             if (routeOptions.isNotEmpty() || route.terrainBreakdown.hasData()) {
                                 TerrainLegendRow(
                                     breakdown = route.terrainBreakdown,
-                                    isSk = isSk,
+                                    appLang = appLang,
                                     modifier = Modifier.fillMaxWidth()
                                 )
                             }
@@ -2328,12 +2412,18 @@ fun RoutePlannerScreen(
                 waypoints = waypoints
             )
         val activeSaveRoute = baseSaveRoute.copy(
+            routeId = editingSavedRouteId ?: baseSaveRoute.routeId,
             name = routeNameInput.ifBlank { baseSaveRoute.name },
-            waypoints = waypoints
+            waypoints = waypoints,
+            encodedPolyline = if (baseSaveRoute.points.isNotEmpty()) {
+                PolylineCodec.encode(baseSaveRoute.points)
+            } else {
+                baseSaveRoute.encodedPolyline
+            }
         )
         SaveRouteSheetDialog(
             route = activeSaveRoute,
-            initialName = SavedRouteHelper.suggestDefaultRouteName(activeSaveRoute),
+            initialName = routeNameInput.ifBlank { SavedRouteHelper.suggestDefaultRouteName(activeSaveRoute) },
             initialNote = editingSavedRouteNote,
             existingSavedId = editingSavedRouteId,
             distanceUnit = settings.distanceUnit,
@@ -2353,6 +2443,9 @@ fun RoutePlannerScreen(
                 routeNameInput = finalRoute.name
                 routeNoteInput = finalNote
                 loadedRouteId = finalRoute.routeId
+                if (computedRoute != null && routeOptions.isEmpty()) {
+                    computedRoute = finalRoute
+                }
                 viewModel.savePlannedRoute(
                     route = finalRoute,
                     vehicleProfile = activeVehicle?.resolvedProfileType()?.code ?: "MOTO_ROAD",
@@ -2582,12 +2675,13 @@ private inline fun locClear(ids: Set<String>, clear: () -> Unit) {
 
 private fun buildHomeStartWaypoint(
     home: SavedWaypointEntity,
-    profileCode: String
+    profileCode: String,
+    defaultName: String = "Home"
 ): RouteWaypoint = RouteWaypoint(
     id = UUID.randomUUID().toString(),
     latitude = home.latitude,
     longitude = home.longitude,
-    name = home.name.ifBlank { "Home" },
+    name = home.name.ifBlank { defaultName },
     isShapingPoint = false,
     legProfileCode = profileCode,
     iconCategory = MapPinCategory.HOME.name
@@ -2632,7 +2726,7 @@ private fun TerrainBreakdownBar(
 @Composable
 private fun TerrainLegendRow(
     breakdown: TerrainBreakdown,
-    isSk: Boolean,
+    appLang: AppLang,
     modifier: Modifier = Modifier
 ) {
     Row(
@@ -2653,7 +2747,7 @@ private fun TerrainLegendRow(
                         .background(color, CircleShape)
                 )
                 Text(
-                    text = "${type.label(isSk)} $pct%",
+                    text = "${type.localizedLabel(appLang)} $pct%",
                     color = Color.LightGray,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Medium
@@ -2663,14 +2757,90 @@ private fun TerrainLegendRow(
     }
 }
 
-private fun formatPlannerDuration(durationSeconds: Long): String {
+private fun MotorbikeType.localizedLabel(appLang: AppLang): String = when (appLang) {
+    AppLang.EN -> labelEn
+    AppLang.SK -> labelSk
+    AppLang.TH -> when (this) {
+        MotorbikeType.ROAD_SPORT -> "ทางเรียบ / สปอร์ต"
+        MotorbikeType.TOURING -> "ทัวร์ริ่ง"
+        MotorbikeType.ADVENTURE -> "แอดเวนเจอร์"
+        MotorbikeType.ENDURO -> "ออฟโรด"
+        MotorbikeType.SCOOTER_URBAN -> "สกู๊ตเตอร์ / ในเมือง"
+    }
+}
+
+private fun RoutePreviewStyle.localizedLabel(appLang: AppLang): String = when (appLang) {
+    AppLang.EN -> labelEn
+    AppLang.SK -> labelSk
+    AppLang.TH -> when (this) {
+        RoutePreviewStyle.FASTEST -> "เร็วที่สุด"
+        RoutePreviewStyle.TOURING -> "ทัวร์ริ่งไหลลื่น"
+        RoutePreviewStyle.CURVY -> "ถนนโค้ง"
+        RoutePreviewStyle.EXTRA_CURVY -> "โค้งเยอะพิเศษ (ไกลขึ้น)"
+        RoutePreviewStyle.NICEST -> "วิวสวยที่สุด"
+        RoutePreviewStyle.NO_ENDURO -> "ไม่เข้าออฟโรด"
+        RoutePreviewStyle.NO_HIGHWAYS -> "เลี่ยงทางหลวง"
+        RoutePreviewStyle.ADVENTURE -> "แอดเวนเจอร์ผสม"
+        RoutePreviewStyle.GRAVEL_EXPLORER -> "สำรวจทางลูกรัง"
+        RoutePreviewStyle.MOSTLY_ENDURO -> "ออฟโรดเป็นหลัก"
+        RoutePreviewStyle.HARD_ENDURO -> "ออฟโรดโหด"
+    }
+}
+
+private fun RouteTerrainType.localizedLabel(appLang: AppLang): String = when (appLang) {
+    AppLang.EN -> labelEn
+    AppLang.SK -> labelSk
+    AppLang.TH -> when (this) {
+        RouteTerrainType.ROAD -> "ถนนสายหลัก"
+        RouteTerrainType.PAVED -> "ถนนสายรอง"
+        RouteTerrainType.UNPAVED -> "ถนนลูกรัง/ชนบท"
+        RouteTerrainType.ENDURO -> "เอนดูโร"
+    }
+}
+
+private fun ComputedRoute.localizedOptionLabel(appLang: AppLang): String = when (appLang) {
+    AppLang.SK -> optionLabelSk.ifBlank {
+        optionLabelEn.ifBlank { RoutingProfile.fromCode(profileCode).localizedLabel(AppLang.SK) }
+    }
+    AppLang.EN -> optionLabelEn.ifBlank {
+        RoutingProfile.fromCode(profileCode).localizedLabel(AppLang.EN)
+    }
+    AppLang.TH -> {
+        val style = RoutePreviewStyle.fromCode(styleCode)
+        when {
+            style != null && optionLabelEn.endsWith(" (Alt)") -> "${style.localizedLabel(AppLang.TH)} (ทางเลือก)"
+            style != null -> style.localizedLabel(AppLang.TH)
+            optionLabelEn == "Custom Mixed" -> "ผสมผสานกำหนดเอง"
+            optionLabelEn == "Direct (No Road)" -> "เส้นตรง (นอกถนน)"
+            optionLabelEn == "User Defined" -> "กำหนดเอง"
+            optionLabelEn == "No Tolls / Scenic" -> "เลี่ยงค่าผ่านทาง / วิวสวย"
+            optionLabelEn == "Fastest Route" -> "เส้นทางเร็วที่สุด"
+            optionLabelEn == "Alternative Route" -> "เส้นทางทางเลือก"
+            optionLabelEn.startsWith("Alternative ") -> "ทางเลือก ${optionLabelEn.removePrefix("Alternative ")}"
+            optionLabelEn.startsWith("Option ") -> "ตัวเลือก ${optionLabelEn.removePrefix("Option ")}"
+            else -> {
+                val matchedProfile = RoutingProfile.entries.firstOrNull { it.labelEn == optionLabelEn }
+                matchedProfile?.localizedLabel(AppLang.TH)
+                    ?: optionLabelEn.ifBlank { RoutingProfile.fromCode(profileCode).localizedLabel(AppLang.TH) }
+            }
+        }
+    }
+}
+
+private fun formatPlannerDuration(durationSeconds: Long, appLang: AppLang = AppLang.EN): String {
     val totalMin = (durationSeconds / 60L).coerceAtLeast(1L)
     return if (totalMin >= 60L) {
         val hours = totalMin / 60L
         val mins = totalMin % 60L
-        if (mins > 0L) "${hours}h ${mins}m" else "${hours}h"
+        when (appLang) {
+            AppLang.TH -> if (mins > 0L) "$hours ชม. $mins นาที" else "$hours ชม."
+            AppLang.EN, AppLang.SK -> if (mins > 0L) "${hours}h ${mins}m" else "${hours}h"
+        }
     } else {
-        "$totalMin min"
+        when (appLang) {
+            AppLang.TH -> "$totalMin นาที"
+            AppLang.EN, AppLang.SK -> "$totalMin min"
+        }
     }
 }
 

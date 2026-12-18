@@ -143,6 +143,12 @@ class MaintenanceTaskDeduplicationTest {
             trackPoints.removeAll { it.rideId == rideId }
         }
 
+        override suspend fun getZeroAvgSpeedFinishedRideIds(): List<Long> = emptyList()
+
+        override suspend fun deleteTrackPointsForRide(rideId: Long) {}
+
+        override suspend fun deleteCornerEventsForRide(rideId: Long) {}
+
         override suspend fun updateRideSessionDetails(rideId: Long, name: String?, notes: String?) {
             val idx = rideSessions.indexOfFirst { it.rideId == rideId }
             if (idx >= 0) {
@@ -176,6 +182,9 @@ class MaintenanceTaskDeduplicationTest {
 
         override suspend fun getTelemetryTrackPointsListForRide(rideId: Long): List<TelemetryTrackPointEntity> =
             trackPoints.filter { it.rideId == rideId }.sortedBy { it.timestampMs }
+
+        override suspend fun getTrackPointsInTimeRange(startMs: Long, endMs: Long): List<TelemetryTrackPointEntity> =
+            emptyList()
 
         override suspend fun insertMaintenanceTask(task: MaintenanceTaskEntity) {
             maintenanceTasks.removeAll { it.taskId == task.taskId && it.motorcycleId == task.motorcycleId }

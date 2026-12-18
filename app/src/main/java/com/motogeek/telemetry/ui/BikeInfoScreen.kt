@@ -72,8 +72,11 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                     pendingGuidedPlan = res.getOrNull()
                 } else {
                     snackbarHostState.showSnackbar(
-                        if (appLang == AppLang.SK) "Chyba analýzy JSON súboru: ${res.exceptionOrNull()?.message}"
-                        else "Failed to analyze JSON file: ${res.exceptionOrNull()?.message}"
+                        appLang.pick(
+                            "Failed to analyze JSON file: ${res.exceptionOrNull()?.message}",
+                            "Chyba analýzy JSON súboru: ${res.exceptionOrNull()?.message}",
+                            "วิเคราะห์ไฟล์ JSON ไม่สำเร็จ: ${res.exceptionOrNull()?.message}"
+                        )
                     )
                 }
             }
@@ -576,7 +579,16 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                                                 }
                                             }
                                         },
-                                        label = { Text(motoType.label(appLang == AppLang.SK), fontSize = 10.sp) }
+                                        label = {
+                                            val motoTypeLabel = when (motoType) {
+                                                MotorbikeType.ROAD_SPORT -> tr("Road / Sport", "Cestná / Šport", "ถนน / สปอร์ต")
+                                                MotorbikeType.TOURING -> tr("Touring", "Turistická", "ทัวริ่ง")
+                                                MotorbikeType.ADVENTURE -> tr("Adventure", "Adventure", "แอดเวนเจอร์")
+                                                MotorbikeType.ENDURO -> tr("OffRoad", "OffRoad", "ออฟโรด")
+                                                MotorbikeType.SCOOTER_URBAN -> tr("Scooter / Urban", "Skúter / Mesto", "สกู๊ตเตอร์ / ในเมือง")
+                                            }
+                                            Text(motoTypeLabel, fontSize = 10.sp)
+                                        }
                                     )
                                 }
                             }
@@ -722,7 +734,8 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                         Text(
                             text = tr(
                                 "No bolt torques found. Tap '+ TORQUE' to add one.",
-                                "Nenašli sa žiadne uťahovacie momenty. Ťuknite na '+ MOMENT' pre pridanie."
+                                "Nenašli sa žiadne uťahovacie momenty. Ťuknite na '+ MOMENT' pre pridanie.",
+                                "ไม่พบค่าแรงขันน็อต แตะ '+ แรงขัน' เพื่อเพิ่ม"
                             ),
                             color = Color.Gray,
                             fontSize = 12.sp,
@@ -767,7 +780,8 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                                                     snackbarHostState.showSnackbar(
                                                         appLang.pick(
                                                             "Removed custom torque: $localizedBoltName",
-                                                            "Odstránený vlastný moment: $localizedBoltName"
+                                                            "Odstránený vlastný moment: $localizedBoltName",
+                                                            "ลบค่าแรงขันที่กำหนดเองแล้ว: $localizedBoltName"
                                                         )
                                                     )
                                                 }
@@ -776,7 +790,7 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                                         ) {
                                             Icon(
                                                 Icons.Default.Close,
-                                                contentDescription = tr("Delete torque", "Odstrániť moment"),
+                                                contentDescription = tr("Delete torque", "Odstrániť moment", "ลบค่าแรงขัน"),
                                                 tint = Color.Gray,
                                                 modifier = Modifier.size(14.dp)
                                             )
@@ -817,10 +831,12 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                     Spacer(modifier = Modifier.height(8.dp))
                     val bikeTailoredEn = activeBike?.let { " tailored for ${it.year} ${it.make} ${it.model}" } ?: ""
                     val bikeTailoredSk = activeBike?.let { " prispôsobený pre ${it.year} ${it.make} ${it.model}" } ?: ""
+                    val bikeTailoredTh = activeBike?.let { " สำหรับรุ่น ${it.year} ${it.make} ${it.model}" } ?: ""
                     Text(
                         text = tr(
                             "Feed your motorcycle's PDF service manual or workshop book into ChatGPT, Claude, or Gemini using our Master Mechanic prompt$bikeTailoredEn. Copy the resulting JSON and paste it into KurveCounter to auto-populate all service schedules and bolt torques!",
-                            "Nahrajte PDF servisný manuál alebo dielenskú príručku do ChatGPT, Claude alebo Gemini s naším Master Mechanic promptom$bikeTailoredSk. Skopírujte výsledný JSON a vložte ho do KurveCounter na automatické vyplnenie servisných intervalov a momentov!"
+                            "Nahrajte PDF servisný manuál alebo dielenskú príručku do ChatGPT, Claude alebo Gemini s naším Master Mechanic promptom$bikeTailoredSk. Skopírujte výsledný JSON a vložte ho do KurveCounter na automatické vyplnenie servisných intervalov a momentov!",
+                            "นำคู่มือซ่อม PDF ของรถคุณไปใส่ใน ChatGPT, Claude หรือ Gemini พร้อมคำสั่ง Master Mechanic$bikeTailoredTh แล้วคัดลอก JSON ที่ได้มาวางใน KurveCounter เพื่อดึงตารางซ่อมบำรุงและค่าแรงขันน็อตอัตโนมัติ!"
                         ),
                         color = Color.LightGray,
                         fontSize = 12.sp,
@@ -954,42 +970,42 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                     val universalLabel = tr("Universal Motorcycle", "Univerzálny motocykel", "รถจักรยานยนต์ทั่วไป")
                     TemplateTile(
                         title = universalLabel,
-                        subtitle = tr("Standard 5000 km intervals, 4-stroke", "Štandardné intervaly 5000 km, 4-takt"),
+                        subtitle = tr("Standard 5000 km intervals, 4-stroke", "Štandardné intervaly 5000 km, 4-takt", "ระยะซ่อมมาตรฐาน 5,000 กม., เครื่องยนต์ 4 จังหวะ"),
                         onApply = { pendingTemplate = universalLabel to MotorcycleTemplateCatalog.universal }
                     )
                     TemplateTile(
                         title = "Yamaha MT-09 / Tracer 9",
-                        subtitle = tr("CP3 890cc • 10,000 km service • Factory torques", "CP3 890 cm³ • servis 10 000 km • Továrenské momenty"),
+                        subtitle = tr("CP3 890cc • 10,000 km service • Factory torques", "CP3 890 cm³ • servis 10 000 km • Továrenské momenty", "CP3 890cc • เช็กระยะ 10,000 กม. • ค่าแรงขันโรงงาน"),
                         onApply = { pendingTemplate = "Yamaha MT-09" to MotorcycleTemplateCatalog.mt09 }
                     )
                     TemplateTile(
                         title = "Honda CB650R / CBR650R",
-                        subtitle = tr("Inline-4 649cc • 12,000 km service intervals", "Radový 4-valec 649 cm³ • intervaly 12 000 km"),
+                        subtitle = tr("Inline-4 649cc • 12,000 km service intervals", "Radový 4-valec 649 cm³ • intervaly 12 000 km", "4 สูบเรียง 649cc • เช็กระยะทุก 12,000 กม."),
                         onApply = { pendingTemplate = "Honda CB650R" to MotorcycleTemplateCatalog.cb650r }
                     )
                     TemplateTile(
                         title = "BMW R1250GS Boxer",
-                        subtitle = tr("1254cc ShiftCam • Cardan shaft & valve checks", "1254 cm³ ShiftCam • Kardan a kontrola ventilov"),
+                        subtitle = tr("1254cc ShiftCam • Cardan shaft & valve checks", "1254 cm³ ShiftCam • Kardan a kontrola ventilov", "1254cc ShiftCam • ขับเพลาและเช็กวาล์ว"),
                         onApply = { pendingTemplate = "BMW R1250GS" to MotorcycleTemplateCatalog.r1250gs }
                     )
                     TemplateTile(
                         title = "KTM 890 Duke / Adventure",
-                        subtitle = tr("889cc Parallel-Twin • 15,000 km intervals & torques", "889 cm³ dvojvalec • intervaly 15 000 km a momenty"),
+                        subtitle = tr("889cc Parallel-Twin • 15,000 km intervals & torques", "889 cm³ dvojvalec • intervaly 15 000 km a momenty", "2 สูบเรียง 889cc • เช็กระยะ 15,000 กม. และค่าแรงขัน"),
                         onApply = { pendingTemplate = "KTM 890 Duke" to MotorcycleTemplateCatalog.ktm890 }
                     )
                     TemplateTile(
                         title = "Kawasaki Z900",
-                        subtitle = tr("948cc Inline-4 • 12,000 km intervals & torques", "948 cm³ radový 4-valec • intervaly 12 000 km a momenty"),
+                        subtitle = tr("948cc Inline-4 • 12,000 km intervals & torques", "948 cm³ radový 4-valec • intervaly 12 000 km a momenty", "4 สูบเรียง 948cc • เช็กระยะ 12,000 กม. และค่าแรงขัน"),
                         onApply = { pendingTemplate = "Kawasaki Z900" to MotorcycleTemplateCatalog.z900 }
                     )
                     TemplateTile(
-                        title = tr("OffRoad (Rally)", "OffRoad (Rally)"),
-                        subtitle = tr("Dual-Sport 690cc • OffRoad GPS azimuth corner filter", "OffRoad 690 cm³ • OffRoad GPS azimutový filter zákrut"),
+                        title = tr("OffRoad (Rally)", "OffRoad (Rally)", "ออฟโรด (แรลลี่)"),
+                        subtitle = tr("Dual-Sport 690cc • OffRoad GPS azimuth corner filter", "OffRoad 690 cm³ • OffRoad GPS azimutový filter zákrut", "Dual-Sport 690cc • ตัวกรองโค้ง OffRoad GPS"),
                         onApply = { pendingTemplate = "OffRoad" to MotorcycleTemplateCatalog.offroadEnduro }
                     )
                     TemplateTile(
-                        title = tr("Universal Car / Automobile", "Univerzálny osobný automobil"),
-                        subtitle = tr("Car profile (Lateral G, Timing Belt, Geometry, STK/EK)", "Auto profil (Bočné G, Rozvody, Geometria, STK/EK)"),
+                        title = tr("Universal Car / Automobile", "Univerzálny osobný automobil", "รถยนต์ทั่วไป"),
+                        subtitle = tr("Car profile (Lateral G, Timing Belt, Geometry, STK/EK)", "Auto profil (Bočné G, Rozvody, Geometria, STK/EK)", "โปรไฟล์รถยนต์ (แรง G ด้านข้าง, ไทม์มิ่ง, ศูนย์ล้อ, ตรวจสภาพ)"),
                         onApply = { pendingTemplate = "Passenger Car" to MotorcycleTemplateCatalog.carUniversal }
                     )
                 }
@@ -1023,7 +1039,7 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
             containerColor = TftSurfaceDark,
             title = {
                 Text(
-                    text = tr("Calibrate Odometer", "Kalibrovať počítadlo km"),
+                    text = tr("Calibrate Odometer", "Kalibrovať počítadlo km", "ปรับเทียบเลขไมล์"),
                     color = Color.White,
                     fontWeight = FontWeight.Bold
                 )
@@ -1033,7 +1049,8 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                     Text(
                         text = tr(
                             "Enter the current dashboard odometer reading for ${activeBike?.displayName}:",
-                            "Zadajte aktuálny stav počítadla km z prístrojovej dosky pre ${activeBike?.displayName}:"
+                            "Zadajte aktuálny stav počítadla km z prístrojovej dosky pre ${activeBike?.displayName}:",
+                            "กรอกเลขไมล์ปัจจุบันจากหน้าปัดของ ${activeBike?.displayName}:"
                         ),
                         color = Color.LightGray,
                         fontSize = 13.sp
@@ -1042,7 +1059,7 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                     OutlinedTextField(
                         value = calibrateOdoInput,
                         onValueChange = { calibrateOdoInput = it },
-                        label = { Text(tr("Dashboard Odometer (km)", "Stav počítadla (km)")) },
+                        label = { Text(tr("Dashboard Odometer (km)", "Stav počítadla (km)", "เลขไมล์หน้าปัด (km)")) },
                         isError = calibrateOdoInput.isNotBlank() && parsedKm == null,
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = RacingAmberPrimary,
@@ -1065,7 +1082,8 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                                 snackbarHostState.showSnackbar(
                                     appLang.pick(
                                         "Odometer calibrated to ${parsedKm.toInt()} km",
-                                        "Počítadlo nakalibrované na ${parsedKm.toInt()} km"
+                                        "Počítadlo nakalibrované na ${parsedKm.toInt()} km",
+                                        "ปรับเทียบเลขไมล์เป็น ${parsedKm.toInt()} km แล้ว"
                                     )
                                 )
                             }
@@ -1074,12 +1092,12 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                     enabled = parsedKm != null,
                     colors = ButtonDefaults.buttonColors(containerColor = RacingAmberPrimary)
                 ) {
-                    Text(tr("Calibrate", "Kalibrovať"), fontWeight = FontWeight.Bold)
+                    Text(tr("Calibrate", "Kalibrovať", "ปรับเทียบ"), fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showCalibrateOdoDialog = false }) {
-                    Text(tr("Cancel", "Zrušiť"), color = Color.Gray)
+                    Text(tr("Cancel", "Zrušiť", "ยกเลิก"), color = Color.Gray)
                 }
             }
         )
@@ -1089,18 +1107,20 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
         AlertDialog(
             onDismissRequest = { pendingTemplate = null },
             containerColor = TftSurfaceDark,
-            title = { Text(tr("Apply $label Template?", "Použiť šablónu $label?"), color = Color.White, fontWeight = FontWeight.Bold) },
+            title = { Text(tr("Apply $label Template?", "Použiť šablónu $label?", "ใช้เทมเพลต $label หรือไม่?"), color = Color.White, fontWeight = FontWeight.Bold) },
             text = {
                 Text(
                     text = if (activeBike != null) {
                         tr(
                             "Choose whether to apply $label factory specs & schedule to your active motorcycle (${activeBike?.displayName}) or add it as a new motorcycle in your garage.",
-                            "Vyberte, či chcete použiť továrenské údaje a servisný plán šablóny $label pre aktívnu motorku (${activeBike?.displayName}), alebo ju pridať ako novú motorku do garáže."
+                            "Vyberte, či chcete použiť továrenské údaje a servisný plán šablóny $label pre aktívnu motorku (${activeBike?.displayName}), alebo ju pridať ako novú motorku do garáže.",
+                            "เลือกว่าจะนำสเปคโรงงานและตารางซ่อมของ $label ไปใช้กับรถคันปัจจุบัน (${activeBike?.displayName}) หรือเพิ่มเป็นรถคันใหม่ในโรงรถ"
                         )
                     } else {
                         tr(
                             "Add $label with factory specs, torques, and maintenance schedule to your garage?",
-                            "Pridať $label s továrenskými údajmi, momentmi a servisným plánom do garáže?"
+                            "Pridať $label s továrensými údajmi, momentmi a servisným plánom do garáže?",
+                            "เพิ่ม $label พร้อมสเปคโรงงาน ค่าแรงขัน และตารางซ่อมบำรุงลงในโรงรถหรือไม่?"
                         )
                     },
                     color = Color.LightGray,
@@ -1118,7 +1138,8 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                                     snackbarHostState.showSnackbar(
                                         appLang.pick(
                                             "Applied $label specs & schedule to ${activeBike?.displayName}!",
-                                            "Údaje a plán šablóny $label použité pre ${activeBike?.displayName}!"
+                                            "Údaje a plán šablóny $label použité pre ${activeBike?.displayName}!",
+                                            "นำสเปคและตารางซ่อมของ $label ไปใช้กับ ${activeBike?.displayName} แล้ว!"
                                         )
                                     )
                                 }
@@ -1126,7 +1147,7 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                             colors = ButtonDefaults.buttonColors(containerColor = RacingAmberPrimary),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(tr("Update Active Bike (${activeBike?.displayName})", "Aktualizovať aktívnu (${activeBike?.displayName})"), fontWeight = FontWeight.Bold)
+                            Text(tr("Update Active Bike (${activeBike?.displayName})", "Aktualizovať aktívnu (${activeBike?.displayName})", "อัปเดตรถปัจจุบัน (${activeBike?.displayName})"), fontWeight = FontWeight.Bold)
                         }
                     }
                     OutlinedButton(
@@ -1137,7 +1158,8 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                                 snackbarHostState.showSnackbar(
                                     appLang.pick(
                                         "Added $label as a new motorcycle!",
-                                        "Motorka $label bola pridaná ako nová!"
+                                        "Motorka $label bola pridaná ako nová!",
+                                        "เพิ่ม $label เป็นรถคันใหม่เรียบร้อยแล้ว!"
                                     )
                                 )
                             }
@@ -1145,13 +1167,13 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                         border = BorderStroke(1.dp, TelemetryIceCyan),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(tr("Add as New Motorcycle", "Pridať ako novú motorku"), color = TelemetryIceCyan, fontWeight = FontWeight.Bold)
+                        Text(tr("Add as New Motorcycle", "Pridať ako novú motorku", "เพิ่มเป็นรถคันใหม่"), color = TelemetryIceCyan, fontWeight = FontWeight.Bold)
                     }
                 }
             },
             dismissButton = {
                 TextButton(onClick = { pendingTemplate = null }) {
-                    Text(tr("Cancel", "Zrušiť"), color = Color.Gray)
+                    Text(tr("Cancel", "Zrušiť", "ยกเลิก"), color = Color.Gray)
                 }
             }
         )
@@ -1161,13 +1183,14 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
         AlertDialog(
             onDismissRequest = { showPasteDialog = false },
             containerColor = TftSurfaceDark,
-            title = { Text(tr("Paste AI JSON / Schedule", "Vložiť AI JSON / Plán"), color = Color.White, fontWeight = FontWeight.Bold) },
+            title = { Text(tr("Paste AI JSON / Schedule", "Vložiť AI JSON / Plán", "วาง AI JSON / ตารางซ่อม"), color = Color.White, fontWeight = FontWeight.Bold) },
             text = {
                 Column {
                     Text(
                         text = tr(
                             "Paste the JSON output produced by the LLM from your service manual:",
-                            "Vložte JSON výstup vygenerovaný AI z vášho servisného manuálu:"
+                            "Vložte JSON výstup vygenerovaný AI z vášho servisného manuálu:",
+                            "วางผลลัพธ์ JSON ที่ AI สร้างจากคู่มือซ่อมของคุณ:"
                         ),
                         color = Color.LightGray,
                         fontSize = 12.sp
@@ -1207,18 +1230,20 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                                 if (res.isSuccess) {
                                     val s = res.getOrNull()
                                     snackbarHostState.showSnackbar(
-                                        if (appLang == AppLang.SK)
-                                            "Úspešne naimportované! ${s?.motorcyclesImported ?: 0} motocyklov, ${s?.tasksImported ?: 0} úloh."
-                                        else
-                                            "Successfully imported! ${s?.motorcyclesImported ?: 0} bikes, ${s?.tasksImported ?: 0} tasks."
+                                        appLang.pick(
+                                            "Successfully imported! ${s?.motorcyclesImported ?: 0} bikes, ${s?.tasksImported ?: 0} tasks.",
+                                            "Úspešne naimportované! ${s?.motorcyclesImported ?: 0} motocyklov, ${s?.tasksImported ?: 0} úloh.",
+                                            "นำเข้าสำเร็จ! ${s?.motorcyclesImported ?: 0} คัน, ${s?.tasksImported ?: 0} รายการ"
+                                        )
                                     )
                                     showPasteDialog = false
                                 } else {
                                     snackbarHostState.showSnackbar(
-                                        if (appLang == AppLang.SK)
-                                            "Spracovanie zlyhalo: ${res.exceptionOrNull()?.message}"
-                                        else
-                                            "Parsing Failed: ${res.exceptionOrNull()?.message}"
+                                        appLang.pick(
+                                            "Parsing Failed: ${res.exceptionOrNull()?.message}",
+                                            "Spracovanie zlyhalo: ${res.exceptionOrNull()?.message}",
+                                            "ประมวลผลไม่สำเร็จ: ${res.exceptionOrNull()?.message}"
+                                        )
                                     )
                                 }
                             }
@@ -1226,11 +1251,11 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = RacingAmberPrimary)
                 ) {
-                    Text(tr("Import JSON", "Importovať JSON"), fontWeight = FontWeight.Bold)
+                    Text(tr("Import JSON", "Importovať JSON", "นำเข้า JSON"), fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showPasteDialog = false }) { Text(tr("Cancel", "Zrušiť"), color = Color.Gray) }
+                TextButton(onClick = { showPasteDialog = false }) { Text(tr("Cancel", "Zrušiť", "ยกเลิก"), color = Color.Gray) }
             }
         )
     }
@@ -1254,17 +1279,19 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                     if (result.isSuccess) {
                         val s = result.getOrNull()
                         snackbarHostState.showSnackbar(
-                            if (appLang == AppLang.SK)
-                                "Import dokončený: ${s?.motorcyclesImported ?: 0} motocyklov, ${s?.tasksImported ?: 0} úloh, ${s?.logsImported ?: 0} servisov, ${s?.fuelLogsImported ?: 0} tankovaní, ${s?.ridesImported ?: 0} jázd."
-                            else
-                                "Import Successful! ${s?.motorcyclesImported ?: 0} bikes, ${s?.tasksImported ?: 0} tasks, ${s?.logsImported ?: 0} service logs, ${s?.fuelLogsImported ?: 0} fuel logs, ${s?.ridesImported ?: 0} rides."
+                            appLang.pick(
+                                "Import Successful! ${s?.motorcyclesImported ?: 0} bikes, ${s?.tasksImported ?: 0} tasks, ${s?.logsImported ?: 0} service logs, ${s?.fuelLogsImported ?: 0} fuel logs, ${s?.ridesImported ?: 0} rides.",
+                                "Import dokončený: ${s?.motorcyclesImported ?: 0} motocyklov, ${s?.tasksImported ?: 0} úloh, ${s?.logsImported ?: 0} servisov, ${s?.fuelLogsImported ?: 0} tankovaní, ${s?.ridesImported ?: 0} jázd.",
+                                "นำเข้าเสร็จสิ้น: ${s?.motorcyclesImported ?: 0} คัน, ${s?.tasksImported ?: 0} รายการซ่อม, ${s?.logsImported ?: 0} ประวัติซ่อม, ${s?.fuelLogsImported ?: 0} เติมน้ำมัน, ${s?.ridesImported ?: 0} ทริป"
+                            )
                         )
                     } else {
                         snackbarHostState.showSnackbar(
-                            if (appLang == AppLang.SK)
-                                "Chyba importu: ${result.exceptionOrNull()?.message}"
-                            else
-                                "Import Error: ${result.exceptionOrNull()?.message}"
+                            appLang.pick(
+                                "Import Error: ${result.exceptionOrNull()?.message}",
+                                "Chyba importu: ${result.exceptionOrNull()?.message}",
+                                "ข้อผิดพลาดการนำเข้า: ${result.exceptionOrNull()?.message}"
+                            )
                         )
                     }
                 }
@@ -1276,12 +1303,13 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
         AlertDialog(
             onDismissRequest = { showDeleteBikeConfirm = false },
             containerColor = TftSurfaceDark,
-            title = { Text(tr("Delete ${activeBike?.displayName}?", "Vymazať ${activeBike?.displayName}?"), color = Color.White, fontWeight = FontWeight.Bold) },
+            title = { Text(tr("Delete ${activeBike?.displayName}?", "Vymazať ${activeBike?.displayName}?", "ลบ ${activeBike?.displayName} หรือไม่?"), color = Color.White, fontWeight = FontWeight.Bold) },
             text = {
                 Text(
                     tr(
                         "This will permanently delete ${activeBike?.displayName} and its associated logs. Your other motorcycles will remain untouched.",
-                        "Týmto natrvalo vymažete motorku ${activeBike?.displayName} a jej záznamy. Ostatné motocykle zostanú nedotknuté."
+                        "Týmto natrvalo vymažete motorku ${activeBike?.displayName} a jej záznamy. Ostatné motocykle zostanú nedotknuté.",
+                        "การดำเนินการนี้จะลบ ${activeBike?.displayName} และประวัติทั้งหมดอย่างถาวร รถคันอื่นของคุณจะไม่ได้รับผลกระทบ"
                     ),
                     color = Color.LightGray,
                     fontSize = 13.sp
@@ -1296,12 +1324,12 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = RedlineCrimson)
                 ) {
-                    Text(tr("Delete Motorcycle", "Vymazať motorku"), fontWeight = FontWeight.Bold)
+                    Text(tr("Delete Motorcycle", "Vymazať motorku", "ลบรถจักรยานยนต์"), fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showDeleteBikeConfirm = false }) {
-                    Text(tr("Cancel", "Zrušiť"), color = Color.Gray)
+                    Text(tr("Cancel", "Zrušiť", "ยกเลิก"), color = Color.Gray)
                 }
             }
         )
@@ -1320,7 +1348,8 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                     snackbarHostState.showSnackbar(
                         appLang.pick(
                             "Technical & fluid specifications updated!",
-                            "Technické a prevádzkové špecifikácie aktualizované!"
+                            "Technické a prevádzkové špecifikácie aktualizované!",
+                            "อัปเดตข้อมูลสเปคและของเหลวแล้ว!"
                         )
                     )
                 }
@@ -1342,7 +1371,8 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                     snackbarHostState.showSnackbar(
                         appLang.pick(
                             "Added torque spec: ${localizeTorqueName(boltName, appLang.code)} = ${torqueNm.toInt()} Nm",
-                            "Pridaný uťahovací moment: ${localizeTorqueName(boltName, appLang.code)} = ${torqueNm.toInt()} Nm"
+                            "Pridaný uťahovací moment: ${localizeTorqueName(boltName, appLang.code)} = ${torqueNm.toInt()} Nm",
+                            "เพิ่มค่าแรงขันแล้ว: ${localizeTorqueName(boltName, appLang.code)} = ${torqueNm.toInt()} Nm"
                         )
                     )
                     showAddTorqueDialog = false
@@ -1410,7 +1440,7 @@ private fun EditTechnicalSpecsDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = TftSurfaceDark,
-        title = { Text(tr("Edit Fluid & Workshop Specs", "Upraviť náplne a dielenské údaje"), color = Color.White, fontWeight = FontWeight.Bold) },
+        title = { Text(tr("Edit Fluid & Workshop Specs", "Upraviť náplne a dielenské údaje", "แก้ไขสเปคของเหลวและข้อมูลซ่อม"), color = Color.White, fontWeight = FontWeight.Bold) },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -1420,7 +1450,7 @@ private fun EditTechnicalSpecsDialog(
                     OutlinedTextField(
                         value = oilCap,
                         onValueChange = { oilCap = it },
-                        label = { Text(tr("Oil w/ Filter (L)", "Olej s filtrom (L)")) },
+                        label = { Text(tr("Oil w/ Filter (L)", "Olej s filtrom (L)", "น้ำมันเครื่องพร้อมกรอง (L)")) },
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = RacingAmberPrimary,
                             unfocusedBorderColor = TitaniumBorder,
@@ -1432,7 +1462,7 @@ private fun EditTechnicalSpecsDialog(
                     OutlinedTextField(
                         value = oilVisc,
                         onValueChange = { oilVisc = it },
-                        label = { Text(tr("Oil Viscosity", "Viskozita oleja")) },
+                        label = { Text(tr("Oil Viscosity", "Viskozita oleja", "ความหนืดน้ำมันเครื่อง")) },
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = RacingAmberPrimary,
                             unfocusedBorderColor = TitaniumBorder,
@@ -1446,7 +1476,7 @@ private fun EditTechnicalSpecsDialog(
                     OutlinedTextField(
                         value = coolantCap,
                         onValueChange = { coolantCap = it },
-                        label = { Text(tr("Coolant (L)", "Chladiaca (L)")) },
+                        label = { Text(tr("Coolant (L)", "Chladiaca (L)", "น้ำยาหล่อเย็น (L)")) },
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = RacingAmberPrimary,
                             unfocusedBorderColor = TitaniumBorder,
@@ -1458,7 +1488,7 @@ private fun EditTechnicalSpecsDialog(
                     OutlinedTextField(
                         value = brakeFluid,
                         onValueChange = { brakeFluid = it },
-                        label = { Text(tr("Brake Fluid", "Brzdová kvapalina")) },
+                        label = { Text(tr("Brake Fluid", "Brzdová kvapalina", "น้ำมันเบรก")) },
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = RacingAmberPrimary,
                             unfocusedBorderColor = TitaniumBorder,
@@ -1474,8 +1504,8 @@ private fun EditTechnicalSpecsDialog(
                         onValueChange = { frontPressure = it },
                         label = {
                             Text(
-                                if (useBarUnits) tr("Front Tire (BAR)", "Predná pneu (BAR)")
-                                else tr("Front Tire (PSI)", "Predná pneu (PSI)")
+                                if (useBarUnits) tr("Front Tire (BAR)", "Predná pneu (BAR)", "ลมยางหน้า (BAR)")
+                                else tr("Front Tire (PSI)", "Predná pneu (PSI)", "ลมยางหน้า (PSI)")
                             )
                         },
                         colors = OutlinedTextFieldDefaults.colors(
@@ -1491,8 +1521,8 @@ private fun EditTechnicalSpecsDialog(
                         onValueChange = { rearPressure = it },
                         label = {
                             Text(
-                                if (useBarUnits) tr("Rear Tire (BAR)", "Zadná pneu (BAR)")
-                                else tr("Rear Tire (PSI)", "Zadná pneu (PSI)")
+                                if (useBarUnits) tr("Rear Tire (BAR)", "Zadná pneu (BAR)", "ลมยางหลัง (BAR)")
+                                else tr("Rear Tire (PSI)", "Zadná pneu (PSI)", "ลมยางหลัง (PSI)")
                             )
                         },
                         colors = OutlinedTextFieldDefaults.colors(
@@ -1508,7 +1538,7 @@ private fun EditTechnicalSpecsDialog(
                     OutlinedTextField(
                         value = chainSlack,
                         onValueChange = { chainSlack = it },
-                        label = { Text(tr("Chain Slack (mm)", "Vôľa reťaze (mm)")) },
+                        label = { Text(tr("Chain Slack (mm)", "Vôľa reťaze (mm)", "ระยะหย่อนโซ่ (mm)")) },
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = RacingAmberPrimary,
                             unfocusedBorderColor = TitaniumBorder,
@@ -1520,7 +1550,7 @@ private fun EditTechnicalSpecsDialog(
                     OutlinedTextField(
                         value = sparkPlug,
                         onValueChange = { sparkPlug = it },
-                        label = { Text(tr("Spark Plug Model", "Model sviečky")) },
+                        label = { Text(tr("Spark Plug Model", "Model sviečky", "รุ่นหัวเทียน")) },
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = RacingAmberPrimary,
                             unfocusedBorderColor = TitaniumBorder,
@@ -1534,7 +1564,7 @@ private fun EditTechnicalSpecsDialog(
                     OutlinedTextField(
                         value = valveIntake,
                         onValueChange = { valveIntake = it },
-                        label = { Text(tr("Intake Valve (mm)", "Sací ventil (mm)")) },
+                        label = { Text(tr("Intake Valve (mm)", "Sací ventil (mm)", "วาล์วไอดี (mm)")) },
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = RacingAmberPrimary,
                             unfocusedBorderColor = TitaniumBorder,
@@ -1546,7 +1576,7 @@ private fun EditTechnicalSpecsDialog(
                     OutlinedTextField(
                         value = valveExhaust,
                         onValueChange = { valveExhaust = it },
-                        label = { Text(tr("Exhaust Valve (mm)", "Výfukový ventil (mm)")) },
+                        label = { Text(tr("Exhaust Valve (mm)", "Výfukový ventil (mm)", "วาล์วไอเสีย (mm)")) },
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = RacingAmberPrimary,
                             unfocusedBorderColor = TitaniumBorder,
@@ -1584,11 +1614,11 @@ private fun EditTechnicalSpecsDialog(
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = RacingAmberPrimary)
             ) {
-                Text(tr("Save Specs", "Uložiť údaje"), fontWeight = FontWeight.Bold)
+                Text(tr("Save Specs", "Uložiť údaje", "บันทึกสเปค"), fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(tr("Cancel", "Zrušiť"), color = Color.Gray) }
+            TextButton(onClick = onDismiss) { Text(tr("Cancel", "Zrušiť", "ยกเลิก"), color = Color.Gray) }
         }
     )
 }
@@ -1604,13 +1634,13 @@ private fun QuickAddTorqueDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = TftSurfaceDark,
-        title = { Text(tr("Quick Add Torque Spec", "Rýchle pridanie momentu"), color = Color.White, fontWeight = FontWeight.Bold) },
+        title = { Text(tr("Quick Add Torque Spec", "Rýchle pridanie momentu", "เพิ่มค่าแรงขันด่วน"), color = Color.White, fontWeight = FontWeight.Bold) },
         text = {
             Column {
                 OutlinedTextField(
                     value = boltName,
                     onValueChange = { boltName = it },
-                    label = { Text(tr("Bolt / Fastener Name (e.g. Front Axle Pinch)", "Názov skrutky / matice (napr. Predná os)")) },
+                    label = { Text(tr("Bolt / Fastener Name (e.g. Front Axle Pinch)", "Názov skrutky / matice (napr. Predná os)", "ชื่อน็อต / จุดยึด (เช่น น็อตยึดแกนล้อหน้า)")) },
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = RacingAmberPrimary,
                         unfocusedBorderColor = TitaniumBorder,
@@ -1623,7 +1653,7 @@ private fun QuickAddTorqueDialog(
                 OutlinedTextField(
                     value = torqueNmText,
                     onValueChange = { torqueNmText = it },
-                    label = { Text(tr("Torque in Nm (e.g. 23)", "Moment v Nm (napr. 23)")) },
+                    label = { Text(tr("Torque in Nm (e.g. 23)", "Moment v Nm (napr. 23)", "ค่าแรงขัน Nm (เช่น 23)")) },
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = RacingAmberPrimary,
                         unfocusedBorderColor = TitaniumBorder,
@@ -1644,11 +1674,11 @@ private fun QuickAddTorqueDialog(
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = RacingAmberPrimary)
             ) {
-                Text(tr("Add Torque", "Pridať moment"), fontWeight = FontWeight.Bold)
+                Text(tr("Add Torque", "Pridať moment", "เพิ่มแรงขัน"), fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(tr("Cancel", "Zrušiť"), color = Color.Gray) }
+            TextButton(onClick = onDismiss) { Text(tr("Cancel", "Zrušiť", "ยกเลิก"), color = Color.Gray) }
         }
     )
 }

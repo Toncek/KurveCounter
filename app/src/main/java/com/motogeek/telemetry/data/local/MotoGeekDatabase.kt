@@ -4,9 +4,9 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
-
-import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
+import com.motogeek.telemetry.BuildConfig
 
 @Database(
     entities = [
@@ -25,11 +25,15 @@ import androidx.room.migration.Migration
         PlannedRouteEntity::class,
         SavedWaypointEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = true
 )
 abstract class MotoGeekDatabase : RoomDatabase() {
     abstract fun motoGeekDao(): MotoGeekDao
+
+    fun checkpointForPowerLoss() {
+        openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() }
+    }
 
     companion object {
         @Volatile
@@ -46,6 +50,26 @@ abstract class MotoGeekDatabase : RoomDatabase() {
                 }
             }
             return false
+        }
+
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                if (!hasColumn(db, "telemetry_track_points", "engineRpm")) {
+                    db.execSQL("ALTER TABLE telemetry_track_points ADD COLUMN engineRpm INTEGER")
+                }
+                if (!hasColumn(db, "telemetry_track_points", "throttlePct")) {
+                    db.execSQL("ALTER TABLE telemetry_track_points ADD COLUMN throttlePct REAL")
+                }
+                if (!hasColumn(db, "telemetry_track_points", "coolantTempC")) {
+                    db.execSQL("ALTER TABLE telemetry_track_points ADD COLUMN coolantTempC REAL")
+                }
+                if (!hasColumn(db, "telemetry_track_points", "estimatedGear")) {
+                    db.execSQL("ALTER TABLE telemetry_track_points ADD COLUMN estimatedGear TEXT")
+                }
+                if (!hasColumn(db, "telemetry_track_points", "batteryVoltageV")) {
+                    db.execSQL("ALTER TABLE telemetry_track_points ADD COLUMN batteryVoltageV REAL")
+                }
+            }
         }
 
         val MIGRATION_3_4 = object : Migration(3, 4) {
@@ -124,13 +148,21 @@ abstract class MotoGeekDatabase : RoomDatabase() {
 
         fun getDatabase(context: Context): MotoGeekDatabase {
             return INSTANCE ?: synchronized(this) {
-                val instance = Room.databaseBuilder(
+                val builder = Room.databaseBuilder(
                     context.applicationContext,
                     MotoGeekDatabase::class.java,
                     "motogeek_database"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
-                    .build()
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                if (BuildConfig.IS_DVR_LAUNCHER) {
+                    builder.addCallback(object : Callback() {
+                        override fun onOpen(db: SupportSQLiteDatabase) {
+                            super.onOpen(db)
+                            db.query("PRAGMA synchronous = FULL").use { it.moveToFirst() }
+                        }
+                    })
+                }
+                val instance = builder.build()
                 INSTANCE = instance
                 instance
             }

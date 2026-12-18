@@ -295,7 +295,6 @@ fun PlannerItineraryCard(
     if (waypoints.isEmpty()) return
 
     val lang = LocalAppLang.current
-    val isSk = lang == AppLang.SK
     val haptic = LocalHapticFeedback.current
     val isRoundTrip = PlannerWaypointHelper.isRoundTrip(waypoints)
 
@@ -484,7 +483,7 @@ fun PlannerItineraryCard(
                     ) {
                         Icon(
                             imageVector = pinCat.composeIcon(),
-                            contentDescription = pinCat.label(isSk),
+                            contentDescription = pinCat.label(lang),
                             tint = badgeColor,
                             modifier = Modifier.size(15.dp)
                         )
@@ -508,7 +507,7 @@ fun PlannerItineraryCard(
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Text(
-                                text = "${idx + 1}. ${wp.name.ifBlank { pinCat.label(isSk) }}",
+                                text = "${idx + 1}. ${wp.name.ifBlank { pinCat.label(lang) }}",
                                 color = Color.White,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -574,7 +573,7 @@ fun PlannerItineraryCard(
                                     DropdownMenuItem(
                                         text = {
                                             Text(
-                                                text = if (isSk) prof.labelSk else prof.labelEn,
+                                                text = prof.localizedLabel(lang),
                                                 fontSize = 12.sp
                                             )
                                         },
@@ -717,7 +716,6 @@ fun AddBetweenStopSheet(
     onDismiss: () -> Unit
 ) {
     val lang = LocalAppLang.current
-    val isSk = lang == AppLang.SK
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(
@@ -889,14 +887,14 @@ fun AddBetweenStopSheet(
                                 ) {
                                     Icon(
                                         imageVector = pinCat.composeIcon(),
-                                        contentDescription = pinCat.label(isSk),
+                                        contentDescription = pinCat.label(lang),
                                         tint = catColor,
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = poi.formattedBilingualName().ifBlank { pinCat.label(isSk) },
+                                        text = poi.formattedBilingualName().ifBlank { pinCat.label(lang) },
                                         color = Color.White,
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 13.sp,
@@ -1229,41 +1227,20 @@ private fun shortProfileCode(code: String): String = when (RoutingProfile.fromCo
     RoutingProfile.CAR_SHORTEST -> "CAR"
 }
 
-private fun localizedPinLabel(cat: MapPinCategory, lang: AppLang): String = when (lang) {
-    AppLang.SK -> cat.labelSk
-    AppLang.EN -> cat.labelEn
-    AppLang.TH -> when (cat) {
-        MapPinCategory.CAFE -> "คาเฟ่"
-        MapPinCategory.FUEL -> "ปั๊มน้ำมัน"
-        MapPinCategory.VIEWPOINT -> "จุดชมวิว"
-        MapPinCategory.SIGHTS -> "สถานที่ท่องเที่ยว"
-        MapPinCategory.RESTAURANT -> "อาหาร"
-        MapPinCategory.HOTEL -> "โรงแรม"
-        MapPinCategory.MOTO_SHOP -> "ร้านซ่อมมอเตอร์ไซค์"
-        MapPinCategory.PARKING -> "ที่จอดรถ"
-        MapPinCategory.HOSPITAL -> "โรงพยาบาล"
-        MapPinCategory.START -> "จุดเริ่มต้น"
-        MapPinCategory.FINISH -> "จุดหมาย"
-        MapPinCategory.WAYPOINT -> "จุดแวะ"
-        MapPinCategory.SHAPING -> "จุดดึงเส้นทาง"
-        MapPinCategory.HOME -> "บ้าน"
-        MapPinCategory.FAVORITE -> "รายการโปรด"
-        MapPinCategory.GENERIC_PIN -> "หมุด"
+internal fun RoutingProfile.localizedLabel(lang: AppLang): String = when (lang) {
+    AppLang.EN -> labelEn
+    AppLang.SK -> labelSk
+    AppLang.TH -> when (this) {
+        RoutingProfile.MOTO_TWISTY -> "ถนนโค้งมอเตอร์ไซค์"
+        RoutingProfile.MOTO_FAST -> "ทางด่วน / ทัวร์ริ่ง"
+        RoutingProfile.OFFROAD_ENDURO -> "ออฟโรด / ทางลูกรัง"
+        RoutingProfile.BICYCLE_TREKKING -> "ขี่ชิล / จักรยาน / เทรล"
+        RoutingProfile.SHORTEST -> "สั้นที่สุด (BRouter ออฟไลน์)"
+        RoutingProfile.CAR_FASTEST -> "รถยนต์ (เร็วสุด / ทางหลวง)"
+        RoutingProfile.CAR_SHORTEST -> "รถยนต์ (เลี่ยงค่าผ่านทาง / วิวสวย)"
     }
 }
 
-private fun localizedOsmCategoryLabel(cat: OsmPoiCategory, lang: AppLang): String = when (lang) {
-    AppLang.SK -> cat.labelSk
-    AppLang.EN -> cat.labelEn
-    AppLang.TH -> when (cat) {
-        OsmPoiCategory.FUEL -> "ปั๊มน้ำมัน"
-        OsmPoiCategory.CAFE -> "คาเฟ่"
-        OsmPoiCategory.RESTAURANT -> "อาหาร"
-        OsmPoiCategory.HOTEL -> "โรงแรม"
-        OsmPoiCategory.VIEWPOINT -> "จุดชมวิว"
-        OsmPoiCategory.SIGHTS -> "สถานที่ท่องเที่ยว"
-        OsmPoiCategory.MOTO_SHOP -> "ร้านมอเตอร์ไซค์"
-        OsmPoiCategory.PARKING -> "ที่จอดรถ"
-        OsmPoiCategory.HOSPITAL -> "โรงพยาบาล"
-    }
-}
+private fun localizedPinLabel(cat: MapPinCategory, lang: AppLang): String = cat.label(lang)
+
+private fun localizedOsmCategoryLabel(cat: OsmPoiCategory, lang: AppLang): String = cat.label(lang)

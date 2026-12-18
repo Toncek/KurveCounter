@@ -27,6 +27,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import com.motogeek.telemetry.domain.poi.OsmPoiCategory
 import com.motogeek.telemetry.domain.poi.PoiResultItem
 import com.motogeek.telemetry.domain.routing.RouteWaypoint
+import com.motogeek.telemetry.ui.theme.AppLang
 import org.maplibre.android.maps.Style
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -38,26 +39,29 @@ enum class MapPinCategory(
     val iconId: String,
     val badgeColorHex: String,
     val labelEn: String,
-    val labelSk: String
+    val labelSk: String,
+    val labelTh: String
 ) {
-    CAFE("kurve-pin-cafe", "#8D4E2A", "Coffee", "Káva"),
-    FUEL("kurve-pin-fuel", "#E53935", "Fuel", "Palivo"),
-    VIEWPOINT("kurve-pin-viewpoint", "#0097A7", "Viewpoint", "Vyhliadka"),
-    SIGHTS("kurve-pin-sights", "#7B1FA2", "Sights", "Pamiatky"),
-    RESTAURANT("kurve-pin-restaurant", "#FB8C00", "Food", "Jedlo"),
-    HOTEL("kurve-pin-hotel", "#3949AB", "Hotel", "Hotel"),
-    MOTO_SHOP("kurve-pin-moto", "#8E24AA", "Moto / Service", "Moto / Servis"),
-    PARKING("kurve-pin-parking", "#1E88E5", "Parking", "Parkovanie"),
-    HOSPITAL("kurve-pin-hospital", "#C62828", "Medical", "Nemocnica"),
-    START("kurve-pin-start", "#00C853", "Start", "Štart"),
-    FINISH("kurve-pin-finish", "#D50000", "Finish", "Cieľ"),
-    WAYPOINT("kurve-pin-waypoint", "#FF9100", "Waypoint", "Bod trasy"),
-    SHAPING("kurve-pin-shaping", "#00E5FF", "Shaping", "Tvarovací"),
-    HOME("kurve-pin-home", "#00BFA5", "Home", "Domov"),
-    FAVORITE("kurve-pin-favorite", "#FFB300", "Favorite", "Obľúbené"),
-    GENERIC_PIN("kurve-pin-generic", "#FF1744", "Pin", "Bod");
+    CAFE("kurve-pin-cafe", "#8D4E2A", "Coffee", "Káva", "คาเฟ่"),
+    FUEL("kurve-pin-fuel", "#E53935", "Fuel", "Palivo", "ปั๊มน้ำมัน"),
+    VIEWPOINT("kurve-pin-viewpoint", "#0097A7", "Viewpoint", "Vyhliadka", "จุดชมวิว"),
+    SIGHTS("kurve-pin-sights", "#7B1FA2", "Sights", "Pamiatky", "สถานที่ท่องเที่ยว"),
+    RESTAURANT("kurve-pin-restaurant", "#FB8C00", "Food", "Jedlo", "อาหาร"),
+    HOTEL("kurve-pin-hotel", "#3949AB", "Hotel", "Hotel", "โรงแรม"),
+    MOTO_SHOP("kurve-pin-moto", "#8E24AA", "Moto / Service", "Moto / Servis", "ร้านซ่อมมอเตอร์ไซค์"),
+    PARKING("kurve-pin-parking", "#1E88E5", "Parking", "Parkovanie", "ที่จอดรถ"),
+    HOSPITAL("kurve-pin-hospital", "#C62828", "Medical", "Nemocnica", "โรงพยาบาล"),
+    START("kurve-pin-start", "#00C853", "Start", "Štart", "จุดเริ่มต้น"),
+    FINISH("kurve-pin-finish", "#D50000", "Finish", "Cieľ", "จุดหมาย"),
+    WAYPOINT("kurve-pin-waypoint", "#FF9100", "Waypoint", "Bod trasy", "จุดแวะ"),
+    SHAPING("kurve-pin-shaping", "#00E5FF", "Shaping", "Tvarovací", "จุดดึงเส้นทาง"),
+    HOME("kurve-pin-home", "#00BFA5", "Home", "Domov", "บ้าน"),
+    FAVORITE("kurve-pin-favorite", "#FFB300", "Favorite", "Obľúbené", "รายการโปรด"),
+    GENERIC_PIN("kurve-pin-generic", "#FF1744", "Pin", "Bod", "หมุด");
 
-    fun label(isSk: Boolean): String = if (isSk) labelSk else labelEn
+    fun label(appLang: AppLang): String = appLang.pick(labelEn, labelSk, labelTh)
+
+    fun label(isSk: Boolean): String = label(if (isSk) AppLang.SK else AppLang.EN)
 
     /**
      * Maps this category (with optional raw Overpass/GPX category & name hints)

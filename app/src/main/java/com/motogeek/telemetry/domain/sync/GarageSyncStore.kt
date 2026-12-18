@@ -8,6 +8,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import com.motogeek.telemetry.data.local.MotoGeekDatabase
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
+import java.io.StringReader
 import java.util.UUID
 
 internal const val MAX_SYNC_STATE_CHUNK_CHARS = 450_000
@@ -47,22 +48,27 @@ internal object CloudSyncStateCodec {
 
     fun decodeState(
         account: String,
-        json: Json,
+        @Suppress("UNUSED_PARAMETER") json: Json,
+        includeTrackPoints: Boolean = true,
         readRow: (String) -> String?
     ): LocalSyncState {
         val manifestOrLegacy = readRow(account) ?: return LocalSyncState()
         if (!manifestOrLegacy.startsWith(CHUNK_MANIFEST_PREFIX)) {
-            return json.decodeFromString<LocalSyncState>(manifestOrLegacy)
+            return GarageSyncStreamCodec.decodeLocalSyncState(
+                reader = StringReader(manifestOrLegacy),
+                includeTrackPoints = includeTrackPoints
+            )
         }
         val count = manifestOrLegacy.removePrefix(CHUNK_MANIFEST_PREFIX).toIntOrNull()
         require(count != null && count > 0) { "Corrupt sync state chunk manifest" }
-        val assembled = StringBuilder()
-        for (index in 0 until count) {
-            val chunk = readRow(chunkKey(account, index))
-                ?: error("Missing sync state chunk $index of $count")
-            assembled.append(chunk)
-        }
-        return json.decodeFromString<LocalSyncState>(assembled.toString())
+        return GarageSyncStreamCodec.decodeChunkedLocalSyncState(
+            count = count,
+            readChunk = { index ->
+                readRow(chunkKey(account, index))
+                    ?: error("Missing sync state chunk $index of $count")
+            },
+            includeTrackPoints = includeTrackPoints
+        )
     }
 }
 
@@ -221,8 +227,16 @@ internal val garageSyncTables = listOf(
 /** Sync uses an explicit table allowlist, bound SQL values, and one Room transaction.
  * UPDATE (never INSERT OR REPLACE) preserves local foreign keys and ongoing ride IDs.
  */
-class GarageSyncStore(private val database: MotoGeekDatabase) {
+class GarageSyncStore(
+    private val database: MotoGeekDatabase,
+    private val includeTrackPoints: Boolean = true
+) {
     private val json = Json { encodeDefaults = true }
+    private val activeTables = if (includeTrackPoints) {
+        garageSyncTables
+    } else {
+        garageSyncTables.filterNot { it.name == "telemetry_track_points" }
+    }
 
     suspend fun mergeAndApply(
         account: String,
@@ -232,12 +246,20 @@ class GarageSyncStore(private val database: MotoGeekDatabase) {
     ): GarageSyncDocument =
         database.withTransaction {
             verifySession()
+            val filteredRemote = if (includeTrackPoints) {
+                remote
+            } else {
+                GarageSyncDocument(
+                    schemaVersion = remote.schemaVersion,
+                    rows = remote.rows.filterNot { it.value.table == "telemetry_track_points" }
+                )
+            }
             val db = database.openHelper.writableDatabase
             val baseline = readSyncState(db, account)
             val ids = mutableMapOf<String, MutableMap<String, String>>()
             val local = mutableListOf<LocalSyncRow>()
             val rawByKey = mutableMapOf<String, Map<String, JsonElement>>()
-            garageSyncTables.forEach { table ->
+            activeTables.forEach { table ->
                 val used = mutableSetOf<String>()
                 val mapping = mutableMapOf<String, String>()
                 ids[table.name] = mapping
@@ -255,7 +277,7 @@ class GarageSyncStore(private val database: MotoGeekDatabase) {
                         val existing = baseline.numericIds[table.name]?.get(localId)
                         // Adopt identical previously imported rows on first link, one-to-one. Numeric
                         // key collisions between different devices never overwrite unrelated records.
-                        val match = if (existing == null) remote.rows.values.firstOrNull {
+                        val match = if (existing == null) filteredRemote.rows.values.firstOrNull {
                             it.table == table.name && it.deleted == null && it.id !in used && it.values() == values
                         }?.id else null
                         (existing ?: match ?: UUID.randomUUID().toString()).also { mapping[localId] = it }
@@ -266,21 +288,21 @@ class GarageSyncStore(private val database: MotoGeekDatabase) {
                     rawByKey[row.key] = raw
                 }
             }
-            val merged = GarageSyncMerge.capture(baseline.document, local, remote, device, System.currentTimeMillis())
+            val merged = GarageSyncMerge.capture(baseline.document, local, filteredRemote, device, System.currentTimeMillis())
             val schemaColumns = readSchemaColumns(db)
             validate(schemaColumns, merged)
             val live = merged.rows.filterValues { isLive(it, merged) }
             verifySession()
 
             // Remove children first. Parent deletions propagate even when another device was offline.
-            garageSyncTables.asReversed().forEach { table ->
+            activeTables.asReversed().forEach { table ->
                 local.filter { it.table == table.name && it.key !in live }.forEach { row ->
                     val raw = rawByKey.getValue(row.key)
                     db.delete(table.name, where(table), arguments(table, raw))
                     if (table.numeric) ids.getValue(table.name).remove(raw.getValue(table.keys.single()).jsonPrimitive.content)
                 }
             }
-            garageSyncTables.forEach { table ->
+            activeTables.forEach { table ->
                 val expected = GarageSyncSchemaProjection.expectedColumns(table, schemaColumns.getValue(table.name))
                 live.values.filter { it.table == table.name }.sortedBy { it.id }.forEach { row ->
                     val previous = rawByKey[row.key]
@@ -315,7 +337,7 @@ class GarageSyncStore(private val database: MotoGeekDatabase) {
         }
 
     private fun readSyncState(db: SupportSQLiteDatabase, account: String): LocalSyncState =
-        CloudSyncStateCodec.decodeState(account, json) { key ->
+        CloudSyncStateCodec.decodeState(account, json, includeTrackPoints) { key ->
             db.query("SELECT stateJson FROM cloud_sync_state WHERE accountEmail = ?", arrayOf(key)).use { cursor ->
                 if (cursor.moveToFirst()) cursor.getString(0) else null
             }
@@ -339,7 +361,7 @@ class GarageSyncStore(private val database: MotoGeekDatabase) {
     }
 
     private fun readSchemaColumns(db: SupportSQLiteDatabase): Map<String, Map<String, SyncColumnMeta>> =
-        garageSyncTables.associate { table ->
+        activeTables.associate { table ->
             table.name to db.query("PRAGMA table_info(${table.name})").use { cursor ->
                 buildMap {
                     while (cursor.moveToNext()) {
@@ -365,7 +387,7 @@ class GarageSyncStore(private val database: MotoGeekDatabase) {
         require(document.schemaVersion == CURRENT_SYNC_SCHEMA_VERSION) { "Update the app to sync this garage" }
         val allowUnknownColumns = document.schemaVersion > CURRENT_SYNC_SCHEMA_VERSION
         document.rows.forEach { (key, row) ->
-            val table = garageSyncTables.firstOrNull { it.name == row.table } ?: error("Unsupported sync table")
+            val table = activeTables.firstOrNull { it.name == row.table } ?: error("Unsupported sync table")
             val expected = GarageSyncSchemaProjection.expectedColumns(table, schemaColumns.getValue(row.table))
             GarageSyncSchemaProjection.validateRow(
                 table = table,

@@ -2,35 +2,40 @@ package com.motogeek.telemetry.domain.offroad
 
 import android.content.Context
 import android.view.KeyEvent
+import com.motogeek.telemetry.ui.theme.AppLang
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
-enum class ControllerContext(val labelEn: String, val labelSk: String) {
-    GLOBAL_LONG_PRESS("Global (Long Press Only)", "Globálne (Len dlhé stlačenie)"),
-    MAP_VIEW("Map View", "Pohľad mapy"),
-    ROADBOOK("Roadbook & Tripmaster", "Roadbook a tripmaster"),
-    MENUS_DIALOGS("Menus & Dialogs", "Menu a dialógy")
+enum class ControllerContext(val labelEn: String, val labelSk: String, val labelTh: String) {
+    GLOBAL_LONG_PRESS("Global (Long Press Only)", "Globálne (Len dlhé stlačenie)", "ทั้งหมด (กดค้างเท่านั้น)"),
+    MAP_VIEW("Map View", "Pohľad mapy", "มุมมองแผนที่"),
+    ROADBOOK("Roadbook & Tripmaster", "Roadbook a tripmaster", "โร้ดบุ๊กและทริปมาสเตอร์"),
+    MENUS_DIALOGS("Menus & Dialogs", "Menu a dialógy", "เมนูและหน้าต่างโต้ตอบ");
+
+    fun label(appLang: AppLang): String = appLang.pick(labelEn, labelSk, labelTh)
 }
 
-enum class ControllerAction(val labelEn: String, val labelSk: String) {
-    ZOOM_IN("Zoom In", "Priblížiť"),
-    ZOOM_OUT("Zoom Out", "Oddialiť"),
-    PAN_UP("Pan Up", "Posun hore"),
-    PAN_DOWN("Pan Down", "Posun dole"),
-    PAN_LEFT("Pan Left", "Posun vľavo"),
-    PAN_RIGHT("Pan Right", "Posun vpravo"),
-    RECENTER("Recenter Map", "Vycentrovať mapu"),
-    RAIN_LOCK_TOGGLE("Toggle Rain Lock", "Prepnúť zámok dažďa"),
-    ROADBOOK_NEXT("Roadbook Scroll Down", "Posun roadbooku nadol"),
-    ROADBOOK_PREV("Roadbook Scroll Up", "Posun roadbooku nahor"),
-    TRIP1_RESET("Reset Trip 1", "Vynulovať Trip 1"),
-    TRIP2_PLUS("Trip 2 +0.1 km", "Trip 2 +0.1 km"),
-    TRIP2_MINUS("Trip 2 -0.1 km", "Trip 2 -0.1 km"),
-    MENU_NEXT("Menu Next / Down", "Ďalšia položka"),
-    MENU_PREV("Menu Previous / Up", "Predošlá položka"),
-    MENU_CONFIRM("Confirm / OK", "Potvrdiť / OK"),
-    MENU_BACK("Back / Cancel", "Späť / Zrušiť")
+enum class ControllerAction(val labelEn: String, val labelSk: String, val labelTh: String) {
+    ZOOM_IN("Zoom In", "Priblížiť", "ซูมเข้า"),
+    ZOOM_OUT("Zoom Out", "Oddialiť", "ซูมออก"),
+    PAN_UP("Pan Up", "Posun hore", "เลื่อนขึ้น"),
+    PAN_DOWN("Pan Down", "Posun dole", "เลื่อนลง"),
+    PAN_LEFT("Pan Left", "Posun vľavo", "เลื่อนซ้าย"),
+    PAN_RIGHT("Pan Right", "Posun vpravo", "เลื่อนขวา"),
+    RECENTER("Recenter Map", "Vycentrovať mapu", "จัดกึ่งกลางแผนที่"),
+    RAIN_LOCK_TOGGLE("Toggle Rain Lock", "Prepnúť zámok dažďa", "สลับล็อกกันฝน"),
+    ROADBOOK_NEXT("Roadbook Scroll Down", "Posun roadbooku nadol", "เลื่อนโร้ดบุ๊กลง"),
+    ROADBOOK_PREV("Roadbook Scroll Up", "Posun roadbooku nahor", "เลื่อนโร้ดบุ๊กขึ้น"),
+    TRIP1_RESET("Reset Trip 1", "Vynulovať Trip 1", "รีเซ็ต Trip 1"),
+    TRIP2_PLUS("Trip 2 +0.1 km", "Trip 2 +0.1 km", "Trip 2 +0.1 กม."),
+    TRIP2_MINUS("Trip 2 -0.1 km", "Trip 2 -0.1 km", "Trip 2 -0.1 กม."),
+    MENU_NEXT("Menu Next / Down", "Ďalšia položka", "เมนูถัดไป / ลง"),
+    MENU_PREV("Menu Previous / Up", "Predošlá položka", "เมนูก่อนหน้า / ขึ้น"),
+    MENU_CONFIRM("Confirm / OK", "Potvrdiť / OK", "ยืนยัน / ตกลง"),
+    MENU_BACK("Back / Cancel", "Späť / Zrušiť", "กลับ / ยกเลิก");
+
+    fun label(appLang: AppLang): String = appLang.pick(labelEn, labelSk, labelTh)
 }
 
 @Serializable

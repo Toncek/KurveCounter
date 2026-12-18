@@ -3,6 +3,7 @@ package com.motogeek.telemetry.domain.routing
 import android.content.Context
 import com.motogeek.telemetry.service.NetworkPolicyGuard
 import com.motogeek.telemetry.service.TelemetryPreferences
+import com.motogeek.telemetry.ui.theme.AppLang
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -91,8 +92,14 @@ class CarRoutingEngine(
         }
 
         if (!NetworkPolicyGuard.checkOnlineAllowed(context)) {
+            val lang = AppLang.fromCode(TelemetryPreferences(context).appLanguageCode)
+            val msg = when (lang) {
+                AppLang.SK -> "Plný offline režim: online automobilové navigovanie je vypnuté"
+                AppLang.TH -> "โหมดออฟไลน์เต็มรูปแบบ: ปิดการใช้งานคำนวณเส้นทางรถยนต์ออนไลน์"
+                AppLang.EN -> "Full Offline Mode: online car routing disabled"
+            }
             return@withContext Result.failure(
-                IllegalStateException("Full Offline Mode: online car routing disabled")
+                IllegalStateException(msg)
             )
         }
 
@@ -107,9 +114,15 @@ class CarRoutingEngine(
         val osrmRes = computeViaOsrmDriving(waypoints, profile, routeName)
         if (osrmRes.isSuccess) return@withContext osrmRes
 
+        val lang = AppLang.fromCode(TelemetryPreferences(context).appLanguageCode)
+        val unavailableMsg = when (lang) {
+            AppLang.SK -> "Automobilové navigovanie je offline nedostupné bez GraphHopper MMAP grafu alebo internetu"
+            AppLang.TH -> "ไม่สามารถคำนวณเส้นทางรถยนต์แบบออฟไลน์ได้หากไม่มีแผนที่ GraphHopper MMAP หรืออินเทอร์เน็ต"
+            AppLang.EN -> "Car routing unavailable offline without GraphHopper MMAP graph or internet connection"
+        }
         Result.failure(
             osrmRes.exceptionOrNull()
-                ?: IllegalStateException("Car routing unavailable offline without GraphHopper MMAP graph or internet connection")
+                ?: IllegalStateException(unavailableMsg)
         )
     }
 
@@ -126,8 +139,14 @@ class CarRoutingEngine(
             return@withContext Result.failure(IllegalArgumentException("At least 2 waypoints required"))
         }
         if (!NetworkPolicyGuard.checkOnlineAllowed(context)) {
+            val lang = AppLang.fromCode(TelemetryPreferences(context).appLanguageCode)
+            val msg = when (lang) {
+                AppLang.SK -> "Plný offline režim: online automobilové navigovanie je vypnuté"
+                AppLang.TH -> "โหมดออฟไลน์เต็มรูปแบบ: ปิดการใช้งานคำนวณเส้นทางรถยนต์ออนไลน์"
+                AppLang.EN -> "Full Offline Mode: online car routing disabled"
+            }
             return@withContext Result.failure(
-                IllegalStateException("Full Offline Mode: online car routing disabled")
+                IllegalStateException(msg)
             )
         }
         computeViaOsrmDriving(waypoints, profile, routeName).mapCatching { list ->
@@ -144,8 +163,14 @@ class CarRoutingEngine(
             return@withContext Result.failure(IllegalArgumentException("At least 2 waypoints required"))
         }
         if (!NetworkPolicyGuard.checkOnlineAllowed(context)) {
+            val lang = AppLang.fromCode(TelemetryPreferences(context).appLanguageCode)
+            val msg = when (lang) {
+                AppLang.SK -> "Plný offline režim: online automobilové navigovanie je vypnuté"
+                AppLang.TH -> "โหมดออฟไลน์เต็มรูปแบบ: ปิดการใช้งานคำนวณเส้นทางรถยนต์ออนไลน์"
+                AppLang.EN -> "Full Offline Mode: online car routing disabled"
+            }
             return@withContext Result.failure(
-                IllegalStateException("Full Offline Mode: online car routing disabled")
+                IllegalStateException(msg)
             )
         }
         computeViaOsrmDriving(waypoints, profile, routeName)
@@ -200,15 +225,17 @@ class CarRoutingEngine(
                     val pts = PolylineCodec.decode(encoded)
                     if (pts.isEmpty()) return@mapIndexedNotNull null
                     val (segs, breakdown) = RouteTerrainClassifier.buildFallbackSegments(pts, profile)
+                    val langCode = TelemetryPreferences(context).appLanguageCode
                     val labelEn = desc.ifBlank { if (idx == 0) profile.labelEn else "Alternative ${idx + 1}" }
                     val labelSk = desc.ifBlank { if (idx == 0) profile.labelSk else "Alternatíva ${idx + 1}" }
+                    val labelTh = desc.ifBlank { if (idx == 0) profile.labelTh else "ทางเลือก ${idx + 1}" }
                     ComputedRoute(
                         routeId = UUID.randomUUID().toString(),
                         name = routeName,
                         profileCode = profile.code,
                         waypoints = waypoints,
                         points = pts,
-                        instructions = BrouterRoutingEngine.buildGeometryInstructions(pts),
+                        instructions = BrouterRoutingEngine.buildGeometryInstructions(pts, langCode),
                         distanceMeters = distM,
                         durationSeconds = durSec.coerceAtLeast(1L),
                         elevationGainMeters = 0.0,
@@ -216,7 +243,8 @@ class CarRoutingEngine(
                         terrainSegments = segs,
                         terrainBreakdown = breakdown,
                         optionLabelEn = labelEn,
-                        optionLabelSk = labelSk
+                        optionLabelSk = labelSk,
+                        optionLabelTh = labelTh
                     )
                 }
                 if (parsed.isEmpty()) Result.failure(IllegalStateException("Empty polyline from Google Routes"))
@@ -243,7 +271,8 @@ class CarRoutingEngine(
                     return Result.failure(IllegalStateException("Car routing HTTP ${resp.code}"))
                 }
                 val body = resp.body?.string().orEmpty()
-                val parsed = parseOsrmRoutesJson(body, waypoints, profile, routeName)
+                val langCode = TelemetryPreferences(context).appLanguageCode
+                val parsed = parseOsrmRoutesJson(body, waypoints, profile, routeName, langCode)
                 if (parsed.isEmpty()) Result.failure(IllegalStateException("No car route found"))
                 else Result.success(parsed)
             }
@@ -275,8 +304,10 @@ class CarRoutingEngine(
             rawJson: String,
             waypoints: List<RouteWaypoint>,
             profile: RoutingProfile,
-            routeName: String
+            routeName: String,
+            langCode: String = "en"
         ): List<ComputedRoute> {
+            val lang = AppLang.fromCode(langCode)
             val root = runCatching { staticJson.parseToJsonElement(rawJson).jsonObject }.getOrNull() ?: return emptyList()
             val routesArr = root["routes"]?.jsonArray.orEmpty()
             return routesArr.mapIndexedNotNull { routeIdx, el ->
@@ -306,11 +337,13 @@ class CarRoutingEngine(
                         val mType = maneuver?.get("type")?.jsonPrimitive?.content.orEmpty()
                         val modifier = maneuver?.get("modifier")?.jsonPrimitive?.content.orEmpty()
                         val turnType = mapOsrmTurnTypeStatic(mType, modifier)
-                        val text = buildString {
-                            append(mType.replaceFirstChar { it.uppercase() })
-                            if (modifier.isNotBlank()) append(" $modifier")
-                            if (name.isNotBlank()) append(" onto $name")
-                        }.ifBlank { "Continue" }
+                        val text = RouteInstructionLocalization.formatOsrmInstruction(
+                            maneuverType = mType,
+                            modifier = modifier,
+                            roadName = name,
+                            turnType = turnType,
+                            lang = lang
+                        )
 
                         val classes = step["intersections"]?.jsonArray.orEmpty().flatMap { interEl ->
                             interEl.jsonObject["classes"]?.jsonArray.orEmpty().mapNotNull { it.jsonPrimitive.content.lowercase() }
@@ -348,13 +381,18 @@ class CarRoutingEngine(
                     1 -> "Alternatívna trasa"
                     else -> "Možnosť ${routeIdx + 1}"
                 }
+                val labelTh = when (routeIdx) {
+                    0 -> if (profile == RoutingProfile.CAR_SHORTEST) "เลี่ยงค่าผ่านทาง / ชมวิว" else "เส้นทางเร็วที่สุด"
+                    1 -> "เส้นทางทางเลือก"
+                    else -> "ทางเลือก ${routeIdx + 1}"
+                }
                 ComputedRoute(
                     routeId = UUID.randomUUID().toString(),
                     name = routeName,
                     profileCode = profile.code,
                     waypoints = waypoints,
                     points = pts,
-                    instructions = if (instructions.isNotEmpty()) instructions else BrouterRoutingEngine.buildGeometryInstructions(pts),
+                    instructions = if (instructions.isNotEmpty()) instructions else BrouterRoutingEngine.buildGeometryInstructions(pts, langCode),
                     distanceMeters = distM,
                     durationSeconds = durSec.coerceAtLeast(1L),
                     elevationGainMeters = 0.0,
@@ -362,7 +400,8 @@ class CarRoutingEngine(
                     terrainSegments = terrainSegs,
                     terrainBreakdown = terrainBreakdown,
                     optionLabelEn = labelEn,
-                    optionLabelSk = labelSk
+                    optionLabelSk = labelSk,
+                    optionLabelTh = labelTh
                 )
             }
         }
@@ -370,7 +409,8 @@ class CarRoutingEngine(
         private fun mapOsrmTurnTypeStatic(type: String, modifier: String): String {
             if (type.equals("arrive", ignoreCase = true)) return "ARRIVE"
             if (type.equals("depart", ignoreCase = true)) return "DEPART"
-            if (type.contains("roundabout", ignoreCase = true)) return "ROUNDABOUT"
+            if (type.contains("roundabout", ignoreCase = true) || type.contains("rotary", ignoreCase = true)) return "ROUNDABOUT"
+            if (modifier.contains("uturn", ignoreCase = true) || type.contains("uturn", ignoreCase = true)) return "U_TURN"
             return when {
                 modifier.contains("sharp left", ignoreCase = true) -> "SHARP_LEFT"
                 modifier.contains("left", ignoreCase = true) -> "LEFT"

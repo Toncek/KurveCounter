@@ -23,6 +23,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
+import com.motogeek.telemetry.domain.dsp.LeanAngleFilterPolicy
 import com.motogeek.telemetry.domain.maintenance.TaskStatus
 import com.motogeek.telemetry.service.UnitFormatter
 import com.motogeek.telemetry.ui.components.ActiveBikeDropdownCard
@@ -96,13 +97,16 @@ fun HomeScreen(viewModel: MainViewModel, navController: NavController) {
     }
 
     // Peak lean angles across all recorded rides & formatted KPI values
-    val (maxLeanLeft, maxLeanRight) = remember(rides) {
-        var left = 0.0
-        var right = 0.0
-        rides.forEach {
-            if (it.maxLeanLeftDeg > left) left = it.maxLeanLeftDeg
-            if (it.maxLeanRightDeg > right) right = it.maxLeanRightDeg
-        }
+    val profileCode = activeBike?.vehicleProfileType
+    val (maxLeanLeft, maxLeanRight) = remember(rides, profileCode) {
+        val left = LeanAngleFilterPolicy.selectPlausibleHistoricalPeak(
+            rides.map { it.maxLeanLeftDeg },
+            profileCode
+        )
+        val right = LeanAngleFilterPolicy.selectPlausibleHistoricalPeak(
+            rides.map { it.maxLeanRightDeg },
+            profileCode
+        )
         left to right
     }
     val avgFuelValue = remember(fuelStats.avgLitersPer100Km, settings.consumptionUnit) {
@@ -191,8 +195,8 @@ fun HomeScreen(viewModel: MainViewModel, navController: NavController) {
             )
             MiniKpiCard(
                 label = tr("PEAK LEAN", "MAX. NÁKLON", "เอียงสูงสุด"),
-                value = "${maxLeanLeft.toInt()}°/${maxLeanRight.toInt()}°",
-                unit = tr("L/R", "Ľ/P", "ซ/ข"),
+                value = LeanAngleFilterPolicy.formatPeakPair(maxLeanLeft, maxLeanRight),
+                unit = "",
                 valueColor = RacingAmberPrimary,
                 modifier = Modifier.weight(1f)
             )
@@ -443,7 +447,9 @@ private fun MiniKpiCard(
         border = BorderStroke(1.dp, TitaniumBorder)
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
@@ -452,14 +458,18 @@ private fun MiniKpiCard(
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Bold,
                 fontFamily = FontFamily.Monospace,
-                letterSpacing = 0.5.sp
+                letterSpacing = 0.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
             Spacer(modifier = Modifier.height(4.dp))
             SegmentedDigitalText(
                 text = value,
                 unit = unit,
                 color = valueColor,
-                fontSize = 15.sp
+                fontSize = 15.sp,
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center
             )
         }
     }

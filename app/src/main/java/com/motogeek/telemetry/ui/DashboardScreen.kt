@@ -18,14 +18,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
 import com.motogeek.telemetry.data.local.RideSessionEntity
 import com.motogeek.telemetry.data.local.VehicleProfileType
+import com.motogeek.telemetry.domain.dsp.LeanAngleFilterPolicy
 import com.motogeek.telemetry.service.UnitFormatter
 import com.motogeek.telemetry.ui.components.ActiveBikeDropdownCard
+import com.motogeek.telemetry.ui.components.FittedMetricText
 import com.motogeek.telemetry.ui.components.SegmentedDigitalText
 import com.motogeek.telemetry.ui.theme.*
 import java.util.Locale
@@ -572,7 +575,16 @@ fun DashboardScreen(viewModel: MainViewModel, navController: NavController) {
                             value = if (isCarProfile) {
                                 String.format(Locale.US, "%.2f G", riderAnalytics.peakLateralG)
                             } else {
-                                "${riderAnalytics.peakLeanLeftDeg.toInt()}° / ${riderAnalytics.peakLeanRightDeg.toInt()}°"
+                                val profileCode = activeBike?.vehicleProfileType
+                                val safeLeft = LeanAngleFilterPolicy.sanitizeHistoricalPeakDeg(
+                                    riderAnalytics.peakLeanLeftDeg,
+                                    profileCode
+                                ) ?: 0.0
+                                val safeRight = LeanAngleFilterPolicy.sanitizeHistoricalPeakDeg(
+                                    riderAnalytics.peakLeanRightDeg,
+                                    profileCode
+                                ) ?: 0.0
+                                LeanAngleFilterPolicy.formatPeakPair(safeLeft, safeRight)
                             },
                             color = RacingAmberPrimary,
                             modifier = Modifier.weight(1f)
@@ -932,7 +944,9 @@ private fun MetricPill(
         border = BorderStroke(1.dp, TitaniumBorder)
     ) {
         Column(
-            modifier = Modifier.padding(10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
@@ -940,15 +954,20 @@ private fun MetricPill(
                 color = Color.Gray,
                 fontSize = 9.sp,
                 fontWeight = FontWeight.Bold,
-                fontFamily = FontFamily.Monospace
+                fontFamily = FontFamily.Monospace,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
             Spacer(modifier = Modifier.height(3.dp))
-            Text(
+            FittedMetricText(
                 text = value,
                 color = color,
-                fontSize = 14.sp,
+                maxFontSize = 14.sp,
+                minFontSize = 10.sp,
                 fontWeight = FontWeight.Bold,
-                fontFamily = FontFamily.Monospace
+                fontFamily = FontFamily.Monospace,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth()
             )
         }
     }

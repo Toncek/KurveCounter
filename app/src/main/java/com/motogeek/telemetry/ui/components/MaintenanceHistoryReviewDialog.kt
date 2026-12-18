@@ -101,11 +101,11 @@ fun MaintenanceHistoryReviewDialog(
         draft.yearText.trim().toIntOrNull()?.takeIf { it > 0 }?.toString(),
         draft.make.trim().takeIf { it.isNotBlank() },
         draft.model.trim().takeIf { it.isNotBlank() }
-    ).joinToString(" ").ifBlank { tr("New Motorcycle", "Nový motocykel") }
+    ).joinToString(" ").ifBlank { tr("New Motorcycle", "Nový motocykel", "รถจักรยานยนต์ใหม่") }
 
     val conditionLabel = when (condition) {
-        BikePurchaseCondition.NEW -> tr("NEW", "NOVÝ")
-        BikePurchaseCondition.USED -> tr("USED", "OJAZDENÝ")
+        BikePurchaseCondition.NEW -> tr("NEW", "NOVÝ", "รถใหม่")
+        BikePurchaseCondition.USED -> tr("USED", "OJAZDENÝ", "มือสอง")
     }
     val bikePillText = "$bikeTitleParts • $conditionLabel • ${currentOdo.toInt()} km"
 
@@ -138,7 +138,7 @@ fun MaintenanceHistoryReviewDialog(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = tr("MAINTENANCE HISTORY", "HISTÓRIA ÚDRŽBY"),
+                                text = tr("MAINTENANCE HISTORY", "HISTÓRIA ÚDRŽBY", "ประวัติการบำรุงรักษา"),
                                 color = TelemetryIceCyan,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
@@ -146,7 +146,7 @@ fun MaintenanceHistoryReviewDialog(
                                 letterSpacing = 1.sp
                             )
                             Text(
-                                text = tr("Service Book History Review", "Kontrola servisnej knižky"),
+                                text = tr("Service Book History Review", "Kontrola servisnej knižky", "ตรวจสอบประวัติสมุดบริการ"),
                                 color = Color.White,
                                 fontSize = 17.sp,
                                 fontWeight = FontWeight.ExtraBold
@@ -168,9 +168,9 @@ fun MaintenanceHistoryReviewDialog(
                             ) {
                                 Text(
                                     text = if (autosaved) {
-                                        tr("✓ Autosaved", "✓ Uložené")
+                                        tr("✓ Autosaved", "✓ Uložené", "✓ บันทึกอัตโนมัติแล้ว")
                                     } else {
-                                        tr("Draft", "Návrh")
+                                        tr("Draft", "Návrh", "แบบร่าง")
                                     },
                                     color = if (autosaved) ApexEmeraldGreen else Color.LightGray,
                                     fontSize = 11.sp,
@@ -182,7 +182,7 @@ fun MaintenanceHistoryReviewDialog(
                             IconButton(onClick = onMinimize) {
                                 Icon(
                                     imageVector = Icons.Default.Close,
-                                    contentDescription = tr("Minimize review", "Minimalizovať kontrolu"),
+                                    contentDescription = tr("Minimize review", "Minimalizovať kontrolu", "ย่อหน้าต่างตรวจสอบ"),
                                     tint = Color.LightGray
                                 )
                             }
@@ -231,7 +231,7 @@ fun MaintenanceHistoryReviewDialog(
                         modifier = Modifier.weight(1f)
                     ) {
                         Text(
-                            text = tr("Discard", "Zahodiť"),
+                            text = tr("Discard", "Zahodiť", "ละทิ้ง"),
                             color = RedlineCrimson,
                             fontWeight = FontWeight.Bold
                         )
@@ -251,7 +251,7 @@ fun MaintenanceHistoryReviewDialog(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = tr("Save", "Uložiť"),
+                            text = tr("Save", "Uložiť", "บันทึก"),
                             color = Color.Black,
                             fontWeight = FontWeight.ExtraBold
                         )
@@ -342,7 +342,8 @@ fun MaintenanceHistoryReviewDialog(
                             Text(
                                 text = tr(
                                     "No scheduled maintenance tasks yet",
-                                    "Zatiaľ žiadne plánované úkony údržby"
+                                    "Zatiaľ žiadne plánované úkony údržby",
+                                    "ยังไม่มีรายการบำรุงรักษาตามกำหนด"
                                 ),
                                 color = Color.White,
                                 fontWeight = FontWeight.Bold,
@@ -351,7 +352,8 @@ fun MaintenanceHistoryReviewDialog(
                             Text(
                                 text = tr(
                                     "Add key service tasks below (for example Engine Oil & Filter, Chain, or Brake Fluid) to track your service history.",
-                                    "Pridajte nižšie kľúčové servisné úkony (napr. Motorový olej a filter, Reťaz alebo Brzdová kvapalina) pre sledovanie servisnej histórie."
+                                    "Pridajte nižšie kľúčové servisné úkony (napr. Motorový olej a filter, Reťaz alebo Brzdová kvapalina) pre sledovanie servisnej histórie.",
+                                    "เพิ่มรายการบริการหลักด้านล่าง (เช่น น้ำมันเครื่องและไส้กรอง โซ่ หรือน้ำมันเบรก) เพื่อติดตามประวัติการบริการ"
                                 ),
                                 color = Color.Gray,
                                 fontSize = 12.sp
@@ -405,7 +407,7 @@ fun MaintenanceHistoryReviewDialog(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = tr("+ Add Maintenance Task", "+ Pridať servisný úkon"),
+                            text = tr("+ Add Maintenance Task", "+ Pridať servisný úkon", "+ เพิ่มรายการบำรุงรักษา"),
                             color = RacingAmberPrimary,
                             fontWeight = FontWeight.Bold
                         )
@@ -434,7 +436,7 @@ fun MaintenanceHistoryReviewDialog(
             containerColor = TftSurfaceDark,
             title = {
                 Text(
-                    text = tr("Discard Options", "Možnosti zahodenia"),
+                    text = tr("Discard Options", "Možnosti zahodenia", "ตัวเลือกการละทิ้ง"),
                     color = Color.White,
                     fontWeight = FontWeight.Bold
                 )
@@ -443,7 +445,8 @@ fun MaintenanceHistoryReviewDialog(
                 Text(
                     text = tr(
                         "Choose whether to discard only the service book history review (keeping your new bike & specs) or discard the entire new motorcycle.",
-                        "Vyberte, či chcete zahodiť iba kontrolu servisnej histórie (motorka a špecifikácie zostanú uložené), alebo zahodiť celý nový motocykel."
+                        "Vyberte, či chcete zahodiť iba kontrolu servisnej histórie (motorka a špecifikácie zostanú uložené), alebo zahodiť celý nový motocykel.",
+                        "เลือกว่าจะละทิ้งเฉพาะการตรวจสอบประวัติสมุดบริการ (โดยเก็บข้อมูลรถและสเปกไว้) หรือละทิ้งรถจักรยานยนต์ใหม่ทั้งคัน"
                     ),
                     color = Color.LightGray,
                     fontSize = 13.sp
@@ -461,7 +464,7 @@ fun MaintenanceHistoryReviewDialog(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = tr("Discard Maintenance History Only", "Zahodiť iba históriu údržby"),
+                            text = tr("Discard Maintenance History Only", "Zahodiť iba históriu údržby", "ละทิ้งเฉพาะประวัติการบำรุงรักษา"),
                             color = WarningGold,
                             fontWeight = FontWeight.Bold
                         )
@@ -476,7 +479,7 @@ fun MaintenanceHistoryReviewDialog(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = tr("Discard Entire New Bike", "Zahodiť celý nový motocykel"),
+                            text = tr("Discard Entire New Bike", "Zahodiť celý nový motocykel", "ละทิ้งรถจักรยานยนต์ใหม่ทั้งหมด"),
                             color = Color.White,
                             fontWeight = FontWeight.Bold
                         )
@@ -485,7 +488,7 @@ fun MaintenanceHistoryReviewDialog(
             },
             dismissButton = {
                 TextButton(onClick = { showDiscardChoiceDialog = false }) {
-                    Text(tr("Cancel", "Zrušiť"), color = Color.Gray)
+                    Text(tr("Cancel", "Zrušiť", "ยกเลิก"), color = Color.Gray)
                 }
             }
         )
@@ -501,32 +504,32 @@ private fun ReviewItemCard(
     onResetItem: () -> Unit
 ) {
     val (statusLabel, statusColor) = when (evaluatedStatus?.status) {
-        TaskStatus.OVERDUE -> tr("OVERDUE", "PO TERMÍNE") to RedlineCrimson
-        TaskStatus.DUE_SOON -> tr("DUE SOON", "ČOSKORO") to WarningGold
-        TaskStatus.OK, null -> tr("OK", "OK") to ApexEmeraldGreen
+        TaskStatus.OVERDUE -> tr("OVERDUE", "PO TERMÍNE", "เกินกำหนด") to RedlineCrimson
+        TaskStatus.DUE_SOON -> tr("DUE SOON", "ČOSKORO", "ใกล้ครบกำหนด") to WarningGold
+        TaskStatus.OK, null -> tr("OK", "OK", "ปกติ") to ApexEmeraldGreen
     }
 
     val intervalParts = buildList {
-        item.firstBreakInAtKm?.let { add(tr("Break-in: ${it.toInt()} km", "Zábeh: ${it.toInt()} km")) }
-        item.intervalKm?.let { add(tr("Every ${it.toInt()} km", "Každých ${it.toInt()} km")) }
-        item.intervalMonths?.let { add(tr("Every $it mo", "Každých $it mes.")) }
+        item.firstBreakInAtKm?.let { add(tr("Break-in: ${it.toInt()} km", "Zábeh: ${it.toInt()} km", "รันอิน: ${it.toInt()} กม.")) }
+        item.intervalKm?.let { add(tr("Every ${it.toInt()} km", "Každých ${it.toInt()} km", "ทุกๆ ${it.toInt()} กม.")) }
+        item.intervalMonths?.let { add(tr("Every $it mo", "Každých $it mes.", "ทุกๆ $it เดือน")) }
     }
     val intervalSummary = if (intervalParts.isEmpty()) {
-        tr("No interval configured", "Bez nastaveného intervalu")
+        tr("No interval configured", "Bez nastaveného intervalu", "ยังไม่ได้ตั้งค่ารอบระยะ")
     } else {
         intervalParts.joinToString(" • ")
     }
 
     val expectedHintText = if (expectedHintItem != null) {
         if (expectedHintItem.wasNeverDone) {
-            tr("Service book baseline: Not due / not done yet", "Servisná knižka: Ešte nebolo potrebné")
+            tr("Service book baseline: Not due / not done yet", "Servisná knižka: Ešte nebolo potrebné", "เกณฑ์สมุดบริการ: ยังไม่ถึงกำหนด / ยังไม่ได้ทำ")
         } else {
             val kmStr = expectedHintItem.lastPerformedKmText.ifBlank { "0" }
             val dateStr = expectedHintItem.lastPerformedDateIso
             if (dateStr.isNotBlank()) {
-                tr("Service book baseline: $kmStr km ($dateStr)", "Servisná knižka: $kmStr km ($dateStr)")
+                tr("Service book baseline: $kmStr km ($dateStr)", "Servisná knižka: $kmStr km ($dateStr)", "เกณฑ์สมุดบริการ: $kmStr กม. ($dateStr)")
             } else {
-                tr("Service book baseline: $kmStr km", "Servisná knižka: $kmStr km")
+                tr("Service book baseline: $kmStr km", "Servisná knižka: $kmStr km", "เกณฑ์สมุดบริการ: $kmStr กม.")
             }
         }
     } else {
@@ -581,7 +584,7 @@ private fun ReviewItemCard(
                     }
                     evaluatedStatus?.nextDueOdometerKm?.let { nextDue ->
                         Text(
-                            text = tr("Next: ${nextDue.toInt()} km", "Ďalší: ${nextDue.toInt()} km"),
+                            text = tr("Next: ${nextDue.toInt()} km", "Ďalší: ${nextDue.toInt()} km", "ครั้งถัดไป: ${nextDue.toInt()} กม."),
                             color = TelemetryIceCyan,
                             fontSize = 10.sp,
                             fontFamily = FontFamily.Monospace,
@@ -614,7 +617,7 @@ private fun ReviewItemCard(
                         modifier = Modifier.size(14.dp)
                     )
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text(tr("Reset", "Obnoviť"), color = TelemetryIceCyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text(tr("Reset", "Obnoviť", "รีเซ็ต"), color = TelemetryIceCyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
             }
 
@@ -639,7 +642,7 @@ private fun ReviewItemCard(
                     )
                 )
                 Text(
-                    text = tr("Not done yet / Unknown", "Ešte nevykonané / Neznáme"),
+                    text = tr("Not done yet / Unknown", "Ešte nevykonané / Neznáme", "ยังไม่ได้ทำ / ไม่ทราบ"),
                     color = if (item.wasNeverDone) RacingAmberPrimary else Color.LightGray,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold
@@ -652,7 +655,7 @@ private fun ReviewItemCard(
                     value = item.lastPerformedKmText,
                     onValueChange = { onUpdateItem(item.copy(lastPerformedKmText = it)) },
                     enabled = !item.wasNeverDone,
-                    label = { Text(tr("Last Done (km)", "Naposledy (km)"), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    label = { Text(tr("Last Done (km)", "Naposledy (km)", "ทำล่าสุด (กม.)"), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     placeholder = { Text("km", color = Color.DarkGray, fontSize = 12.sp) },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -663,7 +666,7 @@ private fun ReviewItemCard(
                     value = item.lastPerformedDateIso,
                     onValueChange = { onUpdateItem(item.copy(lastPerformedDateIso = it)) },
                     enabled = !item.wasNeverDone,
-                    label = { Text(tr("Date (YYYY-MM-DD)", "Dátum (RRRR-MM-DD)"), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    label = { Text(tr("Date (YYYY-MM-DD)", "Dátum (RRRR-MM-DD)", "วันที่ (YYYY-MM-DD)"), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     placeholder = { Text("YYYY-MM-DD", color = Color.DarkGray, fontSize = 12.sp) },
                     singleLine = true,
                     colors = reviewFieldColors(),
@@ -674,8 +677,8 @@ private fun ReviewItemCard(
             OutlinedTextField(
                 value = item.logNotes,
                 onValueChange = { onUpdateItem(item.copy(logNotes = it)) },
-                label = { Text(tr("Notes (optional)", "Poznámky (voliteľné)"), fontSize = 11.sp) },
-                placeholder = { Text(tr("e.g. Dealer invoice #123, Motul 7100", "napr. Faktúra zo servisu, Motul 7100"), color = Color.DarkGray, fontSize = 12.sp) },
+                label = { Text(tr("Notes (optional)", "Poznámky (voliteľné)", "หมายเหตุ (ไม่บังคับ)"), fontSize = 11.sp) },
+                placeholder = { Text(tr("e.g. Dealer invoice #123, Motul 7100", "napr. Faktúra zo servisu, Motul 7100", "เช่น ใบเสร็จศูนย์บริการ #123, Motul 7100"), color = Color.DarkGray, fontSize = 12.sp) },
                 singleLine = true,
                 colors = reviewFieldColors(),
                 modifier = Modifier.fillMaxWidth()
@@ -703,15 +706,20 @@ private fun InlineAddReviewTaskCard(
     var neverDone by remember { mutableStateOf(false) }
 
     val quickSuggestions = remember(appLangCode) {
-        if (appLangCode == "sk") {
-            listOf(
+        when (AppLang.fromCode(appLangCode)) {
+            AppLang.SK -> listOf(
                 "Motorový olej a filter" to "Engine",
                 "Reťaz a rozety" to "Drivetrain",
                 "Brzdová kvapalina" to "Brakes",
                 "Vzduchový filter" to "Engine"
             )
-        } else {
-            listOf(
+            AppLang.TH -> listOf(
+                "น้ำมันเครื่องและไส้กรอง" to "Engine",
+                "โซ่และสเตอร์" to "Drivetrain",
+                "น้ำมันเบรก" to "Brakes",
+                "ไส้กรองอากาศ" to "Engine"
+            )
+            AppLang.EN -> listOf(
                 "Engine Oil & Filter" to "Engine",
                 "Drive Chain & Sprockets" to "Drivetrain",
                 "Brake Fluid" to "Brakes",
@@ -731,7 +739,7 @@ private fun InlineAddReviewTaskCard(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
-                text = tr("QUICK-ADD SERVICE TASK", "RÝCHLO PRIDAŤ SERVISNÝ ÚKON"),
+                text = tr("QUICK-ADD SERVICE TASK", "RÝCHLO PRIDAŤ SERVISNÝ ÚKON", "เพิ่มรายการบริการด่วน"),
                 color = RacingAmberPrimary,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
@@ -762,8 +770,8 @@ private fun InlineAddReviewTaskCard(
                 OutlinedTextField(
                     value = taskName,
                     onValueChange = { taskName = it },
-                    label = { Text(tr("Task Name *", "Názov úkonu *"), fontSize = 11.sp) },
-                    placeholder = { Text(tr("e.g. Engine Oil & Filter", "napr. Motorový olej"), color = Color.Gray, fontSize = 12.sp) },
+                    label = { Text(tr("Task Name *", "Názov úkonu *", "ชื่องานบริการ *"), fontSize = 11.sp) },
+                    placeholder = { Text(tr("e.g. Engine Oil & Filter", "napr. Motorový olej", "เช่น น้ำมันเครื่องและไส้กรอง"), color = Color.Gray, fontSize = 12.sp) },
                     singleLine = true,
                     colors = reviewFieldColors(),
                     modifier = Modifier.weight(1.4f)
@@ -771,7 +779,7 @@ private fun InlineAddReviewTaskCard(
                 OutlinedTextField(
                     value = category,
                     onValueChange = { category = it },
-                    label = { Text(tr("Category", "Kategória"), fontSize = 11.sp) },
+                    label = { Text(tr("Category", "Kategória", "หมวดหมู่"), fontSize = 11.sp) },
                     placeholder = { Text("Engine", color = Color.Gray, fontSize = 12.sp) },
                     singleLine = true,
                     colors = reviewFieldColors(),
@@ -783,7 +791,7 @@ private fun InlineAddReviewTaskCard(
                 OutlinedTextField(
                     value = intervalKmText,
                     onValueChange = { intervalKmText = it },
-                    label = { Text(tr("Interval (km)", "Interval (km)"), fontSize = 11.sp) },
+                    label = { Text(tr("Interval (km)", "Interval (km)", "ระยะทาง (กม.)"), fontSize = 11.sp) },
                     placeholder = { Text("e.g. 10000", color = Color.Gray, fontSize = 12.sp) },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -793,7 +801,7 @@ private fun InlineAddReviewTaskCard(
                 OutlinedTextField(
                     value = intervalMonthsText,
                     onValueChange = { intervalMonthsText = it },
-                    label = { Text(tr("Months", "Mesiace"), fontSize = 11.sp) },
+                    label = { Text(tr("Months", "Mesiace", "เดือน"), fontSize = 11.sp) },
                     placeholder = { Text("e.g. 12", color = Color.Gray, fontSize = 12.sp) },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -807,7 +815,7 @@ private fun InlineAddReviewTaskCard(
                     value = lastKmText,
                     onValueChange = { lastKmText = it },
                     enabled = !neverDone,
-                    label = { Text(tr("Last Done (km)", "Naposledy (km)"), fontSize = 11.sp) },
+                    label = { Text(tr("Last Done (km)", "Naposledy (km)", "ทำล่าสุด (กม.)"), fontSize = 11.sp) },
                     placeholder = { Text("km", color = Color.Gray, fontSize = 12.sp) },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -818,7 +826,7 @@ private fun InlineAddReviewTaskCard(
                     value = lastDateIso,
                     onValueChange = { lastDateIso = it },
                     enabled = !neverDone,
-                    label = { Text(tr("Date (YYYY-MM-DD)", "Dátum"), fontSize = 11.sp) },
+                    label = { Text(tr("Date (YYYY-MM-DD)", "Dátum", "วันที่ (YYYY-MM-DD)"), fontSize = 11.sp) },
                     placeholder = { Text("YYYY-MM-DD", color = Color.Gray, fontSize = 12.sp) },
                     singleLine = true,
                     colors = reviewFieldColors(),
@@ -836,7 +844,7 @@ private fun InlineAddReviewTaskCard(
                     colors = CheckboxDefaults.colors(checkedColor = RacingAmberPrimary)
                 )
                 Text(
-                    text = tr("Not done yet / Unknown", "Ešte nevykonané / Neznáme"),
+                    text = tr("Not done yet / Unknown", "Ešte nevykonané / Neznáme", "ยังไม่ได้ทำ / ไม่ทราบ"),
                     color = Color.LightGray,
                     fontSize = 12.sp
                 )
@@ -869,7 +877,7 @@ private fun InlineAddReviewTaskCard(
                 shape = RoundedCornerShape(8.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text(tr("Add to Review", "Pridať do kontroly"), color = Color.White, fontWeight = FontWeight.Bold)
+                Text(tr("Add to Review", "Pridať do kontroly", "เพิ่มเข้ารายการตรวจสอบ"), color = Color.White, fontWeight = FontWeight.Bold)
             }
         }
     }

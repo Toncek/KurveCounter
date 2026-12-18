@@ -10,9 +10,11 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Warning
@@ -20,6 +22,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -40,6 +43,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.motogeek.telemetry.BuildConfig
+import com.motogeek.telemetry.domain.ble.BleTelemetrySnapshot
+import com.motogeek.telemetry.domain.ble.Obd2BatteryHealth
+import com.motogeek.telemetry.domain.ble.Obd2ConnectionState
+import com.motogeek.telemetry.domain.dsp.LeanAngleFilterPolicy
+import com.motogeek.telemetry.launcher.ui.Obd2DiagnosticsDialog
 import com.motogeek.telemetry.service.LiveTelemetryState
 import com.motogeek.telemetry.service.SpeedUnit
 import com.motogeek.telemetry.service.TelemetryForegroundService
@@ -55,7 +64,7 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 enum class CockpitLayoutMode {
-    APEX_R, CIRCUIT, LAB
+    APEX_R, CIRCUIT, LAB, OBD_DASH
 }
 
 /** Low-frequency cockpit chrome flags so sibling chip/button bars do not recompose at 60fps. */
@@ -80,7 +89,12 @@ private val LeanZoneColors = listOf(
 )
 
 @Composable
-fun CockpitScreen(viewModel: MainViewModel, onStartRide: () -> Unit, onStopRide: () -> Unit) {
+fun CockpitScreen(
+    viewModel: MainViewModel,
+    onStartRide: () -> Unit,
+    onStopRide: () -> Unit,
+    onBackToHome: (() -> Unit)? = null
+) {
     val chromeState by remember(viewModel) {
         viewModel.liveTelemetryState
             .map { state ->
@@ -98,6 +112,7 @@ fun CockpitScreen(viewModel: MainViewModel, onStartRide: () -> Unit, onStopRide:
     val isDemoMode by viewModel.isDemoMode.collectAsState()
     val activeBike by viewModel.activeMotorcycle.collectAsState(initial = null)
     val settings by viewModel.settingsSnapshot.collectAsState()
+    val bleState by viewModel.bleTelemetryManager.snapshot.collectAsState()
 
     val haptic = LocalHapticFeedback.current
     val configuration = LocalConfiguration.current
@@ -105,6 +120,7 @@ fun CockpitScreen(viewModel: MainViewModel, onStartRide: () -> Unit, onStopRide:
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     val isRidingOrDemo = chromeState.isRiding || isDemoMode
     var currentLayoutMode by remember { mutableStateOf(CockpitLayoutMode.APEX_R) }
+    var showObdDialog by remember { mutableStateOf(false) }
 
     val autoStartThresholdLabel = remember(settings.speedUnit) {
         UnitFormatter.formatSpeed(20.0, settings.speedUnit)
@@ -157,6 +173,7 @@ fun CockpitScreen(viewModel: MainViewModel, onStartRide: () -> Unit, onStopRide:
     }
 
     if (isLandscape) {
+        val isDvrLandscape = BuildConfig.IS_DVR_LAUNCHER
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -167,11 +184,31 @@ fun CockpitScreen(viewModel: MainViewModel, onStartRide: () -> Unit, onStopRide:
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 48.dp)
+                    .heightIn(min = if (isDvrLandscape) 76.dp else 48.dp)
                     .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (isDvrLandscape) 8.dp else 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                if (isDvrLandscape && onBackToHome != null) {
+                    OutlinedButton(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onBackToHome()
+                        },
+                        modifier = Modifier
+                            .height(72.dp)
+                            .widthIn(min = 96.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp)
+                    ) {
+                        Text(
+                            text = "← HOME",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1
+                        )
+                    }
+                }
+
                 CockpitLayoutMode.entries.forEach { mode ->
                     val isSelected = currentLayoutMode == mode
                     FilterChip(
@@ -180,11 +217,15 @@ fun CockpitScreen(viewModel: MainViewModel, onStartRide: () -> Unit, onStopRide:
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             currentLayoutMode = mode
                         },
-                        modifier = Modifier.heightIn(min = 44.dp),
+                        modifier = if (isDvrLandscape) {
+                            Modifier.heightIn(min = 76.dp).widthIn(min = 88.dp)
+                        } else {
+                            Modifier.heightIn(min = 44.dp)
+                        },
                         label = {
                             Text(
                                 text = mode.name.replace("_", "-"),
-                                fontSize = 11.sp,
+                                fontSize = if (isDvrLandscape) 13.sp else 11.sp,
                                 maxLines = 1,
                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
                             )
@@ -200,7 +241,11 @@ fun CockpitScreen(viewModel: MainViewModel, onStartRide: () -> Unit, onStopRide:
                             prefs.autoStartAbove5Kmh = !prefs.autoStartAbove5Kmh
                             sendTelemetryServiceAction(context, TelemetryForegroundService.ACTION_SYNC_PREFS)
                         },
-                        modifier = Modifier.heightIn(min = 44.dp),
+                        modifier = if (isDvrLandscape) {
+                            Modifier.heightIn(min = 76.dp).widthIn(min = 88.dp)
+                        } else {
+                            Modifier.heightIn(min = 44.dp)
+                        },
                         label = {
                             Text(
                                 text = tr(
@@ -215,7 +260,11 @@ fun CockpitScreen(viewModel: MainViewModel, onStartRide: () -> Unit, onStopRide:
                     )
                     FilledTonalButton(
                         onClick = { viewModel.startDemoMode() },
-                        modifier = Modifier.heightIn(min = 44.dp),
+                        modifier = if (isDvrLandscape) {
+                            Modifier.heightIn(min = 76.dp).widthIn(min = 88.dp)
+                        } else {
+                            Modifier.heightIn(min = 44.dp)
+                        },
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                     ) {
                         Icon(
@@ -226,7 +275,7 @@ fun CockpitScreen(viewModel: MainViewModel, onStartRide: () -> Unit, onStopRide:
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             text = tr("Sim", "Simulácia", "จำลอง"),
-                            fontSize = 11.sp,
+                            fontSize = if (isDvrLandscape) 13.sp else 11.sp,
                             maxLines = 1
                         )
                     }
@@ -255,10 +304,29 @@ fun CockpitScreen(viewModel: MainViewModel, onStartRide: () -> Unit, onStopRide:
                         )
                     }
                 }
+
+                ObdStatusChip(
+                    bleState = bleState,
+                    modifier = if (isDvrLandscape) {
+                        Modifier.heightIn(min = 76.dp).widthIn(min = 88.dp)
+                    } else {
+                        Modifier
+                    },
+                    onClick = { showObdDialog = true }
+                )
             }
 
             if (activeBike == null && !isRidingOrDemo) {
                 NullActiveBikeWarningBanner()
+            }
+
+            if (currentLayoutMode != CockpitLayoutMode.OBD_DASH &&
+                (bleState.obdConnectionState == Obd2ConnectionState.CONNECTED || bleState.obd2 != null)
+            ) {
+                CockpitObdLiveBanner(
+                    bleState = bleState,
+                    onOpenDiagnostics = { showObdDialog = true }
+                )
             }
 
             Box(
@@ -268,15 +336,18 @@ fun CockpitScreen(viewModel: MainViewModel, onStartRide: () -> Unit, onStopRide:
             ) {
                 CockpitLandscapeStage(
                     telemetryFlow = viewModel.liveTelemetryState,
+                    bleState = bleState,
                     layoutMode = currentLayoutMode,
                     speedUnit = settings.speedUnit,
                     onResetPeaks = onResetPeaksAction,
+                    onOpenDiagnostics = { showObdDialog = true },
                     controlsContent = {
                         LandscapeActionControls(
                             isRidingOrDemo = isRidingOrDemo,
                             isDemoMode = isDemoMode,
                             isPaused = chromeState.isPaused,
                             hasActiveBike = activeBike != null,
+                            isDvrLandscape = isDvrLandscape,
                             onPauseRide = onPauseAction,
                             onResumeRide = onResumeAction,
                             onStop = onStopAction,
@@ -321,11 +392,11 @@ fun CockpitScreen(viewModel: MainViewModel, onStartRide: () -> Unit, onStopRide:
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight(),
-                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                            contentPadding = PaddingValues(horizontal = 2.dp, vertical = 0.dp)
                         ) {
                             Text(
                                 text = mode.name.replace("_", "-"),
-                                fontSize = 11.sp,
+                                fontSize = 10.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 color = if (isSelected) Color(0xFF00E5FF) else Color.Gray,
@@ -358,10 +429,24 @@ fun CockpitScreen(viewModel: MainViewModel, onStartRide: () -> Unit, onStopRide:
                         )
                     }
                 }
+
+                ObdStatusChip(
+                    bleState = bleState,
+                    onClick = { showObdDialog = true }
+                )
             }
 
             if (activeBike == null && !isRidingOrDemo) {
                 NullActiveBikeWarningBanner()
+            }
+
+            if (currentLayoutMode != CockpitLayoutMode.OBD_DASH &&
+                (bleState.obdConnectionState == Obd2ConnectionState.CONNECTED || bleState.obd2 != null)
+            ) {
+                CockpitObdLiveBanner(
+                    bleState = bleState,
+                    onOpenDiagnostics = { showObdDialog = true }
+                )
             }
 
             // Main Telemetry Stage (isolated from chrome so fast telemetry never recomposes top/bottom bars)
@@ -372,9 +457,11 @@ fun CockpitScreen(viewModel: MainViewModel, onStartRide: () -> Unit, onStopRide:
             ) {
                 CockpitPortraitStage(
                     telemetryFlow = viewModel.liveTelemetryState,
+                    bleState = bleState,
                     layoutMode = currentLayoutMode,
                     speedUnit = settings.speedUnit,
-                    onResetPeaks = onResetPeaksAction
+                    onResetPeaks = onResetPeaksAction,
+                    onOpenDiagnostics = { showObdDialog = true }
                 )
             }
 
@@ -490,14 +577,61 @@ fun CockpitScreen(viewModel: MainViewModel, onStartRide: () -> Unit, onStopRide:
             }
         }
     }
+
+    if (showObdDialog) {
+        Obd2DiagnosticsDialog(
+            bleState = bleState,
+            bleTelemetryManager = viewModel.bleTelemetryManager,
+            onDismiss = { showObdDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun ObdStatusChip(
+    bleState: BleTelemetrySnapshot,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val obd2 = bleState.obd2
+    val bgColor = when {
+        obd2?.milOn == true ||
+            obd2?.batteryHealth == Obd2BatteryHealth.KEY_ON_CRITICAL ||
+            obd2?.batteryHealth == Obd2BatteryHealth.OVERCHARGE -> Color(0xFFD93025)
+        obd2?.batteryHealth == Obd2BatteryHealth.KEY_ON_LOW ||
+            obd2?.batteryHealth == Obd2BatteryHealth.CHARGING_LOW -> Color(0xFFF59E0B)
+        bleState.obdConnectionState == Obd2ConnectionState.CONNECTED -> Color(0xFF1E8E3E)
+        else -> Color(0xFF2B3442)
+    }
+    val textColor = if (bgColor == Color(0xFFF59E0B)) Color.Black else Color.White
+
+    Box(
+        modifier = modifier
+            .heightIn(min = 40.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(bgColor)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = "OBD",
+            color = textColor,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.ExtraBold,
+            maxLines = 1
+        )
+    }
 }
 
 @Composable
 private fun CockpitPortraitStage(
     telemetryFlow: StateFlow<LiveTelemetryState>,
+    bleState: BleTelemetrySnapshot,
     layoutMode: CockpitLayoutMode,
     speedUnit: SpeedUnit,
-    onResetPeaks: () -> Unit
+    onResetPeaks: () -> Unit,
+    onOpenDiagnostics: () -> Unit
 ) {
     val telemetryState by telemetryFlow.collectAsState()
     val animatedLeanAngleState = animateFloatAsState(
@@ -541,15 +675,26 @@ private fun CockpitPortraitStage(
         CockpitLayoutMode.LAB -> {
             LabLayout(telemetryState = telemetryState)
         }
+        CockpitLayoutMode.OBD_DASH -> {
+            ObdRaceDashLayout(
+                telemetryState = telemetryState,
+                bleState = bleState,
+                speedUnit = speedUnit,
+                isLandscape = false,
+                onOpenDiagnostics = onOpenDiagnostics
+            )
+        }
     }
 }
 
 @Composable
 private fun CockpitLandscapeStage(
     telemetryFlow: StateFlow<LiveTelemetryState>,
+    bleState: BleTelemetrySnapshot,
     layoutMode: CockpitLayoutMode,
     speedUnit: SpeedUnit,
     onResetPeaks: () -> Unit,
+    onOpenDiagnostics: () -> Unit,
     controlsContent: @Composable () -> Unit
 ) {
     val telemetryState by telemetryFlow.collectAsState()
@@ -608,7 +753,10 @@ private fun CockpitLandscapeStage(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = "L ${telemetryState.peakLeanLeftDeg.toInt()}° • R ${telemetryState.peakLeanRightDeg.toInt()}°",
+                            text = LeanAngleFilterPolicy.formatPeakPair(
+                                telemetryState.peakLeanLeftDeg,
+                                telemetryState.peakLeanRightDeg
+                            ),
                             fontSize = 11.sp,
                             fontFamily = FontFamily.Monospace,
                             color = Color.LightGray,
@@ -728,6 +876,33 @@ private fun CockpitLandscapeStage(
                     controlsContent()
                 }
             }
+
+            CockpitLayoutMode.OBD_DASH -> {
+                Box(
+                    modifier = Modifier
+                        .weight(2.1f)
+                        .fillMaxHeight(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    ObdRaceDashLayout(
+                        telemetryState = telemetryState,
+                        bleState = bleState,
+                        speedUnit = speedUnit,
+                        isLandscape = true,
+                        onOpenDiagnostics = onOpenDiagnostics
+                    )
+                }
+
+                Column(
+                    modifier = Modifier
+                        .weight(0.9f)
+                        .fillMaxHeight(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    controlsContent()
+                }
+            }
         }
     }
 }
@@ -838,12 +1013,19 @@ private fun LandscapeActionControls(
     isDemoMode: Boolean,
     isPaused: Boolean,
     hasActiveBike: Boolean,
+    isDvrLandscape: Boolean = false,
     onPauseRide: () -> Unit,
     onResumeRide: () -> Unit,
     onStop: () -> Unit,
     onStartRide: () -> Unit,
     onCalibrateZero: () -> Unit
 ) {
+    val btnModifier = if (isDvrLandscape) {
+        Modifier.heightIn(min = 76.dp).widthIn(min = 88.dp)
+    } else {
+        Modifier.heightIn(min = 44.dp)
+    }
+    val btnFontSize = if (isDvrLandscape) 13.sp else 11.sp
     Row(
         horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically
@@ -854,36 +1036,36 @@ private fun LandscapeActionControls(
                     onClick = onPauseRide,
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.tertiary),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                    modifier = Modifier.heightIn(min = 44.dp)
+                    modifier = btnModifier
                 ) {
-                    Text(tr("PAUSE", "PAUZA", "หยุดชั่วคราว"), color = Color.Black, fontSize = 11.sp, maxLines = 1)
+                    Text(tr("PAUSE", "PAUZA", "หยุดชั่วคราว"), color = Color.Black, fontSize = btnFontSize, maxLines = 1)
                 }
             } else if (!isDemoMode && isPaused) {
                 Button(
                     onClick = onResumeRide,
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00E676)),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                    modifier = Modifier.heightIn(min = 44.dp)
+                    modifier = btnModifier
                 ) {
-                    Text(tr("RESUME", "POKRAČOVAŤ", "ทำต่อ"), color = Color.Black, fontSize = 11.sp, maxLines = 1)
+                    Text(tr("RESUME", "POKRAČOVAŤ", "ทำต่อ"), color = Color.Black, fontSize = btnFontSize, maxLines = 1)
                 }
             }
             OutlinedButton(
                 onClick = onCalibrateZero,
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                modifier = Modifier.heightIn(min = 44.dp)
+                modifier = btnModifier
             ) {
-                Text(tr("0°", "0°", "0°"), fontSize = 11.sp, maxLines = 1)
+                Text(tr("0°", "0°", "0°"), fontSize = btnFontSize, maxLines = 1)
             }
             Button(
                 onClick = onStop,
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                modifier = Modifier.heightIn(min = 44.dp)
+                modifier = btnModifier
             ) {
                 Text(
                     text = if (isDemoMode) tr("STOP SIM", "ZASTAVIŤ SIM", "หยุดจำลอง") else tr("STOP", "ZASTAVIŤ", "หยุด"),
-                    fontSize = 11.sp,
+                    fontSize = btnFontSize,
                     maxLines = 1
                 )
             }
@@ -892,16 +1074,16 @@ private fun LandscapeActionControls(
                 onClick = onStartRide,
                 enabled = hasActiveBike,
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                modifier = Modifier.heightIn(min = 44.dp)
+                modifier = btnModifier
             ) {
-                Text(tr("START", "ŠTART", "เริ่ม"), fontSize = 11.sp, maxLines = 1)
+                Text(tr("START", "ŠTART", "เริ่ม"), fontSize = btnFontSize, maxLines = 1)
             }
             OutlinedButton(
                 onClick = onCalibrateZero,
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                modifier = Modifier.heightIn(min = 44.dp)
+                modifier = btnModifier
             ) {
-                Text(tr("0° Cal", "0° Kal", "ตั้งค่า 0°"), fontSize = 11.sp, maxLines = 1)
+                Text(tr("0° Cal", "0° Kal", "ตั้งค่า 0°"), fontSize = btnFontSize, maxLines = 1)
             }
         }
     }
@@ -1374,7 +1556,10 @@ fun ApexRLayout(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
-                text = "L ${telemetryState.peakLeanLeftDeg.toInt()}° • R ${telemetryState.peakLeanRightDeg.toInt()}°",
+                text = LeanAngleFilterPolicy.formatPeakPair(
+                    telemetryState.peakLeanLeftDeg,
+                    telemetryState.peakLeanRightDeg
+                ),
                 fontSize = 12.sp,
                 fontFamily = FontFamily.Monospace,
                 color = Color.LightGray,

@@ -1,7 +1,9 @@
 package com.motogeek.telemetry.domain.routing
 
+import com.motogeek.telemetry.ui.theme.AppLang
 import kotlinx.serialization.Serializable
 import java.util.EnumMap
+import java.util.Locale
 import kotlin.math.*
 
 enum class RoutingProfile(
@@ -9,15 +11,26 @@ enum class RoutingProfile(
     val labelEn: String,
     val labelSk: String,
     val usesBrouter: Boolean,
-    val brfName: String
+    val brfName: String,
+    val labelTh: String = ""
 ) {
-    MOTO_TWISTY("MOTO_TWISTY", "Twisty Moto Roads", "Kľukaté moto okresky", true, "kurve-twisty"),
-    MOTO_FAST("MOTO_FAST", "Fast Moto / Touring", "Rýchla moto trasa", true, "kurve-moto-fast"),
-    OFFROAD_ENDURO("OFFROAD_ENDURO", "OffRoad / Gravel", "OffRoad / Šotolina", true, "kurve-offroad"),
-    BICYCLE_TREKKING("BICYCLE_TREKKING", "Calm / Bicycle / Trails", "Pokojná jazda / bicykel / chodníky", true, "trekking"),
-    SHORTEST("SHORTEST", "Shortest (Offline BRouter)", "Najkratšia (Offline BRouter)", true, "shortest"),
-    CAR_FASTEST("CAR_FASTEST", "Car (Fastest / Highway)", "Auto (Najrýchlejšia / Diaľnica)", false, "car-external"),
-    CAR_SHORTEST("CAR_SHORTEST", "Car (No Tolls / Scenic)", "Auto (Bez poplatkov)", false, "car-external");
+    MOTO_TWISTY("MOTO_TWISTY", "Twisty Moto Roads", "Kľukaté moto okresky", true, "kurve-twisty", "เส้นทางโค้งมอเตอร์ไซค์"),
+    MOTO_FAST("MOTO_FAST", "Fast Moto / Touring", "Rýchla moto trasa", true, "kurve-moto-fast", "มอเตอร์ไซค์ทางไกล / ทัวริ่ง"),
+    OFFROAD_ENDURO("OFFROAD_ENDURO", "OffRoad / Gravel", "OffRoad / Šotolina", true, "kurve-offroad", "ออฟโรด / ทางลูกรัง"),
+    BICYCLE_TREKKING("BICYCLE_TREKKING", "Calm / Bicycle / Trails", "Pokojná jazda / bicykel / chodníky", true, "trekking", "ขี่ชิล / จักรยาน / ทางเดินป่า"),
+    SHORTEST("SHORTEST", "Shortest (Offline BRouter)", "Najkratšia (Offline BRouter)", true, "shortest", "สั้นที่สุด (BRouter ออฟไลน์)"),
+    CAR_FASTEST("CAR_FASTEST", "Car (Fastest / Highway)", "Auto (Najrýchlejšia / Diaľnica)", false, "car-external", "รถยนต์ (เร็วที่สุด / ทางด่วน)"),
+    CAR_SHORTEST("CAR_SHORTEST", "Car (No Tolls / Scenic)", "Auto (Bez poplatkov)", false, "car-external", "รถยนต์ (เลี่ยงค่าผ่านทาง / ชมวิว)");
+
+    fun label(lang: AppLang): String = when (lang) {
+        AppLang.SK -> labelSk
+        AppLang.TH -> labelTh.ifBlank { labelEn }
+        AppLang.EN -> labelEn
+    }
+
+    fun label(langCode: String): String = label(AppLang.fromCode(langCode))
+
+    fun label(isSk: Boolean): String = label(if (isSk) AppLang.SK else AppLang.EN)
 
     companion object {
         fun fromCode(code: String?): RoutingProfile =
@@ -30,15 +43,24 @@ enum class MotorbikeType(
     val code: String,
     val labelEn: String,
     val labelSk: String,
-    val isRoadOnly: Boolean
+    val isRoadOnly: Boolean,
+    val labelTh: String = ""
 ) {
-    ROAD_SPORT("ROAD_SPORT", "Road / Sport", "Cestná / Šport", true),
-    TOURING("TOURING", "Touring", "Turistická", true),
-    ADVENTURE("ADVENTURE", "Adventure", "Adventure", false),
-    ENDURO("ENDURO", "OffRoad", "OffRoad", false),
-    SCOOTER_URBAN("SCOOTER_URBAN", "Scooter / Urban", "Skúter / Mesto", true);
+    ROAD_SPORT("ROAD_SPORT", "Road / Sport", "Cestná / Šport", true, "ทางเรียบ / สปอร์ต"),
+    TOURING("TOURING", "Touring", "Turistická", true, "ทัวริ่ง"),
+    ADVENTURE("ADVENTURE", "Adventure", "Adventure", false, "แอดเวนเจอร์"),
+    ENDURO("ENDURO", "OffRoad", "OffRoad", false, "ออฟโรด"),
+    SCOOTER_URBAN("SCOOTER_URBAN", "Scooter / Urban", "Skúter / Mesto", true, "สกู๊ตเตอร์ / ในเมือง");
 
-    fun label(isSk: Boolean): String = if (isSk) labelSk else labelEn
+    fun label(lang: AppLang): String = when (lang) {
+        AppLang.SK -> labelSk
+        AppLang.TH -> labelTh.ifBlank { labelEn }
+        AppLang.EN -> labelEn
+    }
+
+    fun label(langCode: String): String = label(AppLang.fromCode(langCode))
+
+    fun label(isSk: Boolean): String = label(if (isSk) AppLang.SK else AppLang.EN)
 
     companion object {
         fun fromCode(code: String?): MotorbikeType? =
@@ -69,21 +91,30 @@ enum class RoutePreviewStyle(
     val labelSk: String,
     val profile: RoutingProfile,
     val isStrictRoadOnly: Boolean = false,
-    val brfName: String
+    val brfName: String,
+    val labelTh: String = ""
 ) {
-    FASTEST("FASTEST", "Fastest", "Najrýchlejšia", RoutingProfile.MOTO_FAST, isStrictRoadOnly = true, brfName = "kurve-road-fast"),
-    TOURING("TOURING", "Touring Flow", "Turistická plynulá", RoutingProfile.MOTO_FAST, isStrictRoadOnly = true, brfName = "kurve-road-touring"),
-    CURVY("CURVY", "Curvy Road", "Kľukatá cesta", RoutingProfile.MOTO_TWISTY, isStrictRoadOnly = true, brfName = "kurve-road-curvy"),
-    EXTRA_CURVY("EXTRA_CURVY", "Extra Curvy (Longer)", "Extra kľukatá (Dlhšia)", RoutingProfile.MOTO_TWISTY, isStrictRoadOnly = true, brfName = "kurve-road-extra-curvy"),
-    NICEST("NICEST", "Nicest (Scenic)", "Najkrajšia (Vyhliadky)", RoutingProfile.MOTO_TWISTY, isStrictRoadOnly = true, brfName = "kurve-road-scenic"),
-    NO_ENDURO("NO_ENDURO", "No OffRoad", "Bez OffRoadu", RoutingProfile.MOTO_TWISTY, isStrictRoadOnly = true, brfName = "kurve-no-enduro"),
-    NO_HIGHWAYS("NO_HIGHWAYS", "No Highways", "Bez diaľnic", RoutingProfile.SHORTEST, isStrictRoadOnly = true, brfName = "kurve-road-scooter"),
-    ADVENTURE("ADVENTURE", "Adventure", "Adventure mix", RoutingProfile.OFFROAD_ENDURO, isStrictRoadOnly = false, brfName = "kurve-adventure-mix"),
-    GRAVEL_EXPLORER("GRAVEL_EXPLORER", "Gravel Explorer", "Šotolina Explorer", RoutingProfile.OFFROAD_ENDURO, isStrictRoadOnly = false, brfName = "kurve-gravel-explorer"),
-    MOSTLY_ENDURO("MOSTLY_ENDURO", "Mostly OffRoad", "Prevažne OffRoad", RoutingProfile.OFFROAD_ENDURO, isStrictRoadOnly = false, brfName = "kurve-mostly-enduro"),
-    HARD_ENDURO("HARD_ENDURO", "Hard OffRoad", "Ťažký OffRoad", RoutingProfile.OFFROAD_ENDURO, isStrictRoadOnly = false, brfName = "kurve-hard-enduro");
+    FASTEST("FASTEST", "Fastest", "Najrýchlejšia", RoutingProfile.MOTO_FAST, isStrictRoadOnly = true, brfName = "kurve-road-fast", labelTh = "เร็วที่สุด"),
+    TOURING("TOURING", "Touring Flow", "Turistická plynulá", RoutingProfile.MOTO_FAST, isStrictRoadOnly = true, brfName = "kurve-road-touring", labelTh = "ทัวริ่งลื่นไหล"),
+    CURVY("CURVY", "Curvy Road", "Kľukatá cesta", RoutingProfile.MOTO_TWISTY, isStrictRoadOnly = true, brfName = "kurve-road-curvy", labelTh = "เส้นทางโค้ง"),
+    EXTRA_CURVY("EXTRA_CURVY", "Extra Curvy (Longer)", "Extra kľukatá (Dlhšia)", RoutingProfile.MOTO_TWISTY, isStrictRoadOnly = true, brfName = "kurve-road-extra-curvy", labelTh = "โค้งจัดเต็ม (ไกลขึ้น)"),
+    NICEST("NICEST", "Nicest (Scenic)", "Najkrajšia (Vyhliadky)", RoutingProfile.MOTO_TWISTY, isStrictRoadOnly = true, brfName = "kurve-road-scenic", labelTh = "วิวสวยที่สุด"),
+    NO_ENDURO("NO_ENDURO", "No OffRoad", "Bez OffRoadu", RoutingProfile.MOTO_TWISTY, isStrictRoadOnly = true, brfName = "kurve-no-enduro", labelTh = "ไม่ลงออฟโรด"),
+    NO_HIGHWAYS("NO_HIGHWAYS", "No Highways", "Bez diaľnic", RoutingProfile.SHORTEST, isStrictRoadOnly = true, brfName = "kurve-road-scooter", labelTh = "เลี่ยงทางด่วน"),
+    ADVENTURE("ADVENTURE", "Adventure", "Adventure mix", RoutingProfile.OFFROAD_ENDURO, isStrictRoadOnly = false, brfName = "kurve-adventure-mix", labelTh = "แอดเวนเจอร์มิกซ์"),
+    GRAVEL_EXPLORER("GRAVEL_EXPLORER", "Gravel Explorer", "Šotolina Explorer", RoutingProfile.OFFROAD_ENDURO, isStrictRoadOnly = false, brfName = "kurve-gravel-explorer", labelTh = "ลุยทางลูกรัง"),
+    MOSTLY_ENDURO("MOSTLY_ENDURO", "Mostly OffRoad", "Prevažne OffRoad", RoutingProfile.OFFROAD_ENDURO, isStrictRoadOnly = false, brfName = "kurve-mostly-enduro", labelTh = "เน้นออฟโรด"),
+    HARD_ENDURO("HARD_ENDURO", "Hard OffRoad", "Ťažký OffRoad", RoutingProfile.OFFROAD_ENDURO, isStrictRoadOnly = false, brfName = "kurve-hard-enduro", labelTh = "ฮาร์ดออฟโรด");
 
-    fun label(isSk: Boolean): String = if (isSk) labelSk else labelEn
+    fun label(lang: AppLang): String = when (lang) {
+        AppLang.SK -> labelSk
+        AppLang.TH -> labelTh.ifBlank { labelEn }
+        AppLang.EN -> labelEn
+    }
+
+    fun label(langCode: String): String = label(AppLang.fromCode(langCode))
+
+    fun label(isSk: Boolean): String = label(if (isSk) AppLang.SK else AppLang.EN)
 
     companion object {
         fun fromCode(code: String?): RoutePreviewStyle? =
@@ -96,14 +127,23 @@ enum class RouteTerrainType(
     val code: String,
     val labelEn: String,
     val labelSk: String,
-    val colorHex: String
+    val colorHex: String,
+    val labelTh: String = ""
 ) {
-    ROAD("ROAD", "Road", "Cesta", "#2979FF"),
-    PAVED("PAVED", "Paved", "Asfalt", "#00E5FF"),
-    UNPAVED("UNPAVED", "Unpaved", "Šotolina", "#FFB300"),
-    ENDURO("ENDURO", "OffRoad", "OffRoad", "#FF5722");
+    ROAD("ROAD", "Road 1st Class", "Cesta 1. tr.", "#2979FF", "ถนนสายหลัก"),
+    PAVED("PAVED", "Road 2nd–3rd", "Cesta 2.–3. tr.", "#00E5FF", "ถนนลาดยางสายรอง"),
+    UNPAVED("UNPAVED", "Road 4th–5th", "Cesta 4.–5. tr.", "#FFB300", "ทางลูกรัง / ดิน"),
+    ENDURO("ENDURO", "Enduro", "Enduro", "#FF5722", "ทางเอนดูโร่");
 
-    fun label(isSk: Boolean): String = if (isSk) labelSk else labelEn
+    fun label(lang: AppLang): String = when (lang) {
+        AppLang.SK -> labelSk
+        AppLang.TH -> labelTh.ifBlank { labelEn }
+        AppLang.EN -> labelEn
+    }
+
+    fun label(langCode: String): String = label(AppLang.fromCode(langCode))
+
+    fun label(isSk: Boolean): String = label(if (isSk) AppLang.SK else AppLang.EN)
 }
 
 @Serializable
@@ -216,8 +256,182 @@ data class ComputedRoute(
     val scenicPoiCount: Int = 0,
     val scenicPoiNames: List<String> = emptyList(),
     val borderAnalysis: BorderCrossingAnalysis? = null,
-    val isDirectBeeline: Boolean = false
-)
+    val isDirectBeeline: Boolean = false,
+    val optionLabelTh: String = ""
+) {
+    fun localizedOptionLabel(langCode: String, fallback: String = ""): String =
+        localizedOptionLabel(AppLang.fromCode(langCode), fallback)
+
+    fun localizedOptionLabel(lang: AppLang, fallback: String = ""): String {
+        val styleFallback = if (styleCode.isNotBlank()) {
+            RoutePreviewStyle.fromCode(styleCode)?.label(lang).orEmpty()
+        } else {
+            ""
+        }
+        return when (lang) {
+            AppLang.SK -> optionLabelSk.ifBlank { styleFallback }.ifBlank { optionLabelEn }.ifBlank { fallback }
+            AppLang.TH -> optionLabelTh.ifBlank { styleFallback }.ifBlank { optionLabelEn }.ifBlank { fallback }
+            AppLang.EN -> optionLabelEn.ifBlank { styleFallback }.ifBlank { fallback }
+        }
+    }
+}
+
+/**
+ * Shared EN/SK/TH localization helper for turn-by-turn navigation instructions and voice prompts.
+ */
+object RouteInstructionLocalization {
+    private val ENGLISH_MANEUVER_PREFIXES = listOf(
+        "head out", "head directly", "turn ", "sharp turn", "continue",
+        "roundabout", "rotary", "depart", "arrive", "fork", "merge",
+        "on ramp", "off ramp", "end of road", "new name", "notification",
+        "use lane", "make a u-turn"
+    )
+
+    fun isEnglishManeuverText(text: String): Boolean {
+        val lower = text.trim().lowercase(Locale.ROOT)
+        if (lower.isEmpty()) return false
+        return ENGLISH_MANEUVER_PREFIXES.any { lower.startsWith(it) }
+    }
+
+    fun formatTurnInstruction(
+        turnType: String,
+        roadName: String = "",
+        lang: AppLang,
+        slightHint: Boolean = false
+    ): String {
+        val road = roadName.trim()
+        return when (turnType.uppercase(Locale.ROOT)) {
+            "ARRIVE" -> when (lang) {
+                AppLang.SK -> "Dorazili ste do cieľa"
+                AppLang.TH -> "ถึงจุดหมายแล้ว"
+                AppLang.EN -> "Arrive at destination"
+            }
+            "DEPART" -> when (lang) {
+                AppLang.SK -> if (road.isNotEmpty()) "Vydajte sa po $road" else "Vydajte sa po trase"
+                AppLang.TH -> if (road.isNotEmpty()) "ออกเดินทางไปตาม $road" else "ออกเดินทางตามเส้นทาง"
+                AppLang.EN -> if (road.isNotEmpty()) "Head out on $road" else "Head out on route"
+            }
+            "ROUNDABOUT" -> when (lang) {
+                AppLang.SK -> if (road.isNotEmpty()) "Vojdite na kruhový objazd smer $road" else "Vojdite na kruhový objazd"
+                AppLang.TH -> if (road.isNotEmpty()) "เข้าวงเวียนมุ่งหน้า $road" else "เข้าวงเวียน"
+                AppLang.EN -> if (road.isNotEmpty()) "Enter roundabout onto $road" else "Enter roundabout"
+            }
+            "U_TURN", "UTURN" -> when (lang) {
+                AppLang.SK -> if (road.isNotEmpty()) "Otočte sa do protismeru na $road" else "Otočte sa do protismeru"
+                AppLang.TH -> if (road.isNotEmpty()) "กลับรถเข้าสู่ $road" else "กลับรถ"
+                AppLang.EN -> if (road.isNotEmpty()) "Make a U-turn onto $road" else "Make a U-turn"
+            }
+            "SHARP_LEFT" -> when (lang) {
+                AppLang.SK -> if (road.isNotEmpty()) "Ostrá zákruta doľava na $road" else "Ostrá zákruta doľava"
+                AppLang.TH -> if (road.isNotEmpty()) "เลี้ยวซ้ายหักศอกเข้าสู่ $road" else "เลี้ยวซ้ายหักศอก"
+                AppLang.EN -> if (road.isNotEmpty()) "Sharp turn left onto $road" else "Sharp turn left"
+            }
+            "LEFT" -> if (slightHint) {
+                when (lang) {
+                    AppLang.SK -> if (road.isNotEmpty()) "Držte sa vľavo na $road" else "Držte sa vľavo"
+                    AppLang.TH -> if (road.isNotEmpty()) "เบี่ยงซ้ายเข้าสู่ $road" else "เบี่ยงซ้าย"
+                    AppLang.EN -> if (road.isNotEmpty()) "Bear left onto $road" else "Bear left"
+                }
+            } else {
+                when (lang) {
+                    AppLang.SK -> if (road.isNotEmpty()) "Odbočte doľava na $road" else "Odbočte doľava"
+                    AppLang.TH -> if (road.isNotEmpty()) "เลี้ยวซ้ายเข้าสู่ $road" else "เลี้ยวซ้าย"
+                    AppLang.EN -> if (road.isNotEmpty()) "Turn left onto $road" else "Turn left"
+                }
+            }
+            "SHARP_RIGHT" -> when (lang) {
+                AppLang.SK -> if (road.isNotEmpty()) "Ostrá zákruta doprava na $road" else "Ostrá zákruta doprava"
+                AppLang.TH -> if (road.isNotEmpty()) "เลี้ยวขวาหักศอกเข้าสู่ $road" else "เลี้ยวขวาหักศอก"
+                AppLang.EN -> if (road.isNotEmpty()) "Sharp turn right onto $road" else "Sharp turn right"
+            }
+            "RIGHT" -> if (slightHint) {
+                when (lang) {
+                    AppLang.SK -> if (road.isNotEmpty()) "Držte sa vpravo na $road" else "Držte sa vpravo"
+                    AppLang.TH -> if (road.isNotEmpty()) "เบี่ยงขวาเข้าสู่ $road" else "เบี่ยงขวา"
+                    AppLang.EN -> if (road.isNotEmpty()) "Bear right onto $road" else "Bear right"
+                }
+            } else {
+                when (lang) {
+                    AppLang.SK -> if (road.isNotEmpty()) "Odbočte doprava na $road" else "Odbočte doprava"
+                    AppLang.TH -> if (road.isNotEmpty()) "เลี้ยวขวาเข้าสู่ $road" else "เลี้ยวขวา"
+                    AppLang.EN -> if (road.isNotEmpty()) "Turn right onto $road" else "Turn right"
+                }
+            }
+            else -> when (lang) {
+                AppLang.SK -> if (road.isNotEmpty()) "Pokračujte rovno po $road" else "Pokračujte rovno"
+                AppLang.TH -> if (road.isNotEmpty()) "ตรงไปตาม $road" else "ตรงไป"
+                AppLang.EN -> if (road.isNotEmpty()) "Continue onto $road" else "Continue"
+            }
+        }
+    }
+
+    fun formatOsrmInstruction(
+        maneuverType: String,
+        modifier: String,
+        roadName: String,
+        turnType: String,
+        lang: AppLang
+    ): String {
+        val modLower = modifier.lowercase(Locale.ROOT)
+        if (lang == AppLang.EN) {
+            return buildString {
+                append(maneuverType.replaceFirstChar { it.uppercase() })
+                if (modifier.isNotBlank()) append(" $modifier")
+                if (roadName.isNotBlank()) append(" onto $roadName")
+            }.ifBlank { "Continue" }
+        }
+        val slight = modLower.contains("slight")
+        return formatTurnInstruction(
+            turnType = turnType,
+            roadName = roadName,
+            lang = lang,
+            slightHint = slight
+        )
+    }
+
+    fun localizeInstruction(instruction: RouteInstruction, lang: AppLang): RouteInstruction {
+        if (lang == AppLang.EN) return instruction
+        val raw = instruction.text.trim()
+        if (raw.isNotEmpty() && !isEnglishManeuverText(raw)) {
+            return instruction
+        }
+        val lower = raw.lowercase(Locale.ROOT)
+        val localizedText = when {
+            lower.startsWith("head directly toward ") -> {
+                val target = raw.substring("head directly toward ".length).trim()
+                when (lang) {
+                    AppLang.SK -> "Choďte priamo smer $target"
+                    AppLang.TH -> "มุ่งหน้าตรงไปยัง $target"
+                    AppLang.EN -> raw
+                }
+            }
+            lower.startsWith("arrive at ") -> {
+                val dest = raw.substring("arrive at ".length).trim()
+                if (dest.isEmpty() || dest.equals("destination", ignoreCase = true)) {
+                    formatTurnInstruction("ARRIVE", "", lang)
+                } else {
+                    when (lang) {
+                        AppLang.SK -> "Dorazili ste do: $dest"
+                        AppLang.TH -> "ถึง $dest แล้ว"
+                        AppLang.EN -> raw
+                    }
+                }
+            }
+            else -> formatTurnInstruction(
+                turnType = instruction.turnType,
+                roadName = instruction.roadName,
+                lang = lang,
+                slightHint = lower.contains("slight")
+            )
+        }
+        return if (localizedText == instruction.text) instruction else instruction.copy(text = localizedText)
+    }
+
+    fun localizeList(instructions: List<RouteInstruction>, lang: AppLang): List<RouteInstruction> {
+        if (lang == AppLang.EN || instructions.isEmpty()) return instructions
+        return instructions.map { localizeInstruction(it, lang) }
+    }
+}
 
 object RouteDurationEstimator {
     private const val MIN_CURVE_ANGLE_DEG = 28.0

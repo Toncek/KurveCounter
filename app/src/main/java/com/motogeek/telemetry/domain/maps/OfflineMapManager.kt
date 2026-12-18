@@ -3,6 +3,7 @@ package com.motogeek.telemetry.domain.maps
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import com.motogeek.telemetry.BuildConfig
 import com.motogeek.telemetry.data.local.TelemetryTrackPointEntity
 import com.motogeek.telemetry.domain.poi.OfflineMapPoiProvider
 import com.motogeek.telemetry.domain.routing.RoutePoint
@@ -10,6 +11,7 @@ import com.motogeek.telemetry.domain.telemetry.GpxTelemetryCodec
 import com.motogeek.telemetry.service.NetworkCheckResult
 import com.motogeek.telemetry.service.NetworkPolicyGuard
 import com.motogeek.telemetry.service.TelemetryPreferences
+import com.motogeek.telemetry.ui.theme.AppLang
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -70,71 +72,103 @@ enum class MapDownloadVersion(
     val labelEn: String,
     val labelSk: String,
     val subtitleEn: String,
-    val subtitleSk: String
+    val subtitleSk: String,
+    val labelTh: String = labelEn,
+    val subtitleTh: String = subtitleEn
 ) {
     MAPSFORGE_V5(
         "MAPSFORGE_V5",
         "Mapsforge v5 (.map)",
         "Mapsforge v5 (.map)",
         "Fast official OSM offline vector .map",
-        "Oficiálna rýchla offline OSM .map"
+        "Oficiálna rýchla offline OSM .map",
+        "Mapsforge v5 (.map)",
+        "แผนที่เวกเตอร์ออฟไลน์ OSM อย่างเป็นทางการและรวดเร็ว (.map)"
     ),
     OPENANDROMAPS_V5(
         "OPENANDROMAPS_V5",
         "OpenAndroMaps v5 (.map + SRTM)",
         "OpenAndroMaps v5 (.map + SRTM)",
         "Offroad trails + SRTM elevation contours",
-        "Offroad trasy + SRTM vrstevnice"
+        "Offroad trasy + SRTM vrstevnice",
+        "OpenAndroMaps v5 (.map + SRTM)",
+        "เส้นทางออฟโรด + เส้นชั้นความสูง SRTM"
     ),
     OPENANDROMAPS_V4(
         "OPENANDROMAPS_V4",
         "OpenAndroMaps v4 Legacy (.map)",
         "OpenAndroMaps v4 staršia (.map)",
         "Legacy v4 format with SRTM contours",
-        "Staršia v4 verzia s vrstevnicami"
+        "Staršia v4 verzia s vrstevnicami",
+        "OpenAndroMaps v4 รุ่นเก่า (.map)",
+        "รูปแบบ v4 รุ่นเก่าพร้อมเส้นชั้นความสูง SRTM"
     ),
     OUTDOOR_TOURING(
         "OUTDOOR_TOURING",
         "Outdoor Touring (Mapy-Style)",
         "Outdoor Touring (Mapy štýl)",
         "Native MapLibre TilePyramid (Outdoor Touring)",
-        "Natívny MapLibre TilePyramid (Outdoor Touring)"
+        "Natívny MapLibre TilePyramid (Outdoor Touring)",
+        "Outdoor Touring (สไตล์ Mapy)",
+        "MapLibre TilePyramid แบบเนทีฟ (Outdoor Touring)"
     ),
     OPENFREEMAP_VECTOR(
         "OPENFREEMAP_VECTOR",
         "OpenFreeMap Vector Pack",
         "OpenFreeMap vektorový balík",
         "Native MapLibre TilePyramid (Liberty)",
-        "Natívny MapLibre TilePyramid (Liberty)"
+        "Natívny MapLibre TilePyramid (Liberty)",
+        "ชุดเวกเตอร์ OpenFreeMap",
+        "MapLibre TilePyramid แบบเนทีฟ (Liberty)"
     ),
     OPENFREEMAP_BRIGHT(
         "OPENFREEMAP_BRIGHT",
         "OpenFreeMap Bright Pack",
         "OpenFreeMap Bright balík",
         "Native MapLibre TilePyramid (Bright)",
-        "Natívny MapLibre TilePyramid (Bright)"
+        "Natívny MapLibre TilePyramid (Bright)",
+        "ชุด OpenFreeMap Bright",
+        "MapLibre TilePyramid แบบเนทีฟ (Bright)"
     ),
     OPENFREEMAP_POSITRON(
         "OPENFREEMAP_POSITRON",
         "OpenFreeMap Positron Pack",
         "OpenFreeMap Positron balík",
         "Native MapLibre TilePyramid (Positron)",
-        "Natívny MapLibre TilePyramid (Positron)"
+        "Natívny MapLibre TilePyramid (Positron)",
+        "ชุด OpenFreeMap Positron",
+        "MapLibre TilePyramid แบบเนทีฟ (Positron)"
     ),
     OSM_STANDARD_RASTER(
         "OSM_STANDARD_RASTER",
         "OpenStreetMap Standard Pack",
         "OpenStreetMap Štandard balík",
         "Offline OSM Standard Raster TilePack",
-        "Offline OSM Štandard rastrový balík"
+        "Offline OSM Štandard rastrový balík",
+        "ชุดแผนที่ OpenStreetMap มาตรฐาน",
+        "ชุดแผนที่ Raster OSM มาตรฐานออฟไลน์"
     ),
     OPENTOPOMAP_TOPO(
         "OPENTOPOMAP_TOPO",
         "OpenTopoMap SRTM Pack",
         "OpenTopoMap SRTM balík",
         "Offline SRTM Topo Raster TilePack",
-        "Offline SRTM Topo rastrový balík"
-    )
+        "Offline SRTM Topo rastrový balík",
+        "ชุดแผนที่ภูมิประเทศ OpenTopoMap SRTM",
+        "ชุดแผนที่ Raster ภูมิประเทศ SRTM ออฟไลน์"
+    );
+
+    fun label(lang: AppLang): String = lang.pick(labelEn, labelSk, labelTh)
+
+    fun label(langCode: String): String = label(AppLang.fromCode(langCode))
+
+    fun label(isSk: Boolean): String = label(if (isSk) AppLang.SK else AppLang.EN)
+
+    fun subtitle(lang: AppLang): String = lang.pick(subtitleEn, subtitleSk, subtitleTh)
+
+    fun subtitle(langCode: String): String = subtitle(AppLang.fromCode(langCode))
+
+    fun subtitle(isSk: Boolean): String = subtitle(if (isSk) AppLang.SK else AppLang.EN)
 }
 
 data class CountryMapSpec(
@@ -149,8 +183,15 @@ data class CountryMapSpec(
     val south: Double,
     val east: Double,
     val west: Double,
-    val brouterSegments: List<String> = emptyList()
-)
+    val brouterSegments: List<String> = emptyList(),
+    val nameTh: String = nameEn
+) {
+    fun name(lang: AppLang): String = lang.pick(nameEn, nameSk, nameTh)
+
+    fun name(langCode: String): String = name(AppLang.fromCode(langCode))
+
+    fun name(isSk: Boolean): String = name(if (isSk) AppLang.SK else AppLang.EN)
+}
 
 data class RemoteMapVersionInfo(
     val url: String,
@@ -171,8 +212,23 @@ data class ProtomapsRegionPreset(
     val north: Double = 49.65,
     val south: Double = 47.70,
     val east: Double = 22.60,
-    val west: Double = 16.80
-)
+    val west: Double = 16.80,
+    val titleTh: String = titleEn,
+    val subtitleSk: String = subtitle,
+    val subtitleTh: String = subtitle
+) {
+    fun title(lang: AppLang): String = lang.pick(titleEn, titleSk, titleTh)
+
+    fun title(langCode: String): String = title(AppLang.fromCode(langCode))
+
+    fun title(isSk: Boolean): String = title(if (isSk) AppLang.SK else AppLang.EN)
+
+    fun subtitle(lang: AppLang): String = lang.pick(subtitle, subtitleSk, subtitleTh)
+
+    fun subtitle(langCode: String): String = subtitle(AppLang.fromCode(langCode))
+
+    fun subtitle(isSk: Boolean): String = subtitle(if (isSk) AppLang.SK else AppLang.EN)
+}
 
 data class OfflineMapFileEntry(
     val file: File,
@@ -230,7 +286,12 @@ object MapLibreInitializer {
                     MapLibre.getInstance(appCtx)
                     runCatching {
                         val offlineManager = OfflineManager.getInstance(appCtx)
-                        offlineManager.setMaximumAmbientCacheSize(256L * 1024L * 1024L, null)
+                        val ambientCacheBytes = if (BuildConfig.IS_DVR_LAUNCHER) {
+                            64L * 1024L * 1024L
+                        } else {
+                            256L * 1024L * 1024L
+                        }
+                        offlineManager.setMaximumAmbientCacheSize(ambientCacheBytes, null)
                         offlineManager.setOfflineMapboxTileCountLimit(500_000L)
                     }
                     initialized = true
@@ -253,6 +314,9 @@ class OfflineMapManager(private val context: Context) {
     private val activeDownloadJobs = ConcurrentHashMap<String, Job>()
     private val pendingNativeDownloadKeys = ConcurrentHashMap.newKeySet<String>()
     private val inFlightFileTargets = ConcurrentHashMap.newKeySet<String>()
+
+    private fun currentLang(): AppLang =
+        AppLang.fromCode(TelemetryPreferences(context).appLanguageCode)
 
     fun cancelDownload(id: String) {
         activeDownloadCalls.remove(id)?.cancel()
@@ -342,7 +406,8 @@ class OfflineMapManager(private val context: Context) {
                         south = -35.0,
                         east = 150.0,
                         west = -120.0,
-                        brouterSegments = emptyList()
+                        brouterSegments = emptyList(),
+                        nameTh = displayName
                     )
                 }
             }
@@ -458,7 +523,9 @@ class OfflineMapManager(private val context: Context) {
                     isOffline = true,
                     kind = "MAPSFORGE_MAP",
                     attributionText = "© OpenStreetMap contributors • Offline Mapsforge / OpenAndroMaps (.map)",
-                    attributionUrl = "https://www.openstreetmap.org/copyright"
+                    attributionUrl = "https://www.openstreetmap.org/copyright",
+                    titleTh = entry.name,
+                    subtitleTh = "แผนที่ออฟไลน์ Mapsforge .map • $sizeLabel"
                 )
                 "TILEPACK" -> {
                     val manifest = readTilePackManifest(entry.file)
@@ -474,7 +541,9 @@ class OfflineMapManager(private val context: Context) {
                         isOffline = true,
                         kind = "TILEPACK",
                         attributionText = "© OpenStreetMap contributors • Offline Raster TilePack",
-                        attributionUrl = "https://www.openstreetmap.org/copyright"
+                        attributionUrl = "https://www.openstreetmap.org/copyright",
+                        titleTh = title,
+                        subtitleTh = "ชุดแผนที่ Raster ออฟไลน์ (z$minZ–z$maxZ) • $sizeLabel"
                     )
                 }
                 "PMTILES", "SRTM_PMTILES" -> MapSourceOption(
@@ -486,7 +555,9 @@ class OfflineMapManager(private val context: Context) {
                     isOffline = true,
                     kind = "PMTILES",
                     attributionText = "© OpenStreetMap contributors • Protomaps PMTiles",
-                    attributionUrl = "https://www.openstreetmap.org/copyright"
+                    attributionUrl = "https://www.openstreetmap.org/copyright",
+                    titleTh = entry.name,
+                    subtitleTh = "แผนที่ออฟไลน์ PMTiles • $sizeLabel"
                 )
                 "STYLE_JSON" -> MapSourceOption(
                     id = "CUSTOM_STYLE:${entry.name}",
@@ -497,7 +568,9 @@ class OfflineMapManager(private val context: Context) {
                     isOffline = true,
                     kind = "STYLE_JSON",
                     attributionText = "Custom MapLibre JSON style • Attribution per style source",
-                    attributionUrl = "https://maplibre.org"
+                    attributionUrl = "https://maplibre.org",
+                    titleTh = entry.name,
+                    subtitleTh = "สไตล์ MapLibre JSON กำหนดเอง • $sizeLabel"
                 )
                 else -> null
             }
@@ -515,7 +588,9 @@ class OfflineMapManager(private val context: Context) {
                     isOffline = true,
                     kind = "NATIVE_PACK",
                     attributionText = "© OpenStreetMap contributors • OpenFreeMap • OpenMapTiles (Offline Pack)",
-                    attributionUrl = "https://openfreemap.org"
+                    attributionUrl = "https://openfreemap.org",
+                    titleTh = "${manifest.name} (ออฟไลน์)",
+                    subtitleTh = "ชุดแผนที่เวกเตอร์ออฟไลน์ OpenFreeMap"
                 )
             }
         }
@@ -530,7 +605,9 @@ class OfflineMapManager(private val context: Context) {
                     isOffline = true,
                     kind = "NATIVE_PACK",
                     attributionText = "© OpenStreetMap contributors • OpenFreeMap • OpenMapTiles (Offline Pack)",
-                    attributionUrl = "https://openfreemap.org"
+                    attributionUrl = "https://openfreemap.org",
+                    titleTh = "${pack.name} (ออฟไลน์)",
+                    subtitleTh = "ชุดแผนที่เวกเตอร์ออฟไลน์ OpenFreeMap"
                 )
             }
         }
@@ -1355,7 +1432,7 @@ class OfflineMapManager(private val context: Context) {
     ): Result<OfflineMapFileEntry?> {
         val policy = NetworkPolicyGuard.checkDownloadAllowed(context)
         if (policy != NetworkCheckResult.ALLOWED) {
-            val msg = NetworkPolicyGuard.blockMessage(policy, false)
+            val msg = NetworkPolicyGuard.blockMessage(policy, currentLang())
             _nativePackError.value = msg
             return Result.failure(IllegalStateException(msg))
         }
@@ -1686,7 +1763,7 @@ class OfflineMapManager(private val context: Context) {
 
         val policy = NetworkPolicyGuard.checkDownloadAllowed(context)
         if (policy != NetworkCheckResult.ALLOWED) {
-            val msg = NetworkPolicyGuard.blockMessage(policy, false)
+            val msg = NetworkPolicyGuard.blockMessage(policy, currentLang())
             _nativePackError.value = msg
             return@withContext Result.failure(IllegalStateException(msg))
         }
@@ -1948,7 +2025,7 @@ class OfflineMapManager(private val context: Context) {
         try {
             val policy = NetworkPolicyGuard.checkDownloadAllowed(context)
             if (policy != NetworkCheckResult.ALLOWED) {
-                val msg = NetworkPolicyGuard.blockMessage(policy, false)
+                val msg = NetworkPolicyGuard.blockMessage(policy, currentLang())
                 _nativePackError.value = msg
                 return@withContext Result.failure(IllegalStateException(msg))
             }
@@ -2282,7 +2359,7 @@ class OfflineMapManager(private val context: Context) {
     ) {
         val policy = NetworkPolicyGuard.checkDownloadAllowed(context)
         if (policy != NetworkCheckResult.ALLOWED) {
-            _nativePackError.value = NetworkPolicyGuard.blockMessage(policy, false)
+            _nativePackError.value = NetworkPolicyGuard.blockMessage(policy, currentLang())
             return
         }
         MapLibreInitializer.ensureInitialized(context)
@@ -2673,7 +2750,14 @@ class OfflineMapManager(private val context: Context) {
             val resolved = PersistentStorageManager.resolveBestRestoreCandidateFile(context, treeUri)
             if (resolved == null) {
                 withContext(Dispatchers.Main) {
-                    onResult(false, "No valid vector map backup found")
+                    onResult(
+                        false,
+                        currentLang().pick(
+                            "No valid vector map backup found",
+                            "Nenašla sa žiadna platná záloha vektorových máp",
+                            "ไม่พบไฟล์สำรองแผนที่เวกเตอร์ที่ใช้งานได้"
+                        )
+                    )
                 }
                 return@launch
             }
@@ -2699,7 +2783,14 @@ class OfflineMapManager(private val context: Context) {
                                     PersistentStorageManager.backupVectorDatabaseToVault(context)
                                 }
                                 refreshNativeOfflinePacks()
-                                onResult(true, "Restored $count vector map pack(s)")
+                                onResult(
+                                    true,
+                                    currentLang().pick(
+                                        "Restored $count vector map pack(s)",
+                                        "Obnovených $count vektorových balíkov máp",
+                                        "กู้คืนชุดแผนที่เวกเตอร์ $count ชุดแล้ว"
+                                    )
+                                )
                             }
 
                             override fun onError(error: String) {
@@ -2715,7 +2806,11 @@ class OfflineMapManager(private val context: Context) {
                     if (isTemporaryStage) {
                         runCatching { sourceFile.delete() }
                     }
-                    val msg = t.message ?: "Failed to restore vector map backup"
+                    val msg = t.message ?: currentLang().pick(
+                        "Failed to restore vector map backup",
+                        "Nepodarilo sa obnoviť zálohu vektorových máp",
+                        "กู้คืนข้อมูลสำรองแผนที่เวกเตอร์ไม่สำเร็จ"
+                    )
                     _nativePackError.value = msg
                     onResult(false, msg)
                 }
@@ -2921,6 +3016,7 @@ class OfflineMapManager(private val context: Context) {
             return catalog.filter {
                 it.nameEn.lowercase(Locale.US).contains(q) ||
                     it.nameSk.lowercase(Locale.US).contains(q) ||
+                    it.nameTh.lowercase(Locale.US).contains(q) ||
                     it.code.lowercase(Locale.US).contains(q) ||
                     it.region.lowercase(Locale.US).contains(q)
             }
@@ -2934,7 +3030,8 @@ class OfflineMapManager(private val context: Context) {
                 openAndroMapsV5Url = "https://ftp.gwdg.de/pub/misc/openstreetmap/openandromaps/mapsV5/europe/Slovakia.zip",
                 openAndroMapsV4Url = "https://ftp.gwdg.de/pub/misc/openstreetmap/openandromaps/mapsV4/europe/Slovakia.zip",
                 north = 49.62, south = 47.73, east = 22.57, west = 16.83,
-                brouterSegments = listOf("E15_N45.rd5", "E20_N45.rd5")
+                brouterSegments = listOf("E15_N45.rd5", "E20_N45.rd5"),
+                nameTh = "สโลวาเกีย"
             ),
             CountryMapSpec(
                 code = "CZ", nameEn = "Czech Republic", nameSk = "Česko", region = "Europe",
@@ -2942,7 +3039,8 @@ class OfflineMapManager(private val context: Context) {
                 openAndroMapsV5Url = "https://ftp.gwdg.de/pub/misc/openstreetmap/openandromaps/mapsV5/europe/Czech-Republic.zip",
                 openAndroMapsV4Url = "https://ftp.gwdg.de/pub/misc/openstreetmap/openandromaps/mapsV4/europe/Czech-Republic.zip",
                 north = 51.06, south = 48.55, east = 18.86, west = 12.09,
-                brouterSegments = listOf("E10_N45.rd5", "E15_N45.rd5", "E10_N50.rd5", "E15_N50.rd5")
+                brouterSegments = listOf("E10_N45.rd5", "E15_N45.rd5", "E10_N50.rd5", "E15_N50.rd5"),
+                nameTh = "สาธารณรัฐเช็ก"
             ),
             CountryMapSpec(
                 code = "AT", nameEn = "Austria", nameSk = "Rakúsko", region = "Europe",
@@ -2950,7 +3048,8 @@ class OfflineMapManager(private val context: Context) {
                 openAndroMapsV5Url = "https://ftp.gwdg.de/pub/misc/openstreetmap/openandromaps/mapsV5/europe/Austria.zip",
                 openAndroMapsV4Url = "https://ftp.gwdg.de/pub/misc/openstreetmap/openandromaps/mapsV4/europe/Austria.zip",
                 north = 49.02, south = 46.37, east = 17.16, west = 9.53,
-                brouterSegments = listOf("E10_N45.rd5", "E15_N45.rd5")
+                brouterSegments = listOf("E10_N45.rd5", "E15_N45.rd5"),
+                nameTh = "ออสเตรีย"
             ),
             CountryMapSpec(
                 code = "PL", nameEn = "Poland", nameSk = "Poľsko", region = "Europe",
@@ -2958,7 +3057,8 @@ class OfflineMapManager(private val context: Context) {
                 openAndroMapsV5Url = "https://ftp.gwdg.de/pub/misc/openstreetmap/openandromaps/mapsV5/europe/Poland.zip",
                 openAndroMapsV4Url = "https://ftp.gwdg.de/pub/misc/openstreetmap/openandromaps/mapsV4/europe/Poland.zip",
                 north = 54.84, south = 49.00, east = 24.15, west = 14.12,
-                brouterSegments = listOf("E15_N45.rd5", "E15_N50.rd5", "E20_N50.rd5")
+                brouterSegments = listOf("E15_N45.rd5", "E15_N50.rd5", "E20_N50.rd5"),
+                nameTh = "โปแลนด์"
             ),
             CountryMapSpec(
                 code = "HU", nameEn = "Hungary", nameSk = "Maďarsko", region = "Europe",
@@ -2966,7 +3066,8 @@ class OfflineMapManager(private val context: Context) {
                 openAndroMapsV5Url = "https://ftp.gwdg.de/pub/misc/openstreetmap/openandromaps/mapsV5/europe/Hungary.zip",
                 openAndroMapsV4Url = "https://ftp.gwdg.de/pub/misc/openstreetmap/openandromaps/mapsV4/europe/Hungary.zip",
                 north = 48.59, south = 45.74, east = 22.90, west = 16.11,
-                brouterSegments = listOf("E15_N45.rd5", "E20_N45.rd5")
+                brouterSegments = listOf("E15_N45.rd5", "E20_N45.rd5"),
+                nameTh = "ฮังการี"
             ),
             CountryMapSpec(
                 code = "DE", nameEn = "Germany", nameSk = "Nemecko", region = "Europe",
@@ -2974,7 +3075,8 @@ class OfflineMapManager(private val context: Context) {
                 openAndroMapsV5Url = "https://ftp.gwdg.de/pub/misc/openstreetmap/openandromaps/mapsV5/europe/Alps.zip",
                 openAndroMapsV4Url = "https://ftp.gwdg.de/pub/misc/openstreetmap/openandromaps/mapsV4/europe/Alps.zip",
                 north = 55.06, south = 47.27, east = 15.04, west = 5.87,
-                brouterSegments = listOf("E5_N45.rd5", "E10_N45.rd5", "E5_N50.rd5", "E10_N50.rd5")
+                brouterSegments = listOf("E5_N45.rd5", "E10_N45.rd5", "E5_N50.rd5", "E10_N50.rd5"),
+                nameTh = "เยอรมนี"
             ),
             CountryMapSpec(
                 code = "CH", nameEn = "Switzerland", nameSk = "Švajčiarsko", region = "Europe",
@@ -2982,7 +3084,8 @@ class OfflineMapManager(private val context: Context) {
                 openAndroMapsV5Url = "https://ftp.gwdg.de/pub/misc/openstreetmap/openandromaps/mapsV5/europe/Switzerland.zip",
                 openAndroMapsV4Url = "https://ftp.gwdg.de/pub/misc/openstreetmap/openandromaps/mapsV4/europe/Switzerland.zip",
                 north = 47.81, south = 45.82, east = 10.49, west = 5.96,
-                brouterSegments = listOf("E5_N45.rd5", "E10_N45.rd5")
+                brouterSegments = listOf("E5_N45.rd5", "E10_N45.rd5"),
+                nameTh = "สวิตเซอร์แลนด์"
             ),
             CountryMapSpec(
                 code = "SI", nameEn = "Slovenia", nameSk = "Slovinsko", region = "Europe",
@@ -2990,7 +3093,8 @@ class OfflineMapManager(private val context: Context) {
                 openAndroMapsV5Url = "https://ftp.gwdg.de/pub/misc/openstreetmap/openandromaps/mapsV5/europe/Slovenia.zip",
                 openAndroMapsV4Url = "https://ftp.gwdg.de/pub/misc/openstreetmap/openandromaps/mapsV4/europe/Slovenia.zip",
                 north = 46.88, south = 45.42, east = 16.61, west = 13.38,
-                brouterSegments = listOf("E10_N45.rd5", "E15_N45.rd5")
+                brouterSegments = listOf("E10_N45.rd5", "E15_N45.rd5"),
+                nameTh = "สโลวีเนีย"
             ),
             CountryMapSpec(
                 code = "HR", nameEn = "Croatia", nameSk = "Chorvátsko", region = "Europe",
@@ -2998,7 +3102,8 @@ class OfflineMapManager(private val context: Context) {
                 openAndroMapsV5Url = "https://ftp.gwdg.de/pub/misc/openstreetmap/openandromaps/mapsV5/europe/Balkan.zip",
                 openAndroMapsV4Url = "https://ftp.gwdg.de/pub/misc/openstreetmap/openandromaps/mapsV4/europe/Balkan.zip",
                 north = 46.55, south = 42.39, east = 19.45, west = 13.49,
-                brouterSegments = listOf("E15_N40.rd5", "E15_N45.rd5")
+                brouterSegments = listOf("E15_N40.rd5", "E15_N45.rd5"),
+                nameTh = "โครเอเชีย"
             ),
             CountryMapSpec(
                 code = "IT", nameEn = "Italy", nameSk = "Taliansko", region = "Europe",
@@ -3006,7 +3111,8 @@ class OfflineMapManager(private val context: Context) {
                 openAndroMapsV5Url = "https://ftp.gwdg.de/pub/misc/openstreetmap/openandromaps/mapsV5/europe/Italy-North.zip",
                 openAndroMapsV4Url = "https://ftp.gwdg.de/pub/misc/openstreetmap/openandromaps/mapsV4/europe/Italy-North.zip",
                 north = 47.09, south = 36.65, east = 18.52, west = 6.62,
-                brouterSegments = listOf("E5_N45.rd5", "E10_N45.rd5", "E10_N40.rd5")
+                brouterSegments = listOf("E5_N45.rd5", "E10_N45.rd5", "E10_N40.rd5"),
+                nameTh = "อิตาลี"
             ),
             CountryMapSpec(
                 code = "FR", nameEn = "France", nameSk = "Francúzsko", region = "Europe",
@@ -3014,7 +3120,8 @@ class OfflineMapManager(private val context: Context) {
                 openAndroMapsV5Url = "https://ftp.gwdg.de/pub/misc/openstreetmap/openandromaps/mapsV5/europe/France-South.zip",
                 openAndroMapsV4Url = "https://ftp.gwdg.de/pub/misc/openstreetmap/openandromaps/mapsV4/europe/France-South.zip",
                 north = 51.09, south = 42.33, east = 8.23, west = -4.79,
-                brouterSegments = listOf("E0_N45.rd5", "E5_N45.rd5")
+                brouterSegments = listOf("E0_N45.rd5", "E5_N45.rd5"),
+                nameTh = "ฝรั่งเศส"
             ),
             CountryMapSpec(
                 code = "ES", nameEn = "Spain", nameSk = "Španielsko", region = "Europe",
@@ -3022,7 +3129,8 @@ class OfflineMapManager(private val context: Context) {
                 openAndroMapsV5Url = "https://ftp.gwdg.de/pub/misc/openstreetmap/openandromaps/mapsV5/europe/Spain-Portugal.zip",
                 openAndroMapsV4Url = "https://ftp.gwdg.de/pub/misc/openstreetmap/openandromaps/mapsV4/europe/Spain-Portugal.zip",
                 north = 43.79, south = 36.00, east = 3.33, west = -9.30,
-                brouterSegments = listOf("W5_N40.rd5", "E0_N40.rd5")
+                brouterSegments = listOf("W5_N40.rd5", "E0_N40.rd5"),
+                nameTh = "สเปน"
             ),
             CountryMapSpec(
                 code = "PT", nameEn = "Portugal", nameSk = "Portugalsko", region = "Europe",
@@ -3030,7 +3138,8 @@ class OfflineMapManager(private val context: Context) {
                 openAndroMapsV5Url = "https://ftp.gwdg.de/pub/misc/openstreetmap/openandromaps/mapsV5/europe/Portugal.zip",
                 openAndroMapsV4Url = "https://ftp.gwdg.de/pub/misc/openstreetmap/openandromaps/mapsV4/europe/Portugal.zip",
                 north = 42.15, south = 36.96, east = -6.19, west = -9.50,
-                brouterSegments = listOf("W10_N35.rd5", "W10_N40.rd5")
+                brouterSegments = listOf("W10_N35.rd5", "W10_N40.rd5"),
+                nameTh = "โปรตุเกส"
             ),
             CountryMapSpec(
                 code = "GB", nameEn = "Great Britain", nameSk = "Veľká Británia", region = "Europe",
@@ -3038,7 +3147,8 @@ class OfflineMapManager(private val context: Context) {
                 openAndroMapsV5Url = "https://ftp.gwdg.de/pub/misc/openstreetmap/openandromaps/mapsV5/europe/Great-Britain.zip",
                 openAndroMapsV4Url = "https://ftp.gwdg.de/pub/misc/openstreetmap/openandromaps/mapsV4/europe/Great-Britain.zip",
                 north = 58.64, south = 49.96, east = 1.76, west = -6.23,
-                brouterSegments = listOf("W5_N50.rd5", "E0_N50.rd5")
+                brouterSegments = listOf("W5_N50.rd5", "E0_N50.rd5"),
+                nameTh = "สหราชอาณาจักร"
             ),
             CountryMapSpec(
                 code = "RO", nameEn = "Romania", nameSk = "Rumunsko", region = "Europe",
@@ -3046,7 +3156,8 @@ class OfflineMapManager(private val context: Context) {
                 openAndroMapsV5Url = "https://ftp.gwdg.de/pub/misc/openstreetmap/openandromaps/mapsV5/europe/Romania.zip",
                 openAndroMapsV4Url = "https://ftp.gwdg.de/pub/misc/openstreetmap/openandromaps/mapsV4/europe/Romania.zip",
                 north = 48.27, south = 43.62, east = 29.71, west = 20.26,
-                brouterSegments = listOf("E20_N45.rd5", "E25_N45.rd5")
+                brouterSegments = listOf("E20_N45.rd5", "E25_N45.rd5"),
+                nameTh = "โรมาเนีย"
             ),
             CountryMapSpec(
                 code = "BG", nameEn = "Bulgaria", nameSk = "Bulharsko", region = "Europe",
@@ -3054,7 +3165,8 @@ class OfflineMapManager(private val context: Context) {
                 openAndroMapsV5Url = "https://ftp.gwdg.de/pub/misc/openstreetmap/openandromaps/mapsV5/europe/Bulgaria.zip",
                 openAndroMapsV4Url = "https://ftp.gwdg.de/pub/misc/openstreetmap/openandromaps/mapsV4/europe/Bulgaria.zip",
                 north = 44.22, south = 41.24, east = 28.61, west = 22.36,
-                brouterSegments = listOf("E20_N40.rd5", "E25_N40.rd5")
+                brouterSegments = listOf("E20_N40.rd5", "E25_N40.rd5"),
+                nameTh = "บัลแกเรีย"
             ),
             CountryMapSpec(
                 code = "GR", nameEn = "Greece", nameSk = "Grécko", region = "Europe",
@@ -3062,7 +3174,8 @@ class OfflineMapManager(private val context: Context) {
                 openAndroMapsV5Url = "https://ftp.gwdg.de/pub/misc/openstreetmap/openandromaps/mapsV5/europe/Greece.zip",
                 openAndroMapsV4Url = "https://ftp.gwdg.de/pub/misc/openstreetmap/openandromaps/mapsV4/europe/Greece.zip",
                 north = 41.75, south = 34.80, east = 28.25, west = 19.37,
-                brouterSegments = listOf("E20_N35.rd5", "E20_N40.rd5")
+                brouterSegments = listOf("E20_N35.rd5", "E20_N40.rd5"),
+                nameTh = "กรีซ"
             ),
             CountryMapSpec(
                 code = "NL", nameEn = "Netherlands", nameSk = "Holandsko", region = "Europe",
@@ -3070,7 +3183,8 @@ class OfflineMapManager(private val context: Context) {
                 openAndroMapsV5Url = "https://ftp.gwdg.de/pub/misc/openstreetmap/openandromaps/mapsV5/europe/Netherlands.zip",
                 openAndroMapsV4Url = "https://ftp.gwdg.de/pub/misc/openstreetmap/openandromaps/mapsV4/europe/Netherlands.zip",
                 north = 53.55, south = 50.75, east = 7.22, west = 3.36,
-                brouterSegments = listOf("E0_N50.rd5", "E5_N50.rd5")
+                brouterSegments = listOf("E0_N50.rd5", "E5_N50.rd5"),
+                nameTh = "เนเธอร์แลนด์"
             ),
             CountryMapSpec(
                 code = "BE", nameEn = "Belgium", nameSk = "Belgicko", region = "Europe",
@@ -3078,7 +3192,8 @@ class OfflineMapManager(private val context: Context) {
                 openAndroMapsV5Url = "https://ftp.gwdg.de/pub/misc/openstreetmap/openandromaps/mapsV5/europe/Belgium.zip",
                 openAndroMapsV4Url = "https://ftp.gwdg.de/pub/misc/openstreetmap/openandromaps/mapsV4/europe/Belgium.zip",
                 north = 51.51, south = 49.50, east = 6.41, west = 2.55,
-                brouterSegments = listOf("E0_N50.rd5", "E5_N50.rd5")
+                brouterSegments = listOf("E0_N50.rd5", "E5_N50.rd5"),
+                nameTh = "เบลเยียม"
             ),
             CountryMapSpec(
                 code = "DK", nameEn = "Denmark", nameSk = "Dánsko", region = "Europe",
@@ -3086,7 +3201,8 @@ class OfflineMapManager(private val context: Context) {
                 openAndroMapsV5Url = "https://ftp.gwdg.de/pub/misc/openstreetmap/openandromaps/mapsV5/europe/Denmark.zip",
                 openAndroMapsV4Url = "https://ftp.gwdg.de/pub/misc/openstreetmap/openandromaps/mapsV4/europe/Denmark.zip",
                 north = 57.75, south = 54.56, east = 15.16, west = 8.08,
-                brouterSegments = listOf("E5_N55.rd5", "E10_N55.rd5")
+                brouterSegments = listOf("E5_N55.rd5", "E10_N55.rd5"),
+                nameTh = "เดนมาร์ก"
             ),
             CountryMapSpec(
                 code = "NO", nameEn = "Norway", nameSk = "Nórsko", region = "Europe",
@@ -3094,7 +3210,8 @@ class OfflineMapManager(private val context: Context) {
                 openAndroMapsV5Url = "https://ftp.gwdg.de/pub/misc/openstreetmap/openandromaps/mapsV5/europe/Norway.zip",
                 openAndroMapsV4Url = "https://ftp.gwdg.de/pub/misc/openstreetmap/openandromaps/mapsV4/europe/Norway.zip",
                 north = 71.18, south = 57.96, east = 31.16, west = 4.65,
-                brouterSegments = listOf("E5_N60.rd5", "E10_N60.rd5")
+                brouterSegments = listOf("E5_N60.rd5", "E10_N60.rd5"),
+                nameTh = "นอร์เวย์"
             ),
             CountryMapSpec(
                 code = "SE", nameEn = "Sweden", nameSk = "Švédsko", region = "Europe",
@@ -3102,7 +3219,8 @@ class OfflineMapManager(private val context: Context) {
                 openAndroMapsV5Url = "https://ftp.gwdg.de/pub/misc/openstreetmap/openandromaps/mapsV5/europe/Sweden.zip",
                 openAndroMapsV4Url = "https://ftp.gwdg.de/pub/misc/openstreetmap/openandromaps/mapsV4/europe/Sweden.zip",
                 north = 69.06, south = 55.34, east = 24.16, west = 10.96,
-                brouterSegments = listOf("E10_N55.rd5", "E15_N55.rd5")
+                brouterSegments = listOf("E10_N55.rd5", "E15_N55.rd5"),
+                nameTh = "สวีเดน"
             ),
             CountryMapSpec(
                 code = "FI", nameEn = "Finland", nameSk = "Fínsko", region = "Europe",
@@ -3110,37 +3228,43 @@ class OfflineMapManager(private val context: Context) {
                 openAndroMapsV5Url = "https://ftp.gwdg.de/pub/misc/openstreetmap/openandromaps/mapsV5/europe/Finland.zip",
                 openAndroMapsV4Url = "https://ftp.gwdg.de/pub/misc/openstreetmap/openandromaps/mapsV4/europe/Finland.zip",
                 north = 70.09, south = 59.81, east = 31.59, west = 20.55,
-                brouterSegments = listOf("E20_N60.rd5", "E25_N60.rd5")
+                brouterSegments = listOf("E20_N60.rd5", "E25_N60.rd5"),
+                nameTh = "ฟินแลนด์"
             ),
             CountryMapSpec(
                 code = "TR", nameEn = "Turkey", nameSk = "Turecko", region = "Europe",
                 mapsforgeV5Url = "https://download.mapsforge.org/maps/v5/europe/turkey.map",
                 north = 42.11, south = 35.82, east = 44.83, west = 25.67,
-                brouterSegments = listOf("E25_N40.rd5", "E30_N35.rd5", "E35_N35.rd5")
+                brouterSegments = listOf("E25_N40.rd5", "E30_N35.rd5", "E35_N35.rd5"),
+                nameTh = "ตุรกี"
             ),
             CountryMapSpec(
                 code = "RS", nameEn = "Serbia", nameSk = "Srbsko", region = "Europe",
                 mapsforgeV5Url = "https://download.mapsforge.org/maps/v5/europe/serbia.map",
                 north = 46.19, south = 42.23, east = 23.01, west = 18.85,
-                brouterSegments = listOf("E20_N40.rd5", "E20_N45.rd5")
+                brouterSegments = listOf("E20_N40.rd5", "E20_N45.rd5"),
+                nameTh = "เซอร์เบีย"
             ),
             CountryMapSpec(
                 code = "BA", nameEn = "Bosnia & Herzegovina", nameSk = "Bosna a Hercegovina", region = "Europe",
                 mapsforgeV5Url = "https://download.mapsforge.org/maps/v5/europe/bosnia-herzegovina.map",
                 north = 45.28, south = 42.56, east = 19.62, west = 15.72,
-                brouterSegments = listOf("E15_N40.rd5", "E15_N45.rd5")
+                brouterSegments = listOf("E15_N40.rd5", "E15_N45.rd5"),
+                nameTh = "บอสเนียและเฮอร์เซโกวีนา"
             ),
             CountryMapSpec(
                 code = "AL", nameEn = "Albania", nameSk = "Albánsko", region = "Europe",
                 mapsforgeV5Url = "https://download.mapsforge.org/maps/v5/europe/albania.map",
                 north = 42.66, south = 39.64, east = 21.06, west = 19.26,
-                brouterSegments = listOf("E15_N40.rd5", "E20_N40.rd5")
+                brouterSegments = listOf("E15_N40.rd5", "E20_N40.rd5"),
+                nameTh = "แอลเบเนีย"
             ),
             CountryMapSpec(
                 code = "UA", nameEn = "Ukraine", nameSk = "Ukrajina", region = "Europe",
                 mapsforgeV5Url = "https://download.mapsforge.org/maps/v5/europe/ukraine.map",
                 north = 52.38, south = 44.39, east = 40.23, west = 22.14,
-                brouterSegments = listOf("E20_N45.rd5", "E25_N45.rd5", "E30_N50.rd5")
+                brouterSegments = listOf("E20_N45.rd5", "E25_N45.rd5", "E30_N50.rd5"),
+                nameTh = "ยูเครน"
             ),
             CountryMapSpec(
                 code = "IE", nameEn = "Ireland", nameSk = "Írsko", region = "Europe",
@@ -3148,7 +3272,8 @@ class OfflineMapManager(private val context: Context) {
                 openAndroMapsV5Url = "https://ftp.gwdg.de/pub/misc/openstreetmap/openandromaps/mapsV5/europe/Ireland.zip",
                 openAndroMapsV4Url = "https://ftp.gwdg.de/pub/misc/openstreetmap/openandromaps/mapsV4/europe/Ireland.zip",
                 north = 55.38, south = 51.42, east = -5.43, west = -10.48,
-                brouterSegments = listOf("W10_N50.rd5", "W10_N55.rd5")
+                brouterSegments = listOf("W10_N50.rd5", "W10_N55.rd5"),
+                nameTh = "ไอร์แลนด์"
             ),
             CountryMapSpec(
                 code = "IS", nameEn = "Iceland", nameSk = "Island", region = "Europe",
@@ -3156,7 +3281,8 @@ class OfflineMapManager(private val context: Context) {
                 openAndroMapsV5Url = "https://ftp.gwdg.de/pub/misc/openstreetmap/openandromaps/mapsV5/europe/Iceland.zip",
                 openAndroMapsV4Url = "https://ftp.gwdg.de/pub/misc/openstreetmap/openandromaps/mapsV4/europe/Iceland.zip",
                 north = 66.54, south = 63.39, east = -13.49, west = -24.54,
-                brouterSegments = listOf("W25_N60.rd5", "W20_N65.rd5")
+                brouterSegments = listOf("W25_N60.rd5", "W20_N65.rd5"),
+                nameTh = "ไอซ์แลนด์"
             ),
 
             // --- ASIA ---
@@ -3164,103 +3290,120 @@ class OfflineMapManager(private val context: Context) {
                 code = "TH", nameEn = "Thailand", nameSk = "Thajsko", region = "Asia",
                 mapsforgeV5Url = "https://download.mapsforge.org/maps/v5/asia/thailand.map",
                 north = 20.46, south = 5.61, east = 105.64, west = 97.34,
-                brouterSegments = listOf("E95_N15.rd5", "E100_N10.rd5", "E100_N15.rd5", "E95_N5.rd5")
+                brouterSegments = listOf("E95_N15.rd5", "E100_N10.rd5", "E100_N15.rd5", "E95_N5.rd5"),
+                nameTh = "ไทย"
             ),
             CountryMapSpec(
                 code = "VN", nameEn = "Vietnam", nameSk = "Vietnam", region = "Asia",
                 mapsforgeV5Url = "https://download.mapsforge.org/maps/v5/asia/vietnam.map",
                 north = 23.39, south = 8.56, east = 109.46, west = 102.14,
-                brouterSegments = listOf("E105_N10.rd5", "E105_N15.rd5", "E105_N20.rd5")
+                brouterSegments = listOf("E105_N10.rd5", "E105_N15.rd5", "E105_N20.rd5"),
+                nameTh = "เวียดนาม"
             ),
             CountryMapSpec(
                 code = "JP", nameEn = "Japan", nameSk = "Japonsko", region = "Asia",
                 mapsforgeV5Url = "https://download.mapsforge.org/maps/v5/asia/japan.map",
                 north = 45.52, south = 24.25, east = 145.82, west = 122.93,
-                brouterSegments = listOf("E135_N35.rd5", "E140_N35.rd5", "E130_N30.rd5")
+                brouterSegments = listOf("E135_N35.rd5", "E140_N35.rd5", "E130_N30.rd5"),
+                nameTh = "ญี่ปุ่น"
             ),
             CountryMapSpec(
                 code = "ID", nameEn = "Indonesia", nameSk = "Indonézia", region = "Asia",
                 mapsforgeV5Url = "https://download.mapsforge.org/maps/v5/asia/indonesia.map",
                 north = 5.91, south = -11.01, east = 141.02, west = 95.01,
-                brouterSegments = listOf("E105_S10.rd5", "E110_S10.rd5", "E115_S10.rd5")
+                brouterSegments = listOf("E105_S10.rd5", "E110_S10.rd5", "E115_S10.rd5"),
+                nameTh = "อินโดนีเซีย"
             ),
             CountryMapSpec(
                 code = "MY", nameEn = "Malaysia & Singapore", nameSk = "Malajzia a Singapur", region = "Asia",
                 mapsforgeV5Url = "https://download.mapsforge.org/maps/v5/asia/malaysia-singapore-brunei.map",
                 north = 7.36, south = 0.85, east = 119.27, west = 99.64,
-                brouterSegments = listOf("E100_N0.rd5", "E100_N5.rd5")
+                brouterSegments = listOf("E100_N0.rd5", "E100_N5.rd5"),
+                nameTh = "มาเลเซียและสิงคโปร์"
             ),
             CountryMapSpec(
                 code = "KR", nameEn = "South Korea", nameSk = "Južná Kórea", region = "Asia",
                 mapsforgeV5Url = "https://download.mapsforge.org/maps/v5/asia/south-korea.map",
                 north = 38.61, south = 33.11, east = 130.93, west = 124.61,
-                brouterSegments = listOf("E125_N35.rd5")
+                brouterSegments = listOf("E125_N35.rd5"),
+                nameTh = "เกาหลีใต้"
             ),
             CountryMapSpec(
                 code = "PH", nameEn = "Philippines", nameSk = "Filipíny", region = "Asia",
                 mapsforgeV5Url = "https://download.mapsforge.org/maps/v5/asia/philippines.map",
                 north = 21.12, south = 4.59, east = 126.60, west = 116.93,
-                brouterSegments = listOf("E120_N10.rd5", "E120_N15.rd5")
+                brouterSegments = listOf("E120_N10.rd5", "E120_N15.rd5"),
+                nameTh = "ฟิลิปปินส์"
             ),
             CountryMapSpec(
                 code = "IN", nameEn = "India", nameSk = "India", region = "Asia",
                 mapsforgeV5Url = "https://download.mapsforge.org/maps/v5/asia/india.map",
                 north = 35.51, south = 6.75, east = 97.40, west = 68.18,
-                brouterSegments = listOf("E75_N25.rd5", "E75_N15.rd5", "E70_N20.rd5")
+                brouterSegments = listOf("E75_N25.rd5", "E75_N15.rd5", "E70_N20.rd5"),
+                nameTh = "อินเดีย"
             ),
             CountryMapSpec(
                 code = "TW", nameEn = "Taiwan", nameSk = "Taiwan", region = "Asia",
                 mapsforgeV5Url = "https://download.mapsforge.org/maps/v5/asia/taiwan.map",
                 north = 25.30, south = 21.90, east = 122.01, west = 120.04,
-                brouterSegments = listOf("E120_N20.rd5", "E120_N25.rd5")
+                brouterSegments = listOf("E120_N20.rd5", "E120_N25.rd5"),
+                nameTh = "ไต้หวัน"
             ),
             CountryMapSpec(
                 code = "LA", nameEn = "Laos", nameSk = "Laos", region = "Asia",
                 mapsforgeV5Url = "https://download.mapsforge.org/maps/v5/asia/laos.map",
                 north = 22.50, south = 13.91, east = 107.69, west = 100.09,
-                brouterSegments = listOf("E100_N15.rd5", "E100_N20.rd5")
+                brouterSegments = listOf("E100_N15.rd5", "E100_N20.rd5"),
+                nameTh = "ลาว"
             ),
             CountryMapSpec(
                 code = "KH", nameEn = "Cambodia", nameSk = "Kambodža", region = "Asia",
                 mapsforgeV5Url = "https://download.mapsforge.org/maps/v5/asia/cambodia.map",
                 north = 14.69, south = 10.41, east = 107.63, west = 102.34,
-                brouterSegments = listOf("E100_N10.rd5", "E105_N10.rd5")
+                brouterSegments = listOf("E100_N10.rd5", "E105_N10.rd5"),
+                nameTh = "กัมพูชา"
             ),
             CountryMapSpec(
                 code = "NP", nameEn = "Nepal", nameSk = "Nepál", region = "Asia",
                 mapsforgeV5Url = "https://download.mapsforge.org/maps/v5/asia/nepal.map",
                 north = 30.45, south = 26.35, east = 88.20, west = 80.06,
-                brouterSegments = listOf("E80_N25.rd5", "E85_N25.rd5")
+                brouterSegments = listOf("E80_N25.rd5", "E85_N25.rd5"),
+                nameTh = "เนปาล"
             ),
             CountryMapSpec(
                 code = "LK", nameEn = "Sri Lanka", nameSk = "Srí Lanka", region = "Asia",
                 mapsforgeV5Url = "https://download.mapsforge.org/maps/v5/asia/sri-lanka.map",
                 north = 9.84, south = 5.92, east = 81.88, west = 79.65,
-                brouterSegments = listOf("E80_N5.rd5")
+                brouterSegments = listOf("E80_N5.rd5"),
+                nameTh = "ศรีลังกา"
             ),
             CountryMapSpec(
                 code = "IL", nameEn = "Israel & Palestine", nameSk = "Izrael a Palestína", region = "Asia",
                 mapsforgeV5Url = "https://download.mapsforge.org/maps/v5/asia/israel-and-palestine.map",
                 north = 33.33, south = 29.49, east = 35.89, west = 34.27,
-                brouterSegments = listOf("E35_N30.rd5")
+                brouterSegments = listOf("E35_N30.rd5"),
+                nameTh = "อิสราเอลและปาเลสไตน์"
             ),
             CountryMapSpec(
                 code = "JO", nameEn = "Jordan", nameSk = "Jordánsko", region = "Asia",
                 mapsforgeV5Url = "https://download.mapsforge.org/maps/v5/asia/jordan.map",
                 north = 33.37, south = 29.18, east = 39.30, west = 34.96,
-                brouterSegments = listOf("E35_N30.rd5")
+                brouterSegments = listOf("E35_N30.rd5"),
+                nameTh = "จอร์แดน"
             ),
             CountryMapSpec(
                 code = "AE", nameEn = "UAE & GCC States", nameSk = "SAE a Perzský záliv", region = "Asia",
                 mapsforgeV5Url = "https://download.mapsforge.org/maps/v5/asia/gcc-states.map",
                 north = 32.15, south = 16.38, east = 59.84, west = 34.57,
-                brouterSegments = listOf("E55_N25.rd5", "E50_N25.rd5")
+                brouterSegments = listOf("E55_N25.rd5", "E50_N25.rd5"),
+                nameTh = "ยูเออีและกลุ่มประเทศ GCC"
             ),
             CountryMapSpec(
                 code = "GE", nameEn = "Georgia", nameSk = "Gruzínsko", region = "Asia",
                 mapsforgeV5Url = "https://download.mapsforge.org/maps/v5/europe/georgia.map",
                 north = 43.59, south = 41.05, east = 46.72, west = 40.01,
-                brouterSegments = listOf("E40_N40.rd5", "E45_N40.rd5")
+                brouterSegments = listOf("E40_N40.rd5", "E45_N40.rd5"),
+                nameTh = "จอร์เจีย"
             ),
 
             // --- AFRICA ---
@@ -3268,67 +3411,78 @@ class OfflineMapManager(private val context: Context) {
                 code = "EG", nameEn = "Egypt", nameSk = "Egypt", region = "Africa",
                 mapsforgeV5Url = "https://download.mapsforge.org/maps/v5/africa/egypt.map",
                 north = 31.67, south = 22.00, east = 36.90, west = 24.70,
-                brouterSegments = listOf("E30_N30.rd5", "E30_N25.rd5", "E25_N30.rd5")
+                brouterSegments = listOf("E30_N30.rd5", "E30_N25.rd5", "E25_N30.rd5"),
+                nameTh = "อียิปต์"
             ),
             CountryMapSpec(
                 code = "MA", nameEn = "Morocco", nameSk = "Maroko", region = "Africa",
                 mapsforgeV5Url = "https://download.mapsforge.org/maps/v5/africa/morocco.map",
                 north = 35.92, south = 27.66, east = -0.99, west = -13.17,
-                brouterSegments = listOf("W10_N30.rd5", "W5_N30.rd5", "W10_N35.rd5")
+                brouterSegments = listOf("W10_N30.rd5", "W5_N30.rd5", "W10_N35.rd5"),
+                nameTh = "โมร็อกโก"
             ),
             CountryMapSpec(
                 code = "TN", nameEn = "Tunisia", nameSk = "Tunisko", region = "Africa",
                 mapsforgeV5Url = "https://download.mapsforge.org/maps/v5/africa/tunisia.map",
                 north = 37.54, south = 30.24, east = 11.60, west = 7.52,
-                brouterSegments = listOf("E10_N35.rd5", "E5_N35.rd5")
+                brouterSegments = listOf("E10_N35.rd5", "E5_N35.rd5"),
+                nameTh = "ตูนิเซีย"
             ),
             CountryMapSpec(
                 code = "ZA", nameEn = "South Africa", nameSk = "Južná Afrika", region = "Africa",
                 mapsforgeV5Url = "https://download.mapsforge.org/maps/v5/africa/south-africa.map",
                 north = -22.13, south = -34.83, east = 32.89, west = 16.45,
-                brouterSegments = listOf("E15_S35.rd5", "E25_S30.rd5", "E25_S25.rd5")
+                brouterSegments = listOf("E15_S35.rd5", "E25_S30.rd5", "E25_S25.rd5"),
+                nameTh = "แอฟริกาใต้"
             ),
             CountryMapSpec(
                 code = "NA", nameEn = "Namibia", nameSk = "Namíbia", region = "Africa",
                 mapsforgeV5Url = "https://download.mapsforge.org/maps/v5/africa/namibia.map",
                 north = -16.96, south = -28.97, east = 25.26, west = 11.73,
-                brouterSegments = listOf("E15_S25.rd5", "E15_S20.rd5")
+                brouterSegments = listOf("E15_S25.rd5", "E15_S20.rd5"),
+                nameTh = "นามิเบีย"
             ),
             CountryMapSpec(
                 code = "KE", nameEn = "Kenya", nameSk = "Keňa", region = "Africa",
                 mapsforgeV5Url = "https://download.mapsforge.org/maps/v5/africa/kenya.map",
                 north = 5.02, south = -4.68, east = 41.91, west = 33.91,
-                brouterSegments = listOf("E35_S5.rd5", "E35_N0.rd5")
+                brouterSegments = listOf("E35_S5.rd5", "E35_N0.rd5"),
+                nameTh = "เคนยา"
             ),
             CountryMapSpec(
                 code = "TZ", nameEn = "Tanzania", nameSk = "Tanzánia", region = "Africa",
                 mapsforgeV5Url = "https://download.mapsforge.org/maps/v5/africa/tanzania.map",
                 north = -0.99, south = -11.75, east = 40.44, west = 29.34,
-                brouterSegments = listOf("E35_S10.rd5", "E35_S5.rd5")
+                brouterSegments = listOf("E35_S10.rd5", "E35_S5.rd5"),
+                nameTh = "แทนซาเนีย"
             ),
             CountryMapSpec(
                 code = "DZ", nameEn = "Algeria", nameSk = "Alžírsko", region = "Africa",
                 mapsforgeV5Url = "https://download.mapsforge.org/maps/v5/africa/algeria.map",
                 north = 37.09, south = 18.96, east = 11.98, west = -8.67,
-                brouterSegments = listOf("E0_N35.rd5", "E5_N35.rd5")
+                brouterSegments = listOf("E0_N35.rd5", "E5_N35.rd5"),
+                nameTh = "แอลจีเรีย"
             ),
             CountryMapSpec(
                 code = "NG", nameEn = "Nigeria", nameSk = "Nigéria", region = "Africa",
                 mapsforgeV5Url = "https://download.mapsforge.org/maps/v5/africa/nigeria.map",
                 north = 13.89, south = 4.27, east = 14.68, west = 2.67,
-                brouterSegments = listOf("E0_N5.rd5", "E5_N5.rd5")
+                brouterSegments = listOf("E0_N5.rd5", "E5_N5.rd5"),
+                nameTh = "ไนจีเรีย"
             ),
             CountryMapSpec(
                 code = "ET", nameEn = "Ethiopia", nameSk = "Etiópia", region = "Africa",
                 mapsforgeV5Url = "https://download.mapsforge.org/maps/v5/africa/ethiopia.map",
                 north = 14.89, south = 3.40, east = 47.99, west = 32.99,
-                brouterSegments = listOf("E35_N5.rd5", "E40_N5.rd5")
+                brouterSegments = listOf("E35_N5.rd5", "E40_N5.rd5"),
+                nameTh = "เอธิโอเปีย"
             ),
             CountryMapSpec(
                 code = "MG", nameEn = "Madagascar", nameSk = "Madagaskar", region = "Africa",
                 mapsforgeV5Url = "https://download.mapsforge.org/maps/v5/africa/madagascar.map",
                 north = -11.95, south = -25.61, east = 50.48, west = 43.22,
-                brouterSegments = listOf("E45_S20.rd5", "E45_S25.rd5")
+                brouterSegments = listOf("E45_S20.rd5", "E45_S25.rd5"),
+                nameTh = "มาดากัสการ์"
             ),
 
             // --- AMERICAS ---
@@ -3336,73 +3490,85 @@ class OfflineMapManager(private val context: Context) {
                 code = "US_CA", nameEn = "USA — California", nameSk = "USA — Kalifornia", region = "Americas",
                 mapsforgeV5Url = "https://download.mapsforge.org/maps/v5/north-america/us/california.map",
                 north = 42.01, south = 32.53, east = -114.13, west = -124.41,
-                brouterSegments = listOf("W125_N35.rd5", "W120_N35.rd5")
+                brouterSegments = listOf("W125_N35.rd5", "W120_N35.rd5"),
+                nameTh = "สหรัฐอเมริกา — แคลิฟอร์เนีย"
             ),
             CountryMapSpec(
                 code = "US_CO", nameEn = "USA — Colorado", nameSk = "USA — Colorado", region = "Americas",
                 mapsforgeV5Url = "https://download.mapsforge.org/maps/v5/north-america/us/colorado.map",
                 north = 41.00, south = 36.99, east = -102.04, west = -109.06,
-                brouterSegments = listOf("W110_N35.rd5", "W105_N35.rd5")
+                brouterSegments = listOf("W110_N35.rd5", "W105_N35.rd5"),
+                nameTh = "สหรัฐอเมริกา — โคโลราโด"
             ),
             CountryMapSpec(
                 code = "US_NY", nameEn = "USA — New York", nameSk = "USA — New York", region = "Americas",
                 mapsforgeV5Url = "https://download.mapsforge.org/maps/v5/north-america/us/new-york.map",
                 north = 45.02, south = 40.50, east = -71.86, west = -79.76,
-                brouterSegments = listOf("W75_N40.rd5", "W80_N40.rd5")
+                brouterSegments = listOf("W75_N40.rd5", "W80_N40.rd5"),
+                nameTh = "สหรัฐอเมริกา — นิวยอร์ก"
             ),
             CountryMapSpec(
                 code = "US_TX", nameEn = "USA — Texas", nameSk = "USA — Texas", region = "Americas",
                 mapsforgeV5Url = "https://download.mapsforge.org/maps/v5/north-america/us/texas.map",
                 north = 36.50, south = 25.84, east = -93.51, west = -106.65,
-                brouterSegments = listOf("W100_N30.rd5", "W95_N25.rd5")
+                brouterSegments = listOf("W100_N30.rd5", "W95_N25.rd5"),
+                nameTh = "สหรัฐอเมริกา — เท็กซัส"
             ),
             CountryMapSpec(
                 code = "CA", nameEn = "Canada", nameSk = "Kanada", region = "Americas",
                 mapsforgeV5Url = "https://download.mapsforge.org/maps/v5/north-america/canada.map",
                 north = 69.00, south = 41.68, east = -52.62, west = -141.00,
-                brouterSegments = listOf("W80_N40.rd5", "W125_N45.rd5")
+                brouterSegments = listOf("W80_N40.rd5", "W125_N45.rd5"),
+                nameTh = "แคนาดา"
             ),
             CountryMapSpec(
                 code = "MX", nameEn = "Mexico", nameSk = "Mexiko", region = "Americas",
                 mapsforgeV5Url = "https://download.mapsforge.org/maps/v5/north-america/mexico.map",
                 north = 32.72, south = 14.53, east = -86.71, west = -117.13,
-                brouterSegments = listOf("W100_N15.rd5", "W100_N20.rd5")
+                brouterSegments = listOf("W100_N15.rd5", "W100_N20.rd5"),
+                nameTh = "เม็กซิโก"
             ),
             CountryMapSpec(
                 code = "CR", nameEn = "Costa Rica", nameSk = "Kostarika", region = "Americas",
                 mapsforgeV5Url = "https://download.mapsforge.org/maps/v5/central-america/costa-rica.map",
                 north = 11.22, south = 8.04, east = -82.55, west = -85.95,
-                brouterSegments = listOf("W85_N5.rd5", "W85_N10.rd5")
+                brouterSegments = listOf("W85_N5.rd5", "W85_N10.rd5"),
+                nameTh = "คอสตาริกา"
             ),
             CountryMapSpec(
                 code = "BR", nameEn = "Brazil", nameSk = "Brazília", region = "Americas",
                 mapsforgeV5Url = "https://download.mapsforge.org/maps/v5/south-america/brazil.map",
                 north = 5.27, south = -33.75, east = -34.79, west = -73.98,
-                brouterSegments = listOf("W50_S25.rd5", "W45_S25.rd5")
+                brouterSegments = listOf("W50_S25.rd5", "W45_S25.rd5"),
+                nameTh = "บราซิล"
             ),
             CountryMapSpec(
                 code = "AR", nameEn = "Argentina", nameSk = "Argentína", region = "Americas",
                 mapsforgeV5Url = "https://download.mapsforge.org/maps/v5/south-america/argentina.map",
                 north = -21.78, south = -55.06, east = -53.64, west = -73.56,
-                brouterSegments = listOf("W60_S35.rd5", "W70_S40.rd5")
+                brouterSegments = listOf("W60_S35.rd5", "W70_S40.rd5"),
+                nameTh = "อาร์เจนตินา"
             ),
             CountryMapSpec(
                 code = "CL", nameEn = "Chile", nameSk = "Čile", region = "Americas",
                 mapsforgeV5Url = "https://download.mapsforge.org/maps/v5/south-america/chile.map",
                 north = -17.50, south = -55.98, east = -66.42, west = -75.64,
-                brouterSegments = listOf("W75_S35.rd5", "W75_S40.rd5")
+                brouterSegments = listOf("W75_S35.rd5", "W75_S40.rd5"),
+                nameTh = "ชิลี"
             ),
             CountryMapSpec(
                 code = "CO", nameEn = "Colombia", nameSk = "Kolumbia", region = "Americas",
                 mapsforgeV5Url = "https://download.mapsforge.org/maps/v5/south-america/colombia.map",
                 north = 12.46, south = -4.23, east = -66.87, west = -79.00,
-                brouterSegments = listOf("W75_N0.rd5", "W75_N5.rd5")
+                brouterSegments = listOf("W75_N0.rd5", "W75_N5.rd5"),
+                nameTh = "โคลอมเบีย"
             ),
             CountryMapSpec(
                 code = "PE", nameEn = "Peru", nameSk = "Peru", region = "Americas",
                 mapsforgeV5Url = "https://download.mapsforge.org/maps/v5/south-america/peru.map",
                 north = -0.04, south = -18.35, east = -68.65, west = -81.33,
-                brouterSegments = listOf("W80_S15.rd5", "W75_S15.rd5")
+                brouterSegments = listOf("W80_S15.rd5", "W75_S15.rd5"),
+                nameTh = "เปรู"
             ),
 
             // --- OCEANIA ---
@@ -3410,13 +3576,15 @@ class OfflineMapManager(private val context: Context) {
                 code = "AU", nameEn = "Australia", nameSk = "Austrália", region = "Oceania",
                 mapsforgeV5Url = "https://download.mapsforge.org/maps/v5/australia-oceania/australia.map",
                 north = -10.69, south = -43.63, east = 153.64, west = 113.15,
-                brouterSegments = listOf("E150_S35.rd5", "E145_S40.rd5", "E150_S30.rd5")
+                brouterSegments = listOf("E150_S35.rd5", "E145_S40.rd5", "E150_S30.rd5"),
+                nameTh = "ออสเตรเลีย"
             ),
             CountryMapSpec(
                 code = "NZ", nameEn = "New Zealand", nameSk = "Nový Zéland", region = "Oceania",
                 mapsforgeV5Url = "https://download.mapsforge.org/maps/v5/australia-oceania/new-zealand.map",
                 north = -34.39, south = -47.29, east = 178.55, west = 166.43,
-                brouterSegments = listOf("E170_S45.rd5", "E175_S40.rd5")
+                brouterSegments = listOf("E170_S45.rd5", "E175_S40.rd5"),
+                nameTh = "นิวซีแลนด์"
             )
         )
 
@@ -3432,7 +3600,10 @@ class OfflineMapManager(private val context: Context) {
                 url = "https://tiles.openfreemap.org/styles/liberty",
                 supportsDirectPmtilesDownload = false,
                 tilePyramidStyleUrl = "https://tiles.openfreemap.org/styles/liberty",
-                north = 49.62, south = 47.73, east = 22.57, west = 16.83
+                north = 49.62, south = 47.73, east = 22.57, west = 16.83,
+                titleTh = "ภูมิภาคเวกเตอร์สโลวาเกีย (OpenFreeMap / OSM)",
+                subtitleSk = "Natívna MapLibre TilePyramid vektorová cache (z6–z13)",
+                subtitleTh = "แคชเวกเตอร์ MapLibre TilePyramid แบบเนทีฟ (z6–z13)"
             ),
             ProtomapsRegionPreset(
                 id = "openfreemap_central_europe",
@@ -3442,7 +3613,10 @@ class OfflineMapManager(private val context: Context) {
                 url = "https://tiles.openfreemap.org/styles/liberty",
                 supportsDirectPmtilesDownload = false,
                 tilePyramidStyleUrl = "https://tiles.openfreemap.org/styles/liberty",
-                north = 51.1, south = 46.3, east = 24.1, west = 12.0
+                north = 51.1, south = 46.3, east = 24.1, west = 12.0,
+                titleTh = "เวกเตอร์ยุโรปกลาง (SK/CZ/AT/PL/HU)",
+                subtitleSk = "Natívna MapLibre TilePyramid vektorová cache (z5–z11)",
+                subtitleTh = "แคชเวกเตอร์ MapLibre TilePyramid แบบเนทีฟ (z5–z11)"
             ),
             ProtomapsRegionPreset(
                 id = "srtm_contours_carpathians",
@@ -3452,7 +3626,10 @@ class OfflineMapManager(private val context: Context) {
                 url = "https://tile.opentopomap.org/{z}/{x}/{y}.png",
                 isSrtmLayer = true,
                 supportsDirectPmtilesDownload = false,
-                north = 49.65, south = 46.50, east = 23.00, west = 14.00
+                north = 49.65, south = 46.50, east = 23.00, west = 14.00,
+                titleTh = "คาร์เพเทียน / เทือกเขาแอลป์ SRTM Topo (ออฟโรด)",
+                subtitleSk = "Topografická výška a SRTM vrstevnice (OpenTopoMap TilePyramid)",
+                subtitleTh = "ระดับความสูงภูมิประเทศและเส้นชั้นความสูง SRTM (OpenTopoMap TilePyramid)"
             )
         )
 

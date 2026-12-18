@@ -145,9 +145,27 @@ private val SLOVAK_TORQUE_NAMES = mapOf(
     "Cylinder Coolant Drain Bolt" to "Výpustná skrutka chladiacej kvapaliny valca"
 )
 
+private val THAI_TORQUE_NAMES = mapOf(
+    "Rear Axle Nut" to "น็อตแกนล้อหลัง",
+    "Front Axle" to "แกนล้อหน้า",
+    "Front Axle Pinch Bolts" to "น็อตยึดแกนล้อหน้า",
+    "Oil Drain Plug" to "น็อตถ่ายน้ำมันเครื่อง",
+    "Oil Filter" to "ไส้กรองน้ำมันเครื่อง",
+    "Front Brake Caliper Bolts" to "น็อตยึดคาลิปเปอร์เบรกหน้า",
+    "Rear Brake Caliper Bolts" to "น็อตยึดคาลิปเปอร์เบรกหลัง",
+    "Brake Bleed Nipple" to "น็อตไล่ลมเบรก",
+    "Spark Plugs" to "หัวเทียน",
+    "Water Pump Drain Bolt" to "น็อตถ่ายน้ำหล่อเย็นปั๊มน้ำ",
+    "Cylinder Coolant Drain Bolt" to "น็อตถ่ายน้ำหล่อเย็นเสื้อสูบ"
+)
+
 fun localizeTorqueName(name: String, langCode: String): String {
-    if (!langCode.equals("sk", ignoreCase = true)) return name
-    return SLOVAK_TORQUE_NAMES[name] ?: name
+    val normalized = langCode.trim().lowercase()
+    return when {
+        normalized == "sk" || normalized.startsWith("sk-") -> SLOVAK_TORQUE_NAMES[name] ?: name
+        normalized == "th" || normalized.startsWith("th-") -> THAI_TORQUE_NAMES[name] ?: name
+        else -> name
+    }
 }
 
 @Serializable

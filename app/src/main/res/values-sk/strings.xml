@@ -77,10 +77,10 @@
     <string name="nav_search_this_area">Hľadať v tejto oblasti</string>
     <string name="nav_show_list">Zoznam</string>
     <string name="nav_show_map">Mapa</string>
-    <string name="nav_terrain_road">Cesta</string>
-    <string name="nav_terrain_paved">Asfalt</string>
-    <string name="nav_terrain_unpaved">Šotolina</string>
-    <string name="nav_terrain_enduro">OffRoad</string>
+    <string name="nav_terrain_road">Cesta 1. tr.</string>
+    <string name="nav_terrain_paved">Cesta 2.–3. tr.</string>
+    <string name="nav_terrain_unpaved">Cesta 4.–5. tr.</string>
+    <string name="nav_terrain_enduro">Enduro</string>
     <string name="nav_bike_types_title">Typy motorky (viac možností)</string>
     <string name="nav_strict_road_badge" formatted="false">100% Cesta</string>
     <string name="nav_longer_scenic_badge">+%1$s dlhšia</string>

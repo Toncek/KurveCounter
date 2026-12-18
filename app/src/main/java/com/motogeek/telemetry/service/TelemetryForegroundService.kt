@@ -5,10 +5,13 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.database.ContentObserver
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -16,9 +19,11 @@ import android.hardware.SensorManager
 import android.location.Location
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
 import android.os.PowerManager
+import android.provider.Settings
 import android.telephony.SmsManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -26,6 +31,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.lifecycleScope
 import com.google.android.gms.location.*
+import com.motogeek.telemetry.BuildConfig
 import com.motogeek.telemetry.MainActivity
 import com.motogeek.telemetry.R
 import com.motogeek.telemetry.data.local.CornerEventEntity
@@ -33,9 +39,17 @@ import com.motogeek.telemetry.data.local.MotoGeekDatabase
 import com.motogeek.telemetry.data.local.MotoGeekRepository
 import com.motogeek.telemetry.data.local.RideSessionEntity
 import com.motogeek.telemetry.data.local.TelemetryTrackPointEntity
+import com.motogeek.telemetry.domain.ble.BleTelemetryManager
 import com.motogeek.telemetry.domain.dsp.CrashDetector
+import com.motogeek.telemetry.domain.dsp.LeanAngleFilterPolicy
 import com.motogeek.telemetry.domain.dsp.MotorcycleSensorFusionEngine
+import com.motogeek.telemetry.domain.dsp.RideQualityFilter
+import com.motogeek.telemetry.domain.dsp.SustainedPeakLeanTracker
 import com.motogeek.telemetry.domain.telemetry.GpxTelemetryCodec
+import com.motogeek.telemetry.launcher.DvrRecordHighlightManager
+import com.motogeek.telemetry.launcher.PowerLossRecoveryManager
+import com.motogeek.telemetry.launcher.RecordHighlightDetector
+import com.motogeek.telemetry.ui.theme.AppLang
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -45,6 +59,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
 
@@ -76,6 +93,10 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
     private var maxSpeedKmh: Double = 0.0
     private var maxLeanLeft: Double = 0.0
     private var maxLeanRight: Double = 0.0
+    private val peakLeanTracker = SustainedPeakLeanTracker()
+    private val recordDetector = RecordHighlightDetector()
+    @Volatile
+    private var recordDetectorSeeded: Boolean = false
     private var maxBrakingG: Double = 0.0
     private var maxAccelG: Double = 0.0
     private var maxLateralG: Double = 0.0
@@ -95,6 +116,12 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
     private var uiUpdateJob: Job? = null
     private var sosCountdownJob: Job? = null
     private val sosLock = Any()
+    private val flushMutex = Mutex()
+    private var lastActiveGpxSnapshotMs: Long = 0L
+    private var accStatusObserver: ContentObserver? = null
+    private var powerLossReceiver: BroadcastReceiver? = null
+    private var powerLossReceiverRegistered: Boolean = false
+    private var lastAccStatus: Int = 1
 
     @Volatile
     private var cachedCrashDetectionEnabled: Boolean = false
@@ -151,9 +178,13 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
 
         refreshCachedPrefs()
         createNotificationChannel()
+        if (BuildConfig.IS_DVR_LAUNCHER) {
+            registerPowerLossObservers()
+        }
     }
 
     override fun onDestroy() {
+        unregisterPowerLossObservers()
         sosCountdownJob?.cancel()
         sosCountdownJob = null
         dbFlushJob?.cancel()
@@ -191,6 +222,7 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
             ACTION_CALIBRATE_ZERO -> calibrateZero()
             ACTION_SYNC_PREFS -> syncPrefs()
             ACTION_DISMISS_CRASH -> dismissCrashAlert()
+            ACTION_EMERGENCY_FLUSH -> handleEmergencyFlush()
         }
         return START_NOT_STICKY
     }
@@ -288,6 +320,7 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
         startTimeMs = System.currentTimeMillis()
         lastSpeedAbove5KmhMs = startTimeMs
         activeRideId = 0L
+        lastActiveGpxSnapshotMs = 0L
 
         refreshCachedPrefs()
         if (!isMonitoringStandby) {
@@ -307,6 +340,8 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
         maxSpeedKmh = 0.0
         maxLeanLeft = 0.0
         maxLeanRight = 0.0
+        peakLeanTracker.reset()
+        recordDetectorSeeded = false
         maxBrakingG = 0.0
         maxAccelG = 0.0
         maxLateralG = 0.0
@@ -357,6 +392,21 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
             val resolvedProfile = resolvedBike.resolvedProfileType().code
             fusionEngine.setVehicleProfile(resolvedBike.vehicleProfileType, resolvedBike.type)
             _state.update { it.copy(vehicleProfileType = resolvedProfile) }
+
+            val history = runCatching {
+                repository.getRideSessionsForMotorcycleList(resolvedBikeId)
+            }.getOrDefault(emptyList())
+            val careerTopSpeed = history.maxOfOrNull { it.maxSpeedKmh } ?: 0.0
+            val careerPeakLeft = LeanAngleFilterPolicy.selectPlausibleHistoricalPeak(
+                history.map { it.maxLeanLeftDeg },
+                resolvedProfile
+            )
+            val careerPeakRight = LeanAngleFilterPolicy.selectPlausibleHistoricalPeak(
+                history.map { it.maxLeanRightDeg },
+                resolvedProfile
+            )
+            recordDetector.reset(careerTopSpeed, careerPeakLeft, careerPeakRight, resolvedProfile)
+            recordDetectorSeeded = true
 
             val insertedRideId = repository.insertRideSession(
                 RideSessionEntity(
@@ -438,7 +488,7 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
     }
 
     private fun buildNotification(isStandby: Boolean = false): Notification {
-        val localizedCtx = com.motogeek.telemetry.ui.theme.AppLang
+        val localizedCtx = AppLang
             .fromCode(TelemetryPreferences(this).appLanguageCode)
             .localizedContext(this)
         val pendingIntent = PendingIntent.getActivity(
@@ -461,7 +511,7 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
     }
 
     private fun createNotificationChannel() {
-        val localizedCtx = com.motogeek.telemetry.ui.theme.AppLang
+        val localizedCtx = AppLang
             .fromCode(TelemetryPreferences(this).appLanguageCode)
             .localizedContext(this)
         val channel = NotificationChannel(
@@ -529,6 +579,7 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
         accelerometer = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
         gyroscope = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
         barometer = sensorManager.getDefaultSensor(Sensor.TYPE_PRESSURE)
+        fusionEngine.hasHardwareGyroscope = (gyroscope != null)
 
         val samplingPeriodUs = 10_000 // 100 Hz
         accelerometer?.let { sensorManager.registerListener(this, it, samplingPeriodUs, handler) }
@@ -656,16 +707,23 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
 
         if (_state.value.isRiding && isValidFix) {
             val resolvedAlt = smoothedBaroAltitudeMeters ?: smoothedGpsAltitudeMeters ?: (if (location.hasAltitude() && location.altitude.isFinite()) location.altitude else 0.0)
+            val nowMs = System.currentTimeMillis()
+            val obd = BleTelemetryManager.latestFreshObd2Snapshot(nowMs = nowMs)
             val tp = TelemetryTrackPointEntity(
                 rideId = activeRideId,
-                timestampMs = System.currentTimeMillis(),
+                timestampMs = nowMs,
                 latitude = location.latitude,
                 longitude = location.longitude,
                 speedKmh = fusionEngine.currentSpeedKmh.takeIf { it.isFinite() } ?: 0.0,
                 leanAngleDeg = fusionEngine.currentLeanAngleDeg.takeIf { it.isFinite() } ?: 0.0,
                 longitudinalG = fusionEngine.currentLongitudinalG.takeIf { it.isFinite() } ?: 0.0,
                 lateralG = fusionEngine.currentLateralG.takeIf { it.isFinite() } ?: 0.0,
-                altitudeMeters = resolvedAlt.takeIf { it.isFinite() } ?: 0.0
+                altitudeMeters = resolvedAlt.takeIf { it.isFinite() } ?: 0.0,
+                engineRpm = obd?.engineRpm,
+                throttlePct = obd?.throttlePct?.takeIf { it.isFinite() },
+                coolantTempC = obd?.coolantTempC?.takeIf { it.isFinite() },
+                estimatedGear = obd?.estimatedGear,
+                batteryVoltageV = (obd?.batteryVoltageV ?: obd?.controlModuleVoltageV)?.takeIf { it.isFinite() }
             )
             synchronized(bufferLock) {
                 trackPointBuffer.add(tp)
@@ -771,10 +829,27 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
             }
         }
 
-        val lean = fusionEngine.currentLeanAngleDeg.coerceIn(-70.0, 70.0)
-        
-        if (lean > 0) maxLeanRight = max(maxLeanRight, lean)
-        else maxLeanLeft = max(maxLeanLeft, abs(lean))
+        val lean = LeanAngleFilterPolicy.clampLiveLeanDeg(
+            fusionEngine.currentLeanAngleDeg,
+            fusionEngine.profileType.code
+        )
+
+        if (_state.value.isRiding && !isPaused) {
+            val (peakLeft, peakRight) = peakLeanTracker.recordSample(
+                timestampMs = nowMs,
+                signedLeanDeg = lean,
+                speedKmh = fusionEngine.currentSpeedKmh,
+                absLateralG = abs(fusionEngine.currentLateralG),
+                profileCode = fusionEngine.profileType.code
+            )
+            maxLeanLeft = peakLeft
+            maxLeanRight = peakRight
+            if (BuildConfig.IS_DVR_LAUNCHER && recordDetectorSeeded) {
+                recordDetector.evaluate(nowMs, fusionEngine.currentSpeedKmh, maxLeanLeft, maxLeanRight)?.let {
+                    DvrRecordHighlightManager.onNewRecordAchieved(applicationContext, it)
+                }
+            }
+        }
 
         maxSpeedKmh = max(maxSpeedKmh, fusionEngine.currentSpeedKmh)
         if (fusionEngine.currentLongitudinalG > 0) maxAccelG = max(maxAccelG, fusionEngine.currentLongitudinalG)
@@ -814,7 +889,13 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
         }
     }
 
-    private suspend fun flushBuffersToDatabase() {
+    private suspend fun flushBuffersToDatabase(forceGpxSnapshot: Boolean = false) {
+        flushMutex.withLock {
+            flushBuffersToDatabaseLocked(forceGpxSnapshot)
+        }
+    }
+
+    private suspend fun flushBuffersToDatabaseLocked(forceGpxSnapshot: Boolean = false) {
         val pointsToInsert: List<TelemetryTrackPointEntity>
         val eventsToInsert: List<CornerEventEntity>
 
@@ -889,6 +970,171 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
                     ridingStyleBadge = badge
                 )
             )
+
+            if ((forceGpxSnapshot || (BuildConfig.IS_DVR_LAUNCHER && (now - lastActiveGpxSnapshotMs) >= 20_000L)) &&
+                activeRideId != 0L
+            ) {
+                lastActiveGpxSnapshotMs = now
+                try {
+                    writeDurableRideGpxSnapshot(activeRideId, recordedCorners)
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    private suspend fun writeDurableRideGpxSnapshot(
+        rideId: Long,
+        recordedCorners: List<CornerEventEntity>
+    ) {
+        val trackPoints = repository.getTelemetryTrackPointsListForRide(rideId)
+        val session = repository.getRideSessionById(rideId)
+        if (session != null && trackPoints.isNotEmpty()) {
+            val bike = repository.getMotorcycleById(motorcycleId)
+            val baseGpxXml = GpxTelemetryCodec.encodeRideToGpx(
+                ride = session,
+                trackPoints = trackPoints,
+                cornerEvents = recordedCorners,
+                bikeName = bike?.displayName
+            )
+            val gpxXml = appendObd2GpxExtensions(
+                gpxXml = baseGpxXml,
+                validPoints = GpxTelemetryCodec.filterValidTrackPoints(trackPoints)
+            )
+            val gpxDir = java.io.File(filesDir, "gpx").apply { mkdirs() }
+            PowerLossRecoveryManager.writeTextDurably(
+                java.io.File(gpxDir, "ride_${rideId}.gpx"),
+                gpxXml
+            )
+        }
+    }
+
+    private fun appendObd2GpxExtensions(
+        gpxXml: String,
+        validPoints: List<TelemetryTrackPointEntity>
+    ): String {
+        val hasAnyObd = validPoints.any {
+            it.engineRpm != null ||
+                it.throttlePct != null ||
+                it.coolantTempC != null ||
+                !it.estimatedGear.isNullOrBlank() ||
+                it.batteryVoltageV != null
+        }
+        if (!hasAnyObd || validPoints.isEmpty()) return gpxXml
+
+        val marker = "        </extensions>"
+        val sb = StringBuilder(gpxXml.length + validPoints.size * 64)
+        var searchFrom = 0
+        var ptIndex = 0
+        while (ptIndex < validPoints.size) {
+            val matchIdx = gpxXml.indexOf(marker, searchFrom)
+            if (matchIdx == -1) break
+            sb.append(gpxXml, searchFrom, matchIdx)
+            val pt = validPoints[ptIndex]
+            pt.engineRpm?.let {
+                sb.append("          <rpm>").append(it).append("</rpm>\n")
+            }
+            pt.throttlePct?.takeIf { it.isFinite() }?.let {
+                sb.append("          <throttle>").append(String.format(Locale.US, "%.1f", it)).append("</throttle>\n")
+            }
+            pt.coolantTempC?.takeIf { it.isFinite() }?.let {
+                sb.append("          <coolant>").append(String.format(Locale.US, "%.1f", it)).append("</coolant>\n")
+            }
+            pt.estimatedGear?.takeIf { it.isNotBlank() }?.let {
+                sb.append("          <gear>").append(GpxTelemetryCodec.xmlEscape(it)).append("</gear>\n")
+            }
+            pt.batteryVoltageV?.takeIf { it.isFinite() }?.let {
+                sb.append("          <voltage>").append(String.format(Locale.US, "%.2f", it)).append("</voltage>\n")
+            }
+            sb.append(marker)
+            searchFrom = matchIdx + marker.length
+            ptIndex++
+        }
+        sb.append(gpxXml, searchFrom, gpxXml.length)
+        return sb.toString()
+    }
+
+    private fun registerPowerLossObservers() {
+        lastAccStatus = runCatching {
+            Settings.Global.getInt(contentResolver, "acc_status", 1)
+        }.getOrDefault(1)
+
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean, uri: Uri?) {
+                val acc = runCatching {
+                    Settings.Global.getInt(contentResolver, "acc_status", 1)
+                }.getOrDefault(1)
+                if (lastAccStatus == 1 && acc == 0) {
+                    handleEmergencyFlush()
+                }
+                lastAccStatus = acc
+            }
+        }
+        accStatusObserver = observer
+        runCatching {
+            contentResolver.registerContentObserver(
+                Settings.Global.getUriFor("acc_status"),
+                false,
+                observer
+            )
+        }
+
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                when (intent?.action) {
+                    "com.zqc.action.acc_disconnect",
+                    "acc_disconnect",
+                    "com.zqc.action.system_sleep",
+                    Intent.ACTION_SHUTDOWN -> {
+                        handleEmergencyFlush(goAsync())
+                    }
+                }
+            }
+        }
+        powerLossReceiver = receiver
+        val filter = IntentFilter().apply {
+            addAction("com.zqc.action.acc_disconnect")
+            addAction("acc_disconnect")
+            addAction("com.zqc.action.system_sleep")
+            addAction(Intent.ACTION_SHUTDOWN)
+        }
+        ContextCompat.registerReceiver(
+            this,
+            receiver,
+            filter,
+            ContextCompat.RECEIVER_EXPORTED
+        )
+        powerLossReceiverRegistered = true
+    }
+
+    private fun unregisterPowerLossObservers() {
+        accStatusObserver?.let { observer ->
+            runCatching { contentResolver.unregisterContentObserver(observer) }
+        }
+        accStatusObserver = null
+        if (powerLossReceiverRegistered) {
+            powerLossReceiver?.let { receiver ->
+                runCatching { unregisterReceiver(receiver) }
+            }
+            powerLossReceiverRegistered = false
+        }
+        powerLossReceiver = null
+    }
+
+    private fun handleEmergencyFlush(pendingResult: BroadcastReceiver.PendingResult? = null) {
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                flushMutex.withLock {
+                    flushBuffersToDatabaseLocked(forceGpxSnapshot = true)
+                    MotoGeekDatabase.getDatabase(applicationContext).checkpointForPowerLoss()
+                }
+            } catch (_: Exception) {
+            } finally {
+                pendingResult?.finish()
+                if (!_state.value.isRiding && !isMonitoringStandby) {
+                    stopSelf()
+                }
+            }
         }
     }
 
@@ -913,6 +1159,7 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
     private fun resetPeaksInternal() {
         maxLeanLeft = 0.0
         maxLeanRight = 0.0
+        peakLeanTracker.reset()
         maxSpeedKmh = 0.0
         maxAccelG = 0.0
         maxBrakingG = 0.0
@@ -949,12 +1196,53 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
 
         lifecycleScope.launch(Dispatchers.IO) {
             flushBuffersToDatabase()
+            if (BuildConfig.IS_DVR_LAUNCHER) {
+                runCatching { DvrRecordHighlightManager.applyPendingRenames(applicationContext) }
+            }
 
             // Finalize Ride Session
             val durationSec = ((System.currentTimeMillis() - startTimeMs - timePausedMs) / 1000L).coerceAtLeast(0L)
             val avgSpeed = if (durationSec > 0) {
                 (accumulatedDistanceKm / (durationSec / 3600.0)).takeIf { it.isFinite() } ?: 0.0
             } else 0.0
+
+            if (RideQualityFilter.shouldDiscardCompletedRide(avgSpeed, accumulatedDistanceKm)) {
+                val rideIdToDelete = synchronized(bufferLock) {
+                    val id = activeRideId
+                    activeRideId = 0L
+                    trackPointBuffer.clear()
+                    cornerEventBuffer.clear()
+                    sessionCorners.clear()
+                    id
+                }
+                if (rideIdToDelete != 0L) {
+                    runCatching { repository.deleteRideSession(rideIdToDelete) }
+                    val gpxDir = java.io.File(filesDir, "gpx")
+                    if (gpxDir.exists() && gpxDir.isDirectory) {
+                        val exactName = "ride_${rideIdToDelete}.gpx"
+                        val prefix = "ride_${rideIdToDelete}_"
+                        gpxDir.listFiles { file ->
+                            file.isFile && (file.name == exactName || (file.name.startsWith(prefix) && file.name.endsWith(".gpx")))
+                        }?.forEach { file ->
+                            runCatching { file.delete() }
+                        }
+                    }
+                }
+                accumulatedDistanceKm = 0.0
+                timePausedMs = 0L
+                isPaused = false
+                _state.update { it.copy(isRiding = false) }
+                releaseWakeLockSafely()
+                if (autoStopped && cachedAutoStartAbove5Kmh) {
+                    kotlinx.coroutines.withContext(Dispatchers.Main) {
+                        startMonitoringStandby()
+                    }
+                } else {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
+                return@launch
+            }
 
             val recordedCorners = synchronized(bufferLock) { sessionCorners.toList() }
             val maxTurnInRate = recordedCorners.maxOfOrNull { it.maxRollRateDegPerSec }?.takeIf { it.isFinite() } ?: 0.0
@@ -1005,45 +1293,37 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
                 repository.addAccumulatedTrackedKm(motorcycleId, accumulatedDistanceKm)
             }
             try {
-                val trackPoints = repository.getTelemetryTrackPointsListForRide(activeRideId)
-                val session = repository.getRideSessionById(activeRideId)
-                if (session != null && trackPoints.isNotEmpty()) {
-                    val bike = repository.getMotorcycleById(motorcycleId)
-                    val gpxXml = GpxTelemetryCodec.encodeRideToGpx(
-                        ride = session,
-                        trackPoints = trackPoints,
-                        cornerEvents = recordedCorners,
-                        bikeName = bike?.displayName
-                    )
-                    val gpxDir = java.io.File(filesDir, "gpx").apply { mkdirs() }
-                    java.io.File(gpxDir, "ride_${activeRideId}.gpx").writeText(gpxXml)
-                }
+                writeDurableRideGpxSnapshot(activeRideId, recordedCorners)
                 androidx.work.WorkManager.getInstance(applicationContext).enqueue(
                     androidx.work.OneTimeWorkRequestBuilder<com.motogeek.telemetry.worker.MaintenanceCheckWorker>().build()
                 )
             } catch (_: Exception) {
             }
 
-            val isSk = TelemetryPreferences(this@TelemetryForegroundService).appLanguageCode.equals("sk", ignoreCase = true)
+            val lang = AppLang.fromCode(TelemetryPreferences(this@TelemetryForegroundService).appLanguageCode)
             val distFormatted = String.format(java.util.Locale.US, "%.1f", accumulatedDistanceKm)
             val rideTitle = if (autoStopped) {
-                if (isSk) {
-                    "Jazda automaticky ukončená ($distFormatted km • 5 min ≤ 5 km/h)"
-                } else {
-                    "Ride Auto-Stopped ($distFormatted km • 5 min ≤ 5 km/h)"
-                }
+                lang.pick(
+                    "Ride Auto-Stopped ($distFormatted km • 5 min ≤ 5 km/h)",
+                    "Jazda automaticky ukončená ($distFormatted km • 5 min ≤ 5 km/h)",
+                    "หยุดบันทึกทริปอัตโนมัติ ($distFormatted กม. • 5 นาที ≤ 5 กม./ชม.)"
+                )
             } else {
-                if (isSk) "Jazda zaznamenaná ($distFormatted km)" else "Ride Recorded ($distFormatted km)"
+                lang.pick(
+                    "Ride Recorded ($distFormatted km)",
+                    "Jazda zaznamenaná ($distFormatted km)",
+                    "บันทึกทริปแล้ว ($distFormatted กม.)"
+                )
             }
             repository.logActivity(
                 motorcycleId = motorcycleId,
                 category = "RIDE",
                 title = rideTitle,
-                details = if (isSk) {
-                    "Max náklon: ${maxLeanLeft.toInt()}°Ľ / ${maxLeanRight.toInt()}°P • ${fusionEngine.totalCorners} zákrut • Štýl: $badge"
-                } else {
-                    "Peak Lean: ${maxLeanLeft.toInt()}°L / ${maxLeanRight.toInt()}°R • ${fusionEngine.totalCorners} corners • Style: $badge"
-                }
+                details = lang.pick(
+                    "Peak Lean: ${maxLeanLeft.toInt()}°L / ${maxLeanRight.toInt()}°R • ${fusionEngine.totalCorners} corners • Style: $badge",
+                    "Max náklon: ${maxLeanLeft.toInt()}°Ľ / ${maxLeanRight.toInt()}°P • ${fusionEngine.totalCorners} zákrut • Štýl: $badge",
+                    "เอียงสูงสุด: ${maxLeanLeft.toInt()}°ซ้าย / ${maxLeanRight.toInt()}°ขวา • ${fusionEngine.totalCorners} โค้ง • สไตล์: $badge"
+                )
             )
 
             _state.update { it.copy(isRiding = false) }
@@ -1116,7 +1396,7 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
 
     private fun postSosCountdownNotification(secondsLeft: Int, phone: String) {
         if (!canPostNotifications()) return
-        val localizedCtx = com.motogeek.telemetry.ui.theme.AppLang
+        val localizedCtx = AppLang
             .fromCode(TelemetryPreferences(this).appLanguageCode)
             .localizedContext(this)
         val openAppIntent = PendingIntent.getActivity(
@@ -1151,7 +1431,12 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
     private fun dispatchCrashSos(phone: String) {
         val lat = lastLocation?.latitude?.takeIf { it.isFinite() } ?: _state.value.latitude
         val lon = lastLocation?.longitude?.takeIf { it.isFinite() } ?: _state.value.longitude
-        val msg = "SOS KurveCounter! Crash detected at https://maps.google.com/?q=$lat,$lon"
+        val lang = AppLang.fromCode(TelemetryPreferences(this).appLanguageCode)
+        val msg = lang.pick(
+            "SOS KurveCounter! Crash detected at https://maps.google.com/?q=$lat,$lon",
+            "SOS KurveCounter! Detegovaný pád na https://maps.google.com/?q=$lat,$lon",
+            "SOS KurveCounter! ตรวจพบอุบัติเหตุที่ https://maps.google.com/?q=$lat,$lon"
+        )
 
         var smsDispatched = false
         val hasSms = ContextCompat.checkSelfPermission(this, Manifest.permission.SEND_SMS) ==
@@ -1209,7 +1494,12 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             )
         }
-        val title = if (smsDispatched) "SOS SMS sent → $phone" else "SOS alert → tap to send SMS ($phone)"
+        val lang = AppLang.fromCode(TelemetryPreferences(this).appLanguageCode)
+        val title = if (smsDispatched) {
+            lang.pick("SOS SMS sent → $phone", "SOS SMS odoslaná → $phone", "ส่ง SMS SOS แล้ว → $phone")
+        } else {
+            lang.pick("SOS alert → tap to send SMS ($phone)", "SOS upozornenie → ťuknite pre odoslanie SMS ($phone)", "แจ้งเตือน SOS → แตะเพื่อส่ง SMS ($phone)")
+        }
         val notification = NotificationCompat.Builder(this, SOS_CHANNEL_ID)
             .setContentTitle(title)
             .setContentText(phone)
@@ -1241,6 +1531,7 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
         const val ACTION_RESUME_RIDE = "ACTION_RESUME_RIDE"
         const val ACTION_STOP_RIDE = "ACTION_STOP_RIDE"
         const val ACTION_DISMISS_CRASH = "ACTION_DISMISS_CRASH"
+        const val ACTION_EMERGENCY_FLUSH = "com.motogeek.telemetry.ACTION_EMERGENCY_FLUSH"
         const val EXTRA_MOTORCYCLE_ID = "EXTRA_MOTORCYCLE_ID"
 
         const val AUTO_START_SPEED_THRESHOLD_KMH = 20.0

@@ -274,4 +274,311 @@ class RoutePuzzleEngineTest {
         )
         assertNull(miss)
     }
+
+    @Test
+    fun dense130KmRoutesExtractAndApplyPieceUnder1500Ms() {
+        val pointCount = 9_000
+        val startLat = 48.1000
+        val startLon = 17.0000
+        val totalLonSpan = 1.75 // ~130.1 km at 48.1 deg latitude
+        val lonStep = totalLonSpan / (pointCount - 1)
+        val branchStartIdx = 3_000
+        val branchEndIdx = 6_000
+
+        val basePts = ArrayList<RoutePoint>(pointCount)
+        val northPts = ArrayList<RoutePoint>(pointCount)
+        val southPts = ArrayList<RoutePoint>(pointCount)
+
+        for (i in 0 until pointCount) {
+            val lon = startLon + i * lonStep
+            basePts.add(RoutePoint(startLat, lon, 150.0))
+
+            if (i in branchStartIdx..branchEndIdx) {
+                val t = (i - branchStartIdx).toDouble() / (branchEndIdx - branchStartIdx).toDouble()
+                val latOffset = 0.04 * kotlin.math.sin(Math.PI * t)
+                val elevOffset = 200.0 * kotlin.math.sin(Math.PI * t)
+                northPts.add(RoutePoint(startLat + latOffset, lon, 150.0 + elevOffset))
+                southPts.add(RoutePoint(startLat - latOffset, lon, 150.0 + elevOffset * 0.5))
+            } else {
+                northPts.add(RoutePoint(startLat, lon, 150.0))
+                southPts.add(RoutePoint(startLat, lon, 150.0))
+            }
+        }
+
+        val base = route("dense_base", basePts, "Fastest")
+        val northAlt = route("dense_north", northPts, "North Twisties")
+        val southAlt = route("dense_south", southPts, "South Scenic")
+
+        assertTrue("Expected ~130 km base route, got ${base.distanceMeters}", base.distanceMeters in 125_000.0..135_000.0)
+        assertTrue("Expected ~130 km north route, got ${northAlt.distanceMeters}", northAlt.distanceMeters in 125_000.0..135_000.0)
+        assertTrue("Expected ~130 km south route, got ${southAlt.distanceMeters}", southAlt.distanceMeters in 125_000.0..135_000.0)
+
+        val references = listOf(base, northAlt, southAlt)
+        val tapIdx = (branchStartIdx + branchEndIdx) / 2
+        val tapPoint = northPts[tapIdx]
+
+        val startNanos = System.nanoTime()
+        val session = RoutePuzzleEngine.startSession(base, references)
+        val piece = RoutePuzzleEngine.extractPieceAtTap(
+            clickedRoute = northAlt,
+            referenceRoutes = references,
+            tapLat = tapPoint.latitude,
+            tapLon = tapPoint.longitude,
+            crossingThresholdMeters = 90.0
+        )
+        assertNotNull(piece)
+        piece!!
+        val applied = RoutePuzzleEngine.applyPiece(session, piece)
+        val elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L
+
+        assertTrue("Expected dense puzzle extract+apply < 1500 ms, took $elapsedMs ms", elapsedMs < 1_500L)
+
+        // Piece must isolate only the divergent middle branch, not the whole ~130 km route
+        assertTrue("Piece points (${piece.points.size}) should be much smaller than full route ($pointCount)", piece.points.size in 2_500..3_500)
+        assertTrue("Piece distance (${piece.distanceMeters}) should be divergent branch only", piece.distanceMeters in 35_000.0..55_000.0)
+        assertTrue(piece.startPoint.longitude > startLon + 0.5)
+        assertTrue(piece.endPoint.longitude < startLon + totalLonSpan - 0.5)
+
+        // Clean splice into composed route
+        assertEquals(1, applied.pieces.size)
+        assertEquals(basePts.first(), applied.composedRoute.points.first())
+        assertEquals(basePts.last(), applied.composedRoute.points.last())
+        assertTrue(applied.composedRoute.points.any { kotlin.math.abs(it.latitude - tapPoint.latitude) < 1e-5 })
+        assertTrue(applied.composedRoute.distanceMeters > base.distanceMeters)
+        val lons = applied.composedRoute.points.map { it.longitude }
+        for (i in 1 until lons.size) {
+            assertTrue("Expected monotonic longitude at $i: ${lons[i - 1]} -> ${lons[i]}", lons[i] >= lons[i - 1])
+        }
+    }
+
+    private fun routeWithTerrain(
+        id: String,
+        points: List<RoutePoint>,
+        profile: RoutingProfile,
+        segmentSpecs: List<Triple<Int, Int, RouteTerrainType>>,
+        labelEn: String = id
+    ): ComputedRoute {
+        var totalDist = 0.0
+        val segments = segmentSpecs.map { (startIdx, endIdx, terrain) ->
+            var segDist = 0.0
+            for (i in startIdx + 1..endIdx) {
+                segDist += GeoUtils.distanceMeters(
+                    points[i - 1].latitude,
+                    points[i - 1].longitude,
+                    points[i].latitude,
+                    points[i].longitude
+                )
+            }
+            totalDist += segDist
+            RouteTerrainSegment(startIdx, endIdx, terrain, segDist)
+        }
+        val breakdown = RouteTerrainClassifier.summarizeBreakdown(segments)
+        return ComputedRoute(
+            routeId = id,
+            name = labelEn,
+            profileCode = profile.code,
+            waypoints = listOf(
+                RouteWaypoint("a", points.first().latitude, points.first().longitude, "Start"),
+                RouteWaypoint("b", points.last().latitude, points.last().longitude, "End")
+            ),
+            points = points,
+            distanceMeters = totalDist,
+            durationSeconds = 1_000L,
+            elevationGainMeters = 100.0,
+            encodedPolyline = PolylineCodec.encode(points),
+            terrainSegments = segments,
+            terrainBreakdown = breakdown,
+            optionLabelEn = labelEn,
+            optionLabelSk = labelEn,
+            styleCode = "ENDURO"
+        )
+    }
+
+    @Test
+    fun applyPiecePreservesMixedTerrainOnOffroadEnduroRouteAndUndo() {
+        val (plainBase, plainAlt) = baseAndBranchRoutes()
+        val base = routeWithTerrain(
+            id = "enduro_base",
+            points = plainBase.points,
+            profile = RoutingProfile.OFFROAD_ENDURO,
+            segmentSpecs = listOf(
+                Triple(0, 1, RouteTerrainType.ROAD),
+                Triple(1, 2, RouteTerrainType.PAVED),
+                Triple(2, 6, RouteTerrainType.UNPAVED),
+                Triple(6, 7, RouteTerrainType.ENDURO),
+                Triple(7, 8, RouteTerrainType.ROAD)
+            ),
+            labelEn = "Enduro Base"
+        )
+        val alt = routeWithTerrain(
+            id = "enduro_alt",
+            points = plainAlt.points,
+            profile = RoutingProfile.OFFROAD_ENDURO,
+            segmentSpecs = listOf(
+                Triple(0, 1, RouteTerrainType.ROAD),
+                Triple(1, 2, RouteTerrainType.PAVED),
+                Triple(2, 4, RouteTerrainType.ENDURO),
+                Triple(4, 5, RouteTerrainType.PAVED),
+                Triple(5, 6, RouteTerrainType.UNPAVED),
+                Triple(6, 7, RouteTerrainType.ENDURO),
+                Triple(7, 8, RouteTerrainType.ROAD)
+            ),
+            labelEn = "Mixed Branch"
+        )
+        val alt2Pts = listOf(
+            RoutePoint(48.1000, 17.0600, 180.0),
+            RoutePoint(48.0920, 17.0700, 210.0),
+            RoutePoint(48.1000, 17.0800, 170.0)
+        )
+        val alt2 = routeWithTerrain(
+            id = "enduro_alt2",
+            points = alt2Pts,
+            profile = RoutingProfile.OFFROAD_ENDURO,
+            segmentSpecs = listOf(
+                Triple(0, 1, RouteTerrainType.PAVED),
+                Triple(1, 2, RouteTerrainType.UNPAVED)
+            ),
+            labelEn = "Tail Branch"
+        )
+
+        val references = listOf(base, alt, alt2)
+        val session = RoutePuzzleEngine.startSession(base, references)
+        val piece1 = RoutePuzzleEngine.extractPieceAtTap(alt, references, 48.1140, 17.0400, 90.0)!!
+        assertEquals(
+            listOf(
+                Triple(0, 2, RouteTerrainType.ENDURO),
+                Triple(2, 3, RouteTerrainType.PAVED),
+                Triple(3, 4, RouteTerrainType.UNPAVED)
+            ),
+            piece1.terrainSegments.map { Triple(it.startPointIndex, it.endPointIndex, it.terrain) }
+        )
+
+        val applied1 = RoutePuzzleEngine.applyPiece(session, piece1)
+        assertEquals(
+            listOf(
+                Triple(0, 1, RouteTerrainType.ROAD),
+                Triple(1, 2, RouteTerrainType.PAVED),
+                Triple(2, 4, RouteTerrainType.ENDURO),
+                Triple(4, 5, RouteTerrainType.PAVED),
+                Triple(5, 6, RouteTerrainType.UNPAVED),
+                Triple(6, 7, RouteTerrainType.ENDURO),
+                Triple(7, 8, RouteTerrainType.ROAD)
+            ),
+            applied1.composedRoute.terrainSegments.map { Triple(it.startPointIndex, it.endPointIndex, it.terrain) }
+        )
+        val bd1 = applied1.composedRoute.terrainBreakdown
+        assertTrue(bd1.roadMeters > 0.0)
+        assertTrue(bd1.pavedMeters > 0.0)
+        assertTrue(bd1.unpavedMeters > 0.0)
+        assertTrue(bd1.enduroMeters > 0.0)
+        assertTrue(bd1.fraction(RouteTerrainType.UNPAVED) < 1.0f)
+
+        val piece2 = RoutePuzzleEngine.extractPieceAtTap(alt2, references, 48.0920, 17.0700, 90.0)!!
+        val applied2 = RoutePuzzleEngine.applyPiece(applied1, piece2)
+        assertEquals(
+            listOf(
+                Triple(0, 1, RouteTerrainType.ROAD),
+                Triple(1, 2, RouteTerrainType.PAVED),
+                Triple(2, 4, RouteTerrainType.ENDURO),
+                Triple(4, 5, RouteTerrainType.PAVED),
+                Triple(5, 6, RouteTerrainType.UNPAVED),
+                Triple(6, 7, RouteTerrainType.PAVED),
+                Triple(7, 8, RouteTerrainType.UNPAVED)
+            ),
+            applied2.composedRoute.terrainSegments.map { Triple(it.startPointIndex, it.endPointIndex, it.terrain) }
+        )
+
+        val afterUndo = RoutePuzzleEngine.undoLastPiece(applied2)
+        assertEquals(
+            applied1.composedRoute.terrainSegments.map { Triple(it.startPointIndex, it.endPointIndex, it.terrain) },
+            afterUndo.composedRoute.terrainSegments.map { Triple(it.startPointIndex, it.endPointIndex, it.terrain) }
+        )
+        assertEquals(applied1.composedRoute.terrainBreakdown.roadMeters, afterUndo.composedRoute.terrainBreakdown.roadMeters, 1e-3)
+        assertEquals(applied1.composedRoute.terrainBreakdown.pavedMeters, afterUndo.composedRoute.terrainBreakdown.pavedMeters, 1e-3)
+        assertEquals(applied1.composedRoute.terrainBreakdown.unpavedMeters, afterUndo.composedRoute.terrainBreakdown.unpavedMeters, 1e-3)
+        assertEquals(applied1.composedRoute.terrainBreakdown.enduroMeters, afterUndo.composedRoute.terrainBreakdown.enduroMeters, 1e-3)
+        assertTrue(afterUndo.composedRoute.terrainBreakdown.fraction(RouteTerrainType.UNPAVED) < 1.0f)
+
+        val afterSecondUndo = RoutePuzzleEngine.undoLastPiece(afterUndo)
+        assertEquals(
+            base.terrainSegments.map { Triple(it.startPointIndex, it.endPointIndex, it.terrain) },
+            afterSecondUndo.composedRoute.terrainSegments.map { Triple(it.startPointIndex, it.endPointIndex, it.terrain) }
+        )
+    }
+
+    @Test
+    fun applyReversedPiecePreservesReversedTerrainOnOffroadEnduroRoute() {
+        val (plainBase, _) = baseAndBranchRoutes()
+        val base = routeWithTerrain(
+            id = "enduro_base_rev",
+            points = plainBase.points,
+            profile = RoutingProfile.OFFROAD_ENDURO,
+            segmentSpecs = listOf(
+                Triple(0, 1, RouteTerrainType.ROAD),
+                Triple(1, 2, RouteTerrainType.PAVED),
+                Triple(2, 6, RouteTerrainType.UNPAVED),
+                Triple(6, 7, RouteTerrainType.ENDURO),
+                Triple(7, 8, RouteTerrainType.PAVED)
+            ),
+            labelEn = "Enduro Base"
+        )
+        val reversedPts = listOf(
+            RoutePoint(48.1000, 17.0600, 180.0),
+            RoutePoint(48.1120, 17.0500, 250.0),
+            RoutePoint(48.1140, 17.0400, 310.0),
+            RoutePoint(48.1120, 17.0300, 260.0),
+            RoutePoint(48.1000, 17.0200, 170.0)
+        )
+        val reversedAlt = routeWithTerrain(
+            id = "enduro_rev_src",
+            points = reversedPts,
+            profile = RoutingProfile.OFFROAD_ENDURO,
+            segmentSpecs = listOf(
+                Triple(0, 1, RouteTerrainType.ROAD),
+                Triple(1, 2, RouteTerrainType.UNPAVED),
+                Triple(2, 3, RouteTerrainType.PAVED),
+                Triple(3, 4, RouteTerrainType.ENDURO)
+            ),
+            labelEn = "Reversed Enduro Branch"
+        )
+        val reversedPiece = PuzzlePiece(
+            id = "rev_terrain_piece",
+            sourceRouteId = reversedAlt.routeId,
+            sourceLabel = reversedAlt.optionLabelEn,
+            points = reversedPts,
+            startPoint = reversedPts.first(),
+            endPoint = reversedPts.last(),
+            distanceMeters = reversedAlt.distanceMeters,
+            terrainSegments = reversedAlt.terrainSegments
+        )
+
+        val session = RoutePuzzleEngine.startSession(base, listOf(base, reversedAlt))
+        val applied = RoutePuzzleEngine.applyPiece(session, reversedPiece)
+
+        assertEquals(
+            listOf(
+                Triple(0, 1, RouteTerrainType.ROAD),
+                Triple(1, 2, RouteTerrainType.PAVED),
+                Triple(2, 3, RouteTerrainType.ENDURO),
+                Triple(3, 4, RouteTerrainType.PAVED),
+                Triple(4, 5, RouteTerrainType.UNPAVED),
+                Triple(5, 6, RouteTerrainType.ROAD),
+                Triple(6, 7, RouteTerrainType.ENDURO),
+                Triple(7, 8, RouteTerrainType.PAVED)
+            ),
+            applied.composedRoute.terrainSegments.map { Triple(it.startPointIndex, it.endPointIndex, it.terrain) }
+        )
+        val bd = applied.composedRoute.terrainBreakdown
+        assertTrue(bd.roadMeters > 0.0)
+        assertTrue(bd.pavedMeters > 0.0)
+        assertTrue(bd.unpavedMeters > 0.0)
+        assertTrue(bd.enduroMeters > 0.0)
+        assertTrue(bd.fraction(RouteTerrainType.UNPAVED) < 1.0f)
+
+        val afterUndo = RoutePuzzleEngine.undoLastPiece(applied)
+        assertEquals(
+            base.terrainSegments.map { Triple(it.startPointIndex, it.endPointIndex, it.terrain) },
+            afterUndo.composedRoute.terrainSegments.map { Triple(it.startPointIndex, it.endPointIndex, it.terrain) }
+        )
+    }
 }
