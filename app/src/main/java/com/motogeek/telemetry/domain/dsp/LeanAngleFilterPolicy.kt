@@ -1,8 +1,10 @@
 package com.motogeek.telemetry.domain.dsp
 
 import kotlin.math.abs
+import kotlin.math.atan
 import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 import kotlin.math.tan
 
 /**
@@ -45,6 +47,21 @@ object LeanAngleFilterPolicy {
     /** Lean peak must be sustained across this window so single-frame spikes never latch. */
     const val PEAK_SUSTAIN_WINDOW_MS = 400L
 
+    /** Minimum lean magnitude above which grade-compensated vertical-G consistency gating applies. */
+    const val VERTICAL_G_GATE_MIN_LEAN_DEG = 18.0
+
+    /** Vertical jerk threshold (m/s^3) above which pothole transients bypass vertical-G gating. */
+    const val VERTICAL_G_MAX_JERK_MPS3 = 8.0
+
+    /** Allowed excess of expected tan(theta_kin) over vertical-G lateral equivalent before clamping/rejection. */
+    const val VERTICAL_G_TOLERANCE = 0.35
+
+    /** Approximate DL650 Cossalter ratio (lean_deg / phi_kin_deg) for vertical-G consistency checks. */
+    const val COSSALTER_APPROX_DIVISOR = 1.124
+
+    /** Body-frame lateral acceleration anomaly threshold (g) for mounting/crash metadata flagging only. */
+    const val LATERAL_ANOMALY_THRESHOLD_G = 0.35
+
     fun maxPlausibleLeanDeg(profileCode: String? = null): Double {
         val normalized = profileCode?.trim()?.uppercase().orEmpty()
         return if (normalized.contains("TRACK") || normalized.contains("RACE")) {
@@ -54,27 +71,63 @@ object LeanAngleFilterPolicy {
         }
     }
 
-    fun clampLiveLeanDeg(rawDeg: Double, profileCode: String? = null): Double {
+    /** Grade-compensated vertical-G lateral equivalent: sqrt(max(0, (azFilt / gEff)^2 - 1)). */
+    fun computeVerticalLateralG(azFilt: Double, gEff: Double = 9.80665): Double {
+        if (!azFilt.isFinite() || !gEff.isFinite() || gEff <= 0.0) return 0.0
+        val ratio = azFilt / gEff
+        return sqrt(max(0.0, ratio * ratio - 1.0))
+    }
+
+    /** Mounting/crash metadata flag only: |a_y_body| > 0.35 g; never rejects coordinated turns. */
+    fun isLateralAnomaly(ayBodyG: Double): Boolean =
+        ayBodyG.isFinite() && abs(ayBodyG) > LATERAL_ANOMALY_THRESHOLD_G
+
+    fun clampLiveLeanDeg(
+        rawDeg: Double,
+        profileCode: String? = null,
+        azFilt: Double? = null,
+        gEff: Double = 9.80665,
+        verticalJerk: Double = 0.0
+    ): Double {
         if (!rawDeg.isFinite()) return 0.0
         val maxPlausible = maxPlausibleLeanDeg(profileCode)
-        return rawDeg.coerceIn(-maxPlausible, maxPlausible)
+        var clamped = rawDeg.coerceIn(-maxPlausible, maxPlausible)
+        if (azFilt != null && azFilt.isFinite() && gEff.isFinite() && gEff > 0.0 &&
+            verticalJerk.isFinite() && verticalJerk < VERTICAL_G_MAX_JERK_MPS3 &&
+            abs(clamped) > VERTICAL_G_GATE_MIN_LEAN_DEG
+        ) {
+            val vertLatG = computeVerticalLateralG(azFilt, gEff)
+            val expectedTan = tan(Math.toRadians(abs(clamped) / COSSALTER_APPROX_DIVISOR))
+            if (expectedTan - vertLatG > VERTICAL_G_TOLERANCE) {
+                val maxConsistentDeg = Math.toDegrees(atan(vertLatG + VERTICAL_G_TOLERANCE)) * COSSALTER_APPROX_DIVISOR
+                clamped = clamped.coerceIn(-maxConsistentDeg, maxConsistentDeg)
+            }
+        }
+        return clamped
     }
 
     fun isPlausiblePeakSample(
         absLeanDeg: Double,
         speedKmh: Double,
-        absLateralG: Double,
-        profileCode: String? = null
+        absLateralG: Double = 0.0,
+        profileCode: String? = null,
+        azFilt: Double? = null,
+        gEff: Double = 9.80665,
+        verticalJerk: Double = 0.0
     ): Boolean {
         if (!absLeanDeg.isFinite() || !speedKmh.isFinite() || !absLateralG.isFinite()) return false
         if (speedKmh < MIN_PEAK_SPEED_KMH) return false
         if (absLateralG < 0.0) return false
         if (absLeanDeg !in 0.5..maxPlausibleLeanDeg(profileCode)) return false
 
-        // Lateral-G physics consistency gate: reject static/gyro-drift/drop tilt spikes with low cornering G.
-        if (absLeanDeg > 25.0) {
-            val expectedLateralG = tan(Math.toRadians(absLeanDeg))
-            if (absLateralG < 0.35 * expectedLateralG) return false
+        // Grade-compensated vertical-G consistency gate (coordinated turns preserve az_filt / g_eff = 1 / cos(phi_kin)).
+        if (azFilt != null && azFilt.isFinite() && gEff.isFinite() && gEff > 0.0 &&
+            verticalJerk.isFinite() && verticalJerk < VERTICAL_G_MAX_JERK_MPS3 &&
+            absLeanDeg > VERTICAL_G_GATE_MIN_LEAN_DEG
+        ) {
+            val vertLatG = computeVerticalLateralG(azFilt, gEff)
+            val expectedTan = tan(Math.toRadians(absLeanDeg / COSSALTER_APPROX_DIVISOR))
+            if (expectedTan - vertLatG > VERTICAL_G_TOLERANCE) return false
         }
         return true
     }
@@ -144,14 +197,20 @@ class SustainedPeakLeanTracker(
         timestampMs: Long,
         signedLeanDeg: Double,
         speedKmh: Double,
-        absLateralG: Double,
-        profileCode: String? = null
+        absLateralG: Double = 0.0,
+        profileCode: String? = null,
+        azFilt: Double? = null,
+        gEff: Double = 9.80665,
+        verticalJerk: Double = 0.0
     ): Pair<Double, Double> {
         if (!LeanAngleFilterPolicy.isPlausiblePeakSample(
                 absLeanDeg = abs(signedLeanDeg),
                 speedKmh = speedKmh,
                 absLateralG = absLateralG,
-                profileCode = profileCode
+                profileCode = profileCode,
+                azFilt = azFilt,
+                gEff = gEff,
+                verticalJerk = verticalJerk
             )
         ) {
             buffer.clear()

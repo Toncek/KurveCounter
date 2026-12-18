@@ -1,26 +1,36 @@
 package com.motogeek.telemetry.launcher
 
+import android.app.ForegroundServiceStartNotAllowedException
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.os.Build
 import android.os.SystemClock
+import android.util.Log
+import androidx.core.app.NotificationCompat
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
+import androidx.work.ForegroundInfo
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import com.motogeek.telemetry.R
 import com.motogeek.telemetry.domain.sync.DriveSyncScheduler
 import com.motogeek.telemetry.service.NetworkPolicyGuard
 import com.motogeek.telemetry.service.TelemetryForegroundService
 import com.motogeek.telemetry.worker.AutoWifiOfflineSyncScheduler
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -190,18 +200,29 @@ class DvrWifiPitStopWorker(
             val telemetry = TelemetryForegroundService.state.value
             val unmeteredWifi = isOnUnmeteredWifi(appCtx)
 
-            val driveUploadedCount = if (!telemetry.isRiding &&
+            val driveResult = if (!telemetry.isRiding &&
                 telemetry.currentSpeedKmh.isFinite() &&
                 telemetry.currentSpeedKmh <= DvrPitStopPolicy.MAX_STATIONARY_SPEED_KMH
             ) {
+                promoteToForegroundSafely()
                 DvrDriveVideoOffloader.offloadLockedVideosToDrive(
                     appCtx,
                     maxClips = if (force) 4 else 2,
                     force = force
-                ).uploadedCount
+                )
             } else {
-                0
+                DvrDriveOffloadResult()
             }
+
+            if (driveResult.storageQuotaExceeded) {
+                summary = driveResult.storageQuotaAlert ?: driveResult.message
+                return Result.failure()
+            }
+            if (driveResult.retryableFailure) {
+                summary = driveResult.message
+                return Result.retry()
+            }
+            val driveUploadedCount = driveResult.uploadedCount
 
             var warmedCompanion = false
             var abortedForRide = false
@@ -294,6 +315,57 @@ class DvrWifiPitStopWorker(
         return Result.success()
     }
 
+    private suspend fun promoteToForegroundSafely() {
+        try {
+            setForeground(createForegroundInfo())
+        } catch (e: IllegalStateException) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                e is ForegroundServiceStartNotAllowedException
+            ) {
+                Log.w(TAG, "Foreground promotion skipped on API 31+: ${e.message}")
+            } else {
+                Log.w(TAG, "Foreground promotion unavailable: ${e.message}")
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Foreground promotion failed: ${e.message}")
+        }
+    }
+
+    private fun createForegroundInfo(): ForegroundInfo {
+        ensureNotificationChannel(applicationContext)
+        val notification = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("MotoDVR Wi-Fi Pit-Stop")
+            .setContentText("Offloading locked DVR clips to Google Drive")
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .build()
+
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ForegroundInfo(
+                FOREGROUND_NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            )
+        } else {
+            ForegroundInfo(FOREGROUND_NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun ensureNotificationChannel(context: Context) {
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        if (manager.getNotificationChannel(CHANNEL_ID) == null) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "DVR Wi-Fi Pit-Stop Upload",
+                NotificationManager.IMPORTANCE_LOW
+            )
+            manager.createNotificationChannel(channel)
+        }
+    }
+
     private suspend fun waitOrAbortOnRide(durationMs: Long): Boolean {
         val stepMs = 1_000L
         var elapsed = 0L
@@ -333,6 +405,9 @@ class DvrWifiPitStopWorker(
     }
 
     companion object {
+        private const val TAG = "DvrWifiPitStopWorker"
+        private const val CHANNEL_ID = "dvr_pitstop_drive_sync"
+        private const val FOREGROUND_NOTIFICATION_ID = 4208
         private const val PREFS_NAME = "dvr_pitstop_prefs"
         private const val KEY_LAST_PITSTOP_MS = "last_pitstop_ms"
         private const val KEY_COMPANION_INDEX = "companion_index"

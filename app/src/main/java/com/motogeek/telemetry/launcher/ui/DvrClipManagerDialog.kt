@@ -344,6 +344,36 @@ fun DvrClipManagerDialog(
             }
         }
 
+        // Fatal Google Drive storage quota alert banner
+        val storageQuotaAlert = driveStatus.storageQuotaAlert
+        if (driveStatus.storageQuotaExceeded || !storageQuotaAlert.isNullOrBlank()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(mm.v(1.4f)))
+                    .background(Color(0xFF2B0E0E))
+                    .border(1.5.dp, crimson, RoundedCornerShape(mm.v(1.4f)))
+                    .padding(horizontal = mm.h(1.6f), vertical = mm.v(1.0f))
+            ) {
+                Text(
+                    text = "GOOGLE DRIVE QUOTA FULL — LOCAL CLIPS PRESERVED",
+                    color = Color(0xFFFF8A80),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = storageQuotaAlert ?: "Google Drive storage quota exceeded. Local SD clips preserved.",
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
         // Wi-Fi Google Drive offload status strip
         val consentIntent = driveStatus.needsConsentIntent
         Row(
@@ -353,7 +383,11 @@ fun DvrClipManagerDialog(
                 .background(cardBg)
                 .border(
                     1.dp,
-                    if (consentIntent != null) amber else Color(0xFF2B3442),
+                    when {
+                        driveStatus.storageQuotaExceeded -> crimson
+                        consentIntent != null -> amber
+                        else -> Color(0xFF2B3442)
+                    },
                     RoundedCornerShape(mm.v(1.4f))
                 )
                 .padding(horizontal = mm.h(1.6f), vertical = mm.v(1.0f)),
@@ -363,7 +397,11 @@ fun DvrClipManagerDialog(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "GOOGLE DRIVE OFFLOAD (WI-FI ONLY)",
-                    color = if (driveStatus.running) cyan else Color(0xFF8C96A6),
+                    color = when {
+                        driveStatus.storageQuotaExceeded -> Color(0xFFFF8A80)
+                        driveStatus.running -> cyan
+                        else -> Color(0xFF8C96A6)
+                    },
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1
@@ -377,6 +415,7 @@ fun DvrClipManagerDialog(
                 Text(
                     text = statusDetail,
                     color = when {
+                        driveStatus.storageQuotaExceeded -> Color(0xFFFF8A80)
                         consentIntent != null -> amber
                         driveStatus.running -> cyan
                         else -> Color.White
@@ -418,7 +457,13 @@ fun DvrClipManagerDialog(
                                 force = true
                             )
                         }
-                        if (result.uploadedCount > 0) {
+                        if (result.storageQuotaExceeded) {
+                            Toast.makeText(
+                                context,
+                                result.storageQuotaAlert ?: result.message,
+                                Toast.LENGTH_LONG
+                            ).show()
+                        } else if (result.uploadedCount > 0) {
                             refreshKey++
                             Toast.makeText(
                                 context,

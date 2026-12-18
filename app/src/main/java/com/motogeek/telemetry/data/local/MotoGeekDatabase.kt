@@ -23,9 +23,10 @@ import com.motogeek.telemetry.BuildConfig
         CloudSyncStateEntity::class,
         ActiveNavigationStateEntity::class,
         PlannedRouteEntity::class,
-        SavedWaypointEntity::class
+        SavedWaypointEntity::class,
+        DvrDriveUploadSessionEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = true
 )
 abstract class MotoGeekDatabase : RoomDatabase() {
@@ -50,6 +51,19 @@ abstract class MotoGeekDatabase : RoomDatabase() {
                 }
             }
             return false
+        }
+
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS dvr_drive_upload_sessions (" +
+                        "localPath TEXT NOT NULL PRIMARY KEY, " +
+                        "sessionUri TEXT NOT NULL, " +
+                        "fileSize INTEGER NOT NULL, " +
+                        "confirmedOffset INTEGER NOT NULL, " +
+                        "createdAtMs INTEGER NOT NULL)"
+                )
+            }
         }
 
         val MIGRATION_4_5 = object : Migration(4, 5) {
@@ -153,7 +167,7 @@ abstract class MotoGeekDatabase : RoomDatabase() {
                     MotoGeekDatabase::class.java,
                     "motogeek_database"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                 if (BuildConfig.IS_DVR_LAUNCHER) {
                     builder.addCallback(object : Callback() {
                         override fun onOpen(db: SupportSQLiteDatabase) {

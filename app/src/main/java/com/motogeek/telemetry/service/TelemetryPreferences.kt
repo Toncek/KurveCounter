@@ -65,6 +65,7 @@ data class SettingsSnapshot(
     val startOnBoot: Boolean = BuildConfig.IS_DVR_LAUNCHER,
     val dvrBootSoundsEnabled: Boolean = false,
     val dvrBrightnessPreset: String = "AUTO",
+    val dvrMapThemeMode: String = "AUTO",
     val dvrHomeLayoutMode: String = com.motogeek.telemetry.launcher.DvrHomeLayoutMode.ADVENTURE.code,
     val dvrHomeWifiSsid: String = "",
     val dvrTpmsSwapped: Boolean = false,
@@ -160,6 +161,7 @@ class TelemetryPreferences(context: Context) {
                     ds[booleanPreferencesKey("startOnBoot")] = snap.startOnBoot
                     ds[booleanPreferencesKey("dvrBootSoundsEnabled")] = snap.dvrBootSoundsEnabled
                     ds[stringPreferencesKey("dvrBrightnessPreset")] = snap.dvrBrightnessPreset
+                    ds[stringPreferencesKey("dvrMapThemeMode")] = snap.dvrMapThemeMode
                     ds[stringPreferencesKey("dvrHomeLayoutMode")] = snap.dvrHomeLayoutMode
                     ds[stringPreferencesKey("dvrHomeWifiSsid")] = snap.dvrHomeWifiSsid
                     ds[booleanPreferencesKey("dvrTpmsSwapped")] = snap.dvrTpmsSwapped
@@ -242,6 +244,16 @@ class TelemetryPreferences(context: Context) {
         set(value) {
             val normalized = com.motogeek.telemetry.launcher.DvrBrightnessPolicy.fromCode(value).code
             prefs.edit().putString("dvrBrightnessPreset", normalized).apply()
+            notifyUpdated()
+        }
+
+    var dvrMapThemeMode: String
+        get() = com.motogeek.telemetry.launcher.DvrMapThemeMode.fromStorage(
+            prefs.getString("dvrMapThemeMode", "AUTO")
+        ).storageValue
+        set(value) {
+            val normalized = com.motogeek.telemetry.launcher.DvrMapThemeMode.fromStorage(value).storageValue
+            prefs.edit().putString("dvrMapThemeMode", normalized).apply()
             notifyUpdated()
         }
 
@@ -648,6 +660,7 @@ class TelemetryPreferences(context: Context) {
         startOnBoot = startOnBoot,
         dvrBootSoundsEnabled = dvrBootSoundsEnabled,
         dvrBrightnessPreset = dvrBrightnessPreset,
+        dvrMapThemeMode = dvrMapThemeMode,
         dvrHomeLayoutMode = dvrHomeLayoutMode,
         dvrHomeWifiSsid = dvrHomeWifiSsid,
         dvrTpmsSwapped = dvrTpmsSwapped,

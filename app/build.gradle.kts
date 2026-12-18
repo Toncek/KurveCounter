@@ -99,6 +99,13 @@ android {
     }
     kotlinOptions {
         jvmTarget = "17"
+        val composeCompilerOut = layout.buildDirectory.dir("compose_compiler").get().asFile.absolutePath
+        freeCompilerArgs += listOf(
+            "-P",
+            "plugin:androidx.compose.compiler.plugins.kotlin:reportsDestination=$composeCompilerOut",
+            "-P",
+            "plugin:androidx.compose.compiler.plugins.kotlin:metricsDestination=$composeCompilerOut"
+        )
     }
     buildFeatures {
         compose = true

@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -25,6 +26,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,22 +37,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.motogeek.telemetry.domain.ble.BleObd2Reading
-import com.motogeek.telemetry.domain.ble.BleTelemetrySnapshot
 import com.motogeek.telemetry.domain.ble.Obd2BatteryHealth
-import com.motogeek.telemetry.domain.ble.Obd2ConnectionState
 import com.motogeek.telemetry.domain.ble.Obd2EngineThermalState
-import com.motogeek.telemetry.domain.ble.Obd2Protocol
 import com.motogeek.telemetry.domain.dsp.LeanAngleFilterPolicy
 import com.motogeek.telemetry.launcher.DvrHomeLayoutMode
 import com.motogeek.telemetry.launcher.DvrHomeLayoutPolicy
 import com.motogeek.telemetry.launcher.DvrStoragePolicy
-import com.motogeek.telemetry.launcher.MediaDeckUiState
 import com.motogeek.telemetry.launcher.MotoMediaNotificationListener
-import com.motogeek.telemetry.launcher.OemTelemetryState
 import com.motogeek.telemetry.launcher.OemTpmsPolicy
 import com.motogeek.telemetry.launcher.SdHealthLevel
-import com.motogeek.telemetry.service.LiveTelemetryState
+import com.motogeek.telemetry.launcher.ThermalTier
 import com.motogeek.telemetry.ui.components.FittedMetricText
 import java.util.Locale
 import kotlin.math.abs
@@ -60,48 +56,91 @@ private val CarbonCardBg = Color(0xFF12161E)
 private val CarbonTileBg = Color(0xFF1A202B)
 private val CarbonBtnBg = Color(0xFF2B3442)
 private val VStromYellow = Color(0xFFFFD100)
-private val VStromYellowBorder = Color(0x40FFD100)
+private val VStromYellowBorder = Color(0x66FFD100)
 private val TelemetryCyan = Color(0xFF12B5CB)
 private val AlertCrimson = Color(0xFFD93025)
 private val OkGreen = Color(0xFF1E8E3E)
 private val OkGreenText = Color(0xFF34A853)
-private val MutedText = Color(0xFF9AA4B2)
+private val MutedText = Color(0xFFB8C2D0)
+
+@Immutable
+data class DvrRailTelemetryModel(
+    val speedKmh: Int,
+    val leanAngleDeg: Double,
+    val peakLeanLeftDeg: Double,
+    val peakLeanRightDeg: Double,
+    val cornerCount: Int,
+    val altitudeMeters: Double,
+    val bearingDeg: Double,
+    val hasLiveGps: Boolean,
+    val frontPsi: Float?,
+    val rearPsi: Float?,
+    val tpmsUnit: String,
+    val tpmsLowWarnPsi: Float,
+    val tpmsHighWarnPsi: Float,
+    val tpmsLiveThisRide: Boolean,
+    val tpmsIsStale: Boolean,
+    val socTempC: Int?,
+    val cpuTempStatus: Int,
+    val thermalTier: ThermalTier,
+    val adbWifiEnabled: Boolean,
+    val isOnHomeWifi: Boolean,
+    val cam1Online: Boolean,
+    val sdFreeGb: Float?,
+    val isWifiConnected: Boolean,
+    val dvrRecording: Boolean,
+    val dvrSegmentLabel: String,
+    val showSavedFeedback: Boolean,
+    val currentVolPct: Int,
+    val hasObd: Boolean,
+    val engineRpm: Int?,
+    val peakRpm: Int?,
+    val estimatedGear: String,
+    val coolantTempC: Double?,
+    val coolantThermalState: Obd2EngineThermalState,
+    val batteryVoltageV: Double?,
+    val batteryHealth: Obd2BatteryHealth,
+    val throttlePct: Double?,
+    val milOn: Boolean,
+    val mediaSourceLabel: String,
+    val mediaTitle: String,
+    val mediaIsPlaying: Boolean,
+    val mediaIsAudiobook: Boolean,
+    val mediaPackageName: String,
+    val isMediaListenerConnected: Boolean
+)
+
+@Immutable
+data class DvrRailActions(
+    val onLockVideo: () -> Unit,
+    val onToggleCameraPreview: () -> Unit,
+    val onVolumeDown: () -> Unit,
+    val onVolumeUp: () -> Unit,
+    val onOpenObd: () -> Unit,
+    val onOpenCockpit: () -> Unit
+)
 
 @Composable
 fun RacingHomeRail(
     modifier: Modifier = Modifier,
     mm: PhysicalMmScaler,
-    telemetryState: LiveTelemetryState,
-    bleState: BleTelemetrySnapshot,
-    oemState: OemTelemetryState,
-    dvrSegmentLabel: String,
-    showSavedFeedback: Boolean,
-    onLockVideo: () -> Unit,
-    onVolumeDown: () -> Unit,
-    onVolumeUp: () -> Unit,
-    onOpenObd: () -> Unit,
-    onOpenCockpit: () -> Unit
+    model: DvrRailTelemetryModel,
+    actions: DvrRailActions
 ) {
-    val obd2 = bleState.obd2
-    val rpmVal = obd2?.engineRpm
-    val peakRpm = obd2?.peakRpm
-    val speedKmh = telemetryState.currentSpeedKmh.roundToInt().coerceAtLeast(0)
-    val coolantC = obd2?.coolantTempC
-    val battV = obd2?.batteryVoltageV ?: obd2?.controlModuleVoltageV
-    val leanDeg = telemetryState.leanAngleDeg.roundToInt()
-    val cornerCount = telemetryState.leftCorners + telemetryState.rightCorners
-    val throttlePct = obd2?.throttlePct
+    val rpmVal = model.engineRpm
+    val peakRpm = model.peakRpm
+    val leanDeg = model.leanAngleDeg.roundToInt()
 
     Column(
         modifier = modifier.fillMaxHeight(),
         verticalArrangement = Arrangement.spacedBy(mm.v(1.2f))
     ) {
-        // Top (0.45f): 12-segment shift light + Gear + Monospace RPM/PEAK + Speed/Coolant/Batt
+        // Top (0.40f): 12-segment shift light + Gear + Monospace RPM/PEAK + Speed/Coolant/Batt + status strip
         PanelCard(
             modifier = Modifier
-                .weight(0.45f)
+                .weight(0.40f)
                 .fillMaxWidth()
-                .clickable(onClick = onOpenObd),
+                .clickable(onClick = actions.onOpenObd),
             mm = mm,
             showLeftAccent = true
         ) {
@@ -121,7 +160,7 @@ fun RacingHomeRail(
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .height(10.dp)
+                            .height(9.dp)
                             .clip(RoundedCornerShape(2.dp))
                             .background(if (seg < activeSegments) litColor else Color(0xFF232A36))
                     )
@@ -136,15 +175,15 @@ fun RacingHomeRail(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(width = 52.dp, height = 48.dp)
+                        .size(width = 48.dp, height = 44.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .background(VStromYellow),
                     contentAlignment = Alignment.Center
                 ) {
                     FittedMetricText(
-                        text = obd2?.estimatedGear ?: "-",
+                        text = model.estimatedGear,
                         color = Color.Black,
-                        maxFontSize = 28.sp,
+                        maxFontSize = 26.sp,
                         minFontSize = 11.sp,
                         fontWeight = FontWeight.Black,
                         fontFamily = null
@@ -160,7 +199,7 @@ fun RacingHomeRail(
                     FittedMetricText(
                         text = rpmVal?.let { String.format(Locale.US, "%,d", it) } ?: "----",
                         color = if ((rpmVal ?: 0) >= 9_500) AlertCrimson else Color.White,
-                        maxFontSize = 28.sp,
+                        maxFontSize = 26.sp,
                         minFontSize = 11.sp,
                         fontWeight = FontWeight.Black
                     )
@@ -174,7 +213,7 @@ fun RacingHomeRail(
                 }
             }
 
-            // Speed, Coolant & Battery strip
+            // Speed, Coolant, Battery & passive status strip (ZERO clickable pills)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -182,7 +221,7 @@ fun RacingHomeRail(
             ) {
                 Row(verticalAlignment = Alignment.Bottom) {
                     FittedMetricText(
-                        text = "$speedKmh",
+                        text = "${model.speedKmh}",
                         color = Color.White,
                         maxFontSize = 20.sp,
                         minFontSize = 11.sp,
@@ -198,33 +237,35 @@ fun RacingHomeRail(
                     )
                 }
                 FittedMetricText(
-                    text = coolantC?.let { "${it.roundToInt()}°C" } ?: "--°C",
-                    color = coolantColorFor(obd2),
+                    text = model.coolantTempC?.let { "${it.roundToInt()}°C" } ?: "--°C",
+                    color = coolantColorFor(model.coolantThermalState),
                     maxFontSize = 14.sp,
                     minFontSize = 11.sp,
                     fontWeight = FontWeight.ExtraBold,
                     fontFamily = null
                 )
                 FittedMetricText(
-                    text = battV?.let { String.format(Locale.US, "%.1fV", it) } ?: "--V",
-                    color = batteryColorFor(obd2),
+                    text = model.batteryVoltageV?.let { String.format(Locale.US, "%.1fV", it) } ?: "--V",
+                    color = batteryColorFor(model.batteryHealth),
                     maxFontSize = 14.sp,
                     minFontSize = 11.sp,
                     fontWeight = FontWeight.ExtraBold,
                     fontFamily = null
                 )
-                if (obd2?.milOn == true) {
-                    RailChip(label = "MIL", bgColor = AlertCrimson, textColor = Color.White)
+                if (model.milOn) {
+                    RailStatusPill(label = "MIL", bgColor = AlertCrimson, textColor = Color.White)
                 }
             }
+
+            DvrPassiveStatusStrip(model = model, includeObd = false)
         }
 
-        // Middle (0.37f): Giant Live Lean Angle + horizontal lean bar + Peak L/R + Corners + Throttle %
+        // Middle (0.34f): Giant Live Lean Angle + horizontal lean bar + Peak L/R + Corners + Throttle %
         PanelCard(
             modifier = Modifier
-                .weight(0.37f)
+                .weight(0.34f)
                 .fillMaxWidth()
-                .clickable(onClick = onOpenCockpit),
+                .clickable(onClick = actions.onOpenCockpit),
             mm = mm
         ) {
             Row(
@@ -233,9 +274,9 @@ fun RacingHomeRail(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 FittedMetricText(
-                    text = LeanAngleFilterPolicy.formatSignedLean(telemetryState.leanAngleDeg),
+                    text = LeanAngleFilterPolicy.formatSignedLean(model.leanAngleDeg),
                     color = VStromYellow,
-                    maxFontSize = 30.sp,
+                    maxFontSize = 28.sp,
                     minFontSize = 11.sp,
                     fontWeight = FontWeight.Black,
                     fontFamily = null,
@@ -244,15 +285,15 @@ fun RacingHomeRail(
                 Spacer(modifier = Modifier.width(6.dp))
                 Column(horizontalAlignment = Alignment.End) {
                     FittedMetricText(
-                        text = "PK ${LeanAngleFilterPolicy.formatPeakPair(telemetryState.peakLeanLeftDeg, telemetryState.peakLeanRightDeg)}",
-                        color = Color(0xFFE0E6ED),
+                        text = "PK ${LeanAngleFilterPolicy.formatPeakPair(model.peakLeanLeftDeg, model.peakLeanRightDeg)}",
+                        color = Color.White,
                         maxFontSize = 12.sp,
                         minFontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = null
                     )
                     Text(
-                        text = "CORNERS $cornerCount",
+                        text = "CORNERS ${model.cornerCount}",
                         color = TelemetryCyan,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.ExtraBold,
@@ -262,7 +303,7 @@ fun RacingHomeRail(
             }
 
             // Horizontal centered lean bar (-55° .. +55°)
-            val leanFraction = (abs(telemetryState.leanAngleDeg) / 55.0).toFloat().coerceIn(0f, 1f)
+            val leanFraction = (abs(model.leanAngleDeg) / 55.0).toFloat().coerceIn(0f, 1f)
             val leanBarColor = when {
                 abs(leanDeg) >= 42 -> AlertCrimson
                 abs(leanDeg) >= 28 -> VStromYellow
@@ -277,7 +318,7 @@ fun RacingHomeRail(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(modifier = Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.CenterEnd) {
-                    if (telemetryState.leanAngleDeg < 0.0) {
+                    if (model.leanAngleDeg < 0.0) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth(leanFraction)
@@ -293,7 +334,7 @@ fun RacingHomeRail(
                         .background(Color.White)
                 )
                 Box(modifier = Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.CenterStart) {
-                    if (telemetryState.leanAngleDeg > 0.0) {
+                    if (model.leanAngleDeg > 0.0) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth(leanFraction)
@@ -305,15 +346,15 @@ fun RacingHomeRail(
             }
 
             // Throttle % bar
-            val tpsFraction = ((throttlePct ?: 0.0) / 100.0).toFloat().coerceIn(0f, 1f)
+            val tpsFraction = ((model.throttlePct ?: 0.0) / 100.0).toFloat().coerceIn(0f, 1f)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 FittedMetricText(
-                    text = "TPS ${throttlePct?.let { "${it.roundToInt()}%" } ?: "--%"}",
-                    color = Color(0xFFE0E6ED),
+                    text = "TPS ${model.throttlePct?.let { "${it.roundToInt()}%" } ?: "--%"}",
+                    color = Color.White,
                     maxFontSize = 12.sp,
                     minFontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
@@ -336,50 +377,41 @@ fun RacingHomeRail(
             }
         }
 
-        // Bottom (0.18f): SAVE DVR + VOL- + VOL+ + OBD + Yellow DASH
+        // Bottom (0.26f): Glove-sized SAVE DVR + VOL- + VOL+ + DASH (OBD moved to AppDrawerOverlay)
         Row(
             modifier = Modifier
-                .weight(0.18f)
+                .weight(0.26f)
                 .fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(mm.h(0.9f))
         ) {
             DvrSaveButton(
-                label = if (showSavedFeedback) "SAVED ✓" else "● SAVE",
-                dvrRecording = oemState.dvrRecording,
-                showSavedFeedback = showSavedFeedback,
-                modifier = Modifier.weight(0.30f),
-                fontSizeSp = 13,
-                onClick = onLockVideo
+                label = if (model.showSavedFeedback) "SAVED ✓" else "● SAVE",
+                dvrRecording = model.dvrRecording,
+                showSavedFeedback = model.showSavedFeedback,
+                modifier = Modifier.weight(0.34f),
+                fontSizeSp = 14,
+                onClick = actions.onLockVideo
             )
             RailActionButton(
                 label = "VOL-",
-                modifier = Modifier.weight(0.16f),
-                fontSizeSp = 13,
-                onClick = onVolumeDown
+                modifier = Modifier.weight(0.21f),
+                fontSizeSp = 14,
+                onClick = actions.onVolumeDown
             )
             RailActionButton(
                 label = "VOL+",
-                modifier = Modifier.weight(0.16f),
-                fontSizeSp = 13,
-                onClick = onVolumeUp
-            )
-            val obdBg = obdStatusBgColor(obd2, bleState.obdConnectionState)
-            RailActionButton(
-                label = "OBD",
-                containerColor = obdBg,
-                textColor = if (obdBg == VStromYellow) Color.Black else Color.White,
-                modifier = Modifier.weight(0.17f),
-                fontSizeSp = 13,
-                onClick = onOpenObd
+                modifier = Modifier.weight(0.21f),
+                fontSizeSp = 14,
+                onClick = actions.onVolumeUp
             )
             RailActionButton(
                 label = "DASH",
                 containerColor = VStromYellow,
                 textColor = Color.Black,
                 borderColor = VStromYellow,
-                modifier = Modifier.weight(0.21f),
+                modifier = Modifier.weight(0.24f),
                 fontSizeSp = 14,
-                onClick = onOpenCockpit
+                onClick = actions.onOpenCockpit
             )
         }
     }
@@ -389,40 +421,24 @@ fun RacingHomeRail(
 fun OffroadHomeRail(
     modifier: Modifier = Modifier,
     mm: PhysicalMmScaler,
-    telemetryState: LiveTelemetryState,
-    bleState: BleTelemetrySnapshot,
-    oemState: OemTelemetryState,
-    hasLiveGps: Boolean,
-    dvrSegmentLabel: String,
-    showSavedFeedback: Boolean,
-    onLockVideo: () -> Unit,
-    onSnapPhoto: () -> Unit,
-    onToggleCameraPreview: () -> Unit,
-    onVolumeDown: () -> Unit,
-    onVolumeUp: () -> Unit,
-    onOpenObd: () -> Unit,
-    onOpenClipManager: () -> Unit,
-    onOpenCockpit: () -> Unit
+    model: DvrRailTelemetryModel,
+    actions: DvrRailActions
 ) {
-    val speedKmh = telemetryState.currentSpeedKmh.roundToInt().coerceAtLeast(0)
     val frontWarn = OemTpmsPolicy.isPressureOutOfRange(
-        oemState.frontPsi,
-        oemState.tpmsLowWarnPsi,
-        oemState.tpmsHighWarnPsi
+        model.frontPsi,
+        model.tpmsLowWarnPsi,
+        model.tpmsHighWarnPsi
     )
     val rearWarn = OemTpmsPolicy.isPressureOutOfRange(
-        oemState.rearPsi,
-        oemState.tpmsLowWarnPsi,
-        oemState.tpmsHighWarnPsi
+        model.rearPsi,
+        model.tpmsLowWarnPsi,
+        model.tpmsHighWarnPsi
     )
-    val obd2 = bleState.obd2
-    val coolantC = obd2?.coolantTempC
-    val battV = obd2?.batteryVoltageV ?: obd2?.controlModuleVoltageV
-    val altText = telemetryState.altitudeMeters.takeIf { it.isFinite() }
+    val altText = model.altitudeMeters.takeIf { it.isFinite() }
         ?.let { "${it.roundToInt()} m" } ?: "-- m"
-    val compassSector = DvrHomeLayoutPolicy.formatCompassHeading(telemetryState.bearingDeg)
-    val bearingText = if (telemetryState.bearingDeg.isFinite()) {
-        val normDeg = (((telemetryState.bearingDeg % 360.0) + 360.0) % 360.0).roundToInt() % 360
+    val compassSector = DvrHomeLayoutPolicy.formatCompassHeading(model.bearingDeg)
+    val bearingText = if (model.bearingDeg.isFinite()) {
+        val normDeg = (((model.bearingDeg % 360.0) + 360.0) % 360.0).roundToInt() % 360
         String.format(Locale.US, "%s %03d°", compassSector, normDeg)
     } else {
         "-- ---°"
@@ -432,12 +448,12 @@ fun OffroadHomeRail(
         modifier = modifier.fillMaxHeight(),
         verticalArrangement = Arrangement.spacedBy(mm.v(1.2f))
     ) {
-        // Top (0.38f): Oversized Front & Rear TPMS boxes + Speed + GPS LOCK
+        // Top (0.40f): Oversized Front & Rear TPMS boxes + Speed + passive ADB/GPS header
         PanelCard(
             modifier = Modifier
-                .weight(0.38f)
+                .weight(0.40f)
                 .fillMaxWidth()
-                .clickable(onClick = onOpenCockpit),
+                .clickable(onClick = actions.onOpenCockpit),
             mm = mm,
             showLeftAccent = true
         ) {
@@ -448,7 +464,7 @@ fun OffroadHomeRail(
             ) {
                 Row(verticalAlignment = Alignment.Bottom) {
                     FittedMetricText(
-                        text = "$speedKmh",
+                        text = "${model.speedKmh}",
                         color = Color.White,
                         maxFontSize = 26.sp,
                         minFontSize = 11.sp,
@@ -463,12 +479,24 @@ fun OffroadHomeRail(
                         modifier = Modifier.padding(bottom = 3.dp)
                     )
                 }
-                RailChip(
-                    label = if (hasLiveGps) "GPS LOCK" else "GPS WAIT",
-                    bgColor = if (hasLiveGps) Color(0xFF153622) else CarbonBtnBg,
-                    textColor = if (hasLiveGps) OkGreenText else MutedText,
-                    borderColor = if (hasLiveGps) OkGreenText else null
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (model.adbWifiEnabled) {
+                        RailStatusPill(
+                            label = if (model.isOnHomeWifi) "ADB" else "ADB!",
+                            bgColor = if (model.isOnHomeWifi) CarbonBtnBg else AlertCrimson,
+                            textColor = Color.White
+                        )
+                    }
+                    if (!model.cam1Online) {
+                        RailStatusPill(label = "CAM1 OFF", bgColor = Color(0xFFFA903E), textColor = Color.Black)
+                    }
+                    RailStatusPill(
+                        label = if (model.hasLiveGps) "GPS LOCK" else "GPS WAIT",
+                        bgColor = if (model.hasLiveGps) Color(0xFF153622) else CarbonBtnBg,
+                        textColor = if (model.hasLiveGps) OkGreenText else MutedText,
+                        borderColor = if (model.hasLiveGps) OkGreenText else null
+                    )
+                }
             }
 
             Row(
@@ -479,27 +507,27 @@ fun OffroadHomeRail(
             ) {
                 TpmsPressureBox(
                     prefix = "F",
-                    psi = oemState.frontPsi,
-                    unit = oemState.tpmsUnit,
+                    psi = model.frontPsi,
+                    unit = model.tpmsUnit,
                     isWarn = frontWarn,
                     modifier = Modifier.weight(1f)
                 )
                 TpmsPressureBox(
                     prefix = "R",
-                    psi = oemState.rearPsi,
-                    unit = oemState.tpmsUnit,
+                    psi = model.rearPsi,
+                    unit = model.tpmsUnit,
                     isWarn = rearWarn,
                     modifier = Modifier.weight(1f)
                 )
             }
         }
 
-        // Middle (0.30f): Trail & Thermal Telemetry grid
+        // Middle (0.34f): Trail & Thermal Telemetry grid (non-clickable cells inside clickable card)
         PanelCard(
             modifier = Modifier
-                .weight(0.30f)
+                .weight(0.34f)
                 .fillMaxWidth()
-                .clickable(onClick = onOpenObd),
+                .clickable(onClick = actions.onOpenObd),
             mm = mm
         ) {
             Row(
@@ -520,8 +548,8 @@ fun OffroadHomeRail(
                 )
                 TrailMetricCell(
                     label = "ENG",
-                    value = coolantC?.let { "${it.roundToInt()}°C" } ?: "--°C",
-                    valueColor = coolantColorFor(obd2),
+                    value = model.coolantTempC?.let { "${it.roundToInt()}°C" } ?: "--°C",
+                    valueColor = coolantColorFor(model.coolantThermalState),
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -529,26 +557,25 @@ fun OffroadHomeRail(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                val socTempC = oemState.socTempC
-                val socColor = when {
-                    oemState.cpuTempStatus > 0 || (socTempC != null && socTempC >= 80) -> AlertCrimson
-                    socTempC != null && socTempC >= 70 -> VStromYellow
-                    else -> Color.White
+                val socColor = when (model.thermalTier) {
+                    ThermalTier.HOT -> AlertCrimson
+                    ThermalTier.WARM -> VStromYellow
+                    ThermalTier.NORMAL -> Color.White
                 }
                 TrailMetricCell(
                     label = "SOC",
-                    value = socTempC?.let { "${it}°C" }
-                        ?: if (oemState.cpuTempStatus > 0) "HOT" else "--°C",
+                    value = model.socTempC?.let { "${it}°C" }
+                        ?: if (model.thermalTier == ThermalTier.HOT) "HOT" else "--°C",
                     valueColor = socColor,
                     modifier = Modifier.weight(1f)
                 )
                 TrailMetricCell(
                     label = "BATT",
-                    value = battV?.let { String.format(Locale.US, "%.1fV", it) } ?: "--V",
-                    valueColor = batteryColorFor(obd2),
+                    value = model.batteryVoltageV?.let { String.format(Locale.US, "%.1fV", it) } ?: "--V",
+                    valueColor = batteryColorFor(model.batteryHealth),
                     modifier = Modifier.weight(1f)
                 )
-                val sdFreeGb = oemState.sdFreeGb
+                val sdFreeGb = model.sdFreeGb
                 val sdColor = when (DvrStoragePolicy.classifySdHealth(sdFreeGb)) {
                     SdHealthLevel.CRITICAL -> AlertCrimson
                     SdHealthLevel.LOW -> VStromYellow
@@ -558,78 +585,44 @@ fun OffroadHomeRail(
                     label = "SD",
                     value = sdFreeGb?.let { String.format(Locale.US, "%.1fG", it) } ?: "--",
                     valueColor = sdColor,
-                    modifier = Modifier
-                        .weight(1f)
-                        .clickable(onClick = onOpenClipManager)
+                    modifier = Modifier.weight(1f)
                 )
             }
         }
 
-        // Bottom (0.32f): Rugged Trail Controls
-        Column(
+        // Bottom (0.26f): Single glove-sized Trail row (SNAP & OBD moved to AppDrawerOverlay)
+        Row(
             modifier = Modifier
-                .weight(0.32f)
+                .weight(0.26f)
                 .fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(mm.v(1.0f))
+            horizontalArrangement = Arrangement.spacedBy(mm.h(0.9f))
         ) {
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(mm.h(1.0f))
-            ) {
-                DvrSaveButton(
-                    label = if (showSavedFeedback) "SAVED ✓" else "● $dvrSegmentLabel SAVE",
-                    dvrRecording = oemState.dvrRecording,
-                    showSavedFeedback = showSavedFeedback,
-                    modifier = Modifier.weight(0.58f),
-                    fontSizeSp = 14,
-                    onClick = onLockVideo
-                )
-                RailActionButton(
-                    label = "SNAP",
-                    containerColor = VStromYellow,
-                    textColor = Color.Black,
-                    borderColor = VStromYellow,
-                    modifier = Modifier.weight(0.42f),
-                    fontSizeSp = 15,
-                    onClick = onSnapPhoto
-                )
-            }
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(mm.h(0.9f))
-            ) {
-                RailActionButton(
-                    label = "CAM",
-                    modifier = Modifier.weight(1f),
-                    fontSizeSp = 13,
-                    onClick = onToggleCameraPreview
-                )
-                val obdBg = obdStatusBgColor(obd2, bleState.obdConnectionState)
-                RailActionButton(
-                    label = "OBD",
-                    containerColor = obdBg,
-                    textColor = if (obdBg == VStromYellow) Color.Black else Color.White,
-                    modifier = Modifier.weight(1f),
-                    fontSizeSp = 13,
-                    onClick = onOpenObd
-                )
-                RailActionButton(
-                    label = "VOL-",
-                    modifier = Modifier.weight(1f),
-                    fontSizeSp = 13,
-                    onClick = onVolumeDown
-                )
-                RailActionButton(
-                    label = "VOL+",
-                    modifier = Modifier.weight(1f),
-                    fontSizeSp = 13,
-                    onClick = onVolumeUp
-                )
-            }
+            DvrSaveButton(
+                label = if (model.showSavedFeedback) "SAVED ✓" else "● SAVE",
+                dvrRecording = model.dvrRecording,
+                showSavedFeedback = model.showSavedFeedback,
+                modifier = Modifier.weight(0.34f),
+                fontSizeSp = 14,
+                onClick = actions.onLockVideo
+            )
+            RailActionButton(
+                label = "CAM",
+                modifier = Modifier.weight(0.22f),
+                fontSizeSp = 14,
+                onClick = actions.onToggleCameraPreview
+            )
+            RailActionButton(
+                label = "VOL-",
+                modifier = Modifier.weight(0.22f),
+                fontSizeSp = 14,
+                onClick = actions.onVolumeDown
+            )
+            RailActionButton(
+                label = "VOL+",
+                modifier = Modifier.weight(0.22f),
+                fontSizeSp = 14,
+                onClick = actions.onVolumeUp
+            )
         }
     }
 }
@@ -638,49 +631,32 @@ fun OffroadHomeRail(
 fun CruiseHomeRail(
     modifier: Modifier = Modifier,
     mm: PhysicalMmScaler,
-    telemetryState: LiveTelemetryState,
-    bleState: BleTelemetrySnapshot,
-    oemState: OemTelemetryState,
-    mediaState: MediaDeckUiState,
-    isMediaListenerConnected: Boolean,
-    isWifiConnected: Boolean,
-    dvrSegmentLabel: String,
-    showSavedFeedback: Boolean,
-    currentVolPct: Int,
-    onLockVideo: () -> Unit,
-    onSnapPhoto: () -> Unit,
-    onVolumeDown: () -> Unit,
-    onVolumeUp: () -> Unit,
-    onOpenObd: () -> Unit,
-    onOpenClipManager: () -> Unit,
-    onOpenCockpit: () -> Unit,
-    onGrantMediaSync: () -> Unit
+    model: DvrRailTelemetryModel,
+    actions: DvrRailActions
 ) {
-    val speedKmh = telemetryState.currentSpeedKmh.roundToInt().coerceAtLeast(0)
-    val obd2 = bleState.obd2
-    val hasObd = bleState.obdConnectionState == Obd2ConnectionState.CONNECTED || obd2 != null
     val tpmsWarn = OemTpmsPolicy.isPressureOutOfRange(
-        oemState.frontPsi,
-        oemState.tpmsLowWarnPsi,
-        oemState.tpmsHighWarnPsi
+        model.frontPsi,
+        model.tpmsLowWarnPsi,
+        model.tpmsHighWarnPsi
     ) || OemTpmsPolicy.isPressureOutOfRange(
-        oemState.rearPsi,
-        oemState.tpmsLowWarnPsi,
-        oemState.tpmsHighWarnPsi
+        model.rearPsi,
+        model.tpmsLowWarnPsi,
+        model.tpmsHighWarnPsi
     )
-    val fText = oemState.frontPsi?.let { String.format(Locale.US, "%.1f", it) } ?: "--"
-    val rText = oemState.rearPsi?.let { String.format(Locale.US, "%.1f", it) } ?: "--"
+    val fText = model.frontPsi?.let { String.format(Locale.US, "%.1f", it) } ?: "--"
+    val rText = model.rearPsi?.let { String.format(Locale.US, "%.1f", it) } ?: "--"
 
     Column(
         modifier = modifier.fillMaxHeight(),
-        verticalArrangement = Arrangement.spacedBy(mm.v(1.2f))
+        verticalArrangement = Arrangement.spacedBy(mm.v(1.0f))
     ) {
-        // Top (0.26f): Compact Touring Telemetry bar
+        // Top (0.21f): Compact Touring Telemetry bar + passive status strip
         PanelCard(
             modifier = Modifier
-                .weight(0.26f)
+                .weight(0.21f)
                 .fillMaxWidth()
-                .clickable(onClick = onOpenCockpit),
+                .heightIn(min = 92.dp)
+                .clickable(onClick = actions.onOpenCockpit),
             mm = mm
         ) {
             Row(
@@ -690,9 +666,9 @@ fun CruiseHomeRail(
             ) {
                 Row(verticalAlignment = Alignment.Bottom) {
                     FittedMetricText(
-                        text = "$speedKmh",
+                        text = "${model.speedKmh}",
                         color = Color.White,
-                        maxFontSize = 26.sp,
+                        maxFontSize = 24.sp,
                         minFontSize = 11.sp,
                         fontWeight = FontWeight.Black,
                         fontFamily = null
@@ -706,13 +682,11 @@ fun CruiseHomeRail(
                     )
                 }
                 Spacer(modifier = Modifier.width(6.dp))
-                if (hasObd) {
-                    val gear = obd2?.estimatedGear ?: "-"
-                    val cool = obd2?.coolantTempC?.let { "${it.roundToInt()}°C" } ?: "--°C"
-                    val batt = (obd2?.batteryVoltageV ?: obd2?.controlModuleVoltageV)
-                        ?.let { String.format(Locale.US, "%.1fV", it) } ?: "--V"
+                if (model.hasObd) {
+                    val cool = model.coolantTempC?.let { "${it.roundToInt()}°C" } ?: "--°C"
+                    val batt = model.batteryVoltageV?.let { String.format(Locale.US, "%.1fV", it) } ?: "--V"
                     FittedMetricText(
-                        text = "$gear · $cool · $batt",
+                        text = "${model.estimatedGear} · $cool · $batt",
                         color = VStromYellow,
                         maxFontSize = 13.sp,
                         minFontSize = 11.sp,
@@ -740,50 +714,23 @@ fun CruiseHomeRail(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 FittedMetricText(
-                    text = "F $fText / R $rText ${oemState.tpmsUnit}",
+                    text = "F $fText / R $rText ${model.tpmsUnit}",
                     color = if (tpmsWarn) AlertCrimson else TelemetryCyan,
-                    maxFontSize = 13.sp,
+                    maxFontSize = 12.sp,
                     minFontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     fontFamily = null,
                     modifier = Modifier.weight(1f, fill = false)
                 )
-                Spacer(modifier = Modifier.width(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    val sdFreeGb = oemState.sdFreeGb
-                    if (sdFreeGb != null) {
-                        val (sdBg, sdText) = when (DvrStoragePolicy.classifySdHealth(sdFreeGb)) {
-                            SdHealthLevel.CRITICAL -> AlertCrimson to Color.White
-                            SdHealthLevel.LOW -> Color(0xFFF59E0B) to Color.Black
-                            SdHealthLevel.OK -> CarbonBtnBg to Color.White
-                        }
-                        RailChip(
-                            label = "SD ${String.format(Locale.US, "%.1fG", sdFreeGb)}",
-                            bgColor = sdBg,
-                            textColor = sdText,
-                            onClick = onOpenClipManager
-                        )
-                    }
-                    RailChip(
-                        label = if (isWifiConnected) "WIFI" else "OFFLINE",
-                        bgColor = if (isWifiConnected) OkGreen else CarbonBtnBg,
-                        textColor = Color.White
-                    )
-                    val obdBg = obdStatusBgColor(obd2, bleState.obdConnectionState)
-                    RailChip(
-                        label = "OBD",
-                        bgColor = obdBg,
-                        textColor = if (obdBg == VStromYellow) Color.Black else Color.White,
-                        onClick = onOpenObd
-                    )
-                }
+                Spacer(modifier = Modifier.width(4.dp))
+                DvrPassiveStatusStrip(model = model, includeObd = false, compact = true)
             }
         }
 
-        // Middle (0.54f): Oversized Audiobook / Spotify Media Deck
+        // Middle (0.58f): Oversized Audiobook / Spotify Media Deck
         PanelCard(
             modifier = Modifier
-                .weight(0.54f)
+                .weight(0.58f)
                 .fillMaxWidth(),
             mm = mm,
             showLeftAccent = true
@@ -794,64 +741,31 @@ fun CruiseHomeRail(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = mediaState.sourceLabel.uppercase(Locale.US),
-                    color = VStromYellow,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Black,
-                    maxLines = 1,
-                    modifier = Modifier.clickable { MotoMediaNotificationListener.cycleSession() }
-                )
-                if (!isMediaListenerConnected) {
-                    RailChip(
-                        label = "Grant Media Sync",
-                        bgColor = VStromYellow,
-                        textColor = Color.Black,
-                        onClick = onGrantMediaSync
-                    )
-                } else {
-                    Text(
-                        text = if (mediaState.isAudiobook) "AUDIOBOOK" else "MEDIA DECK",
-                        color = MutedText,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1
-                    )
-                }
-            }
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { MotoMediaNotificationListener.cycleSession() },
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Text(
-                    text = mediaState.title,
+                    text = "${model.mediaSourceLabel.uppercase(Locale.US)} · ${model.mediaTitle}",
                     color = Color.White,
-                    fontSize = 16.sp,
+                    fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = if (mediaState.packageName.isNotBlank()) {
-                        "${mediaState.sourceLabel} · Tap to switch source"
-                    } else {
-                        "Tap ▶ to resume playback"
-                    },
-                    color = MutedText,
-                    fontSize = 12.sp,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = if (!model.isMediaListenerConnected) "NO SYNC" else if (model.mediaIsAudiobook) "BOOK" else "MEDIA",
+                    color = if (!model.isMediaListenerConnected) VStromYellow else MutedText,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1
                 )
             }
 
             // Big glove transport buttons: -15s / Yellow Play-Pause / +30s
-            val useSeekLabels = mediaState.isAudiobook || mediaState.packageName.isBlank()
+            val useSeekLabels = model.mediaIsAudiobook || model.mediaPackageName.isBlank()
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f),
+                    .weight(1f)
+                    .heightIn(min = 92.dp),
                 horizontalArrangement = Arrangement.spacedBy(mm.h(1.0f))
             ) {
                 RailActionButton(
@@ -861,7 +775,7 @@ fun CruiseHomeRail(
                     onClick = { MotoMediaNotificationListener.prevOrRewind() }
                 )
                 RailActionButton(
-                    label = if (mediaState.isPlaying) "⏸" else "▶",
+                    label = if (model.mediaIsPlaying) "⏸" else "▶",
                     containerColor = VStromYellow,
                     textColor = Color.Black,
                     borderColor = VStromYellow,
@@ -881,7 +795,8 @@ fun CruiseHomeRail(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(mm.v(10.5f)),
+                    .weight(1f)
+                    .heightIn(min = 92.dp),
                 horizontalArrangement = Arrangement.spacedBy(mm.h(0.9f)),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -889,7 +804,7 @@ fun CruiseHomeRail(
                     label = "VOL -",
                     modifier = Modifier.weight(0.36f),
                     fontSizeSp = 14,
-                    onClick = onVolumeDown
+                    onClick = actions.onVolumeDown
                 )
                 Box(
                     modifier = Modifier
@@ -900,7 +815,7 @@ fun CruiseHomeRail(
                     contentAlignment = Alignment.Center
                 ) {
                     FittedMetricText(
-                        text = "$currentVolPct%",
+                        text = "${model.currentVolPct}%",
                         color = Color.White,
                         maxFontSize = 14.sp,
                         minFontSize = 11.sp,
@@ -912,41 +827,98 @@ fun CruiseHomeRail(
                     label = "VOL +",
                     modifier = Modifier.weight(0.36f),
                     fontSizeSp = 14,
-                    onClick = onVolumeUp
+                    onClick = actions.onVolumeUp
                 )
             }
         }
 
-        // Bottom (0.20f): Wide Red SAVE DVR + SNAP + DASH row
+        // Bottom (0.21f): Wide Red SAVE DVR + DASH row (SNAP moved to AppDrawerOverlay)
         Row(
             modifier = Modifier
-                .weight(0.20f)
-                .fillMaxWidth(),
+                .weight(0.21f)
+                .fillMaxWidth()
+                .heightIn(min = 92.dp),
             horizontalArrangement = Arrangement.spacedBy(mm.h(1.0f))
         ) {
             DvrSaveButton(
-                label = if (showSavedFeedback) "SAVED ✓" else "● $dvrSegmentLabel SAVE",
-                dvrRecording = oemState.dvrRecording,
-                showSavedFeedback = showSavedFeedback,
-                modifier = Modifier.weight(0.46f),
+                label = if (model.showSavedFeedback) "SAVED ✓" else "● ${model.dvrSegmentLabel} SAVE",
+                dvrRecording = model.dvrRecording,
+                showSavedFeedback = model.showSavedFeedback,
+                modifier = Modifier.weight(0.60f),
                 fontSizeSp = 14,
-                onClick = onLockVideo
-            )
-            RailActionButton(
-                label = "SNAP",
-                borderColor = VStromYellow,
-                modifier = Modifier.weight(0.27f),
-                fontSizeSp = 14,
-                onClick = onSnapPhoto
+                onClick = actions.onLockVideo
             )
             RailActionButton(
                 label = "DASH",
                 containerColor = VStromYellow,
                 textColor = Color.Black,
                 borderColor = VStromYellow,
-                modifier = Modifier.weight(0.27f),
-                fontSizeSp = 14,
-                onClick = onOpenCockpit
+                modifier = Modifier.weight(0.40f),
+                fontSizeSp = 15,
+                onClick = actions.onOpenCockpit
+            )
+        }
+    }
+}
+
+@Composable
+fun DvrPassiveStatusStrip(
+    model: DvrRailTelemetryModel,
+    includeObd: Boolean = true,
+    compact: Boolean = false
+) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (!compact && !model.cam1Online) {
+            RailStatusPill(label = "CAM1 OFF", bgColor = Color(0xFFFA903E), textColor = Color.Black)
+        }
+        val sdFreeGb = model.sdFreeGb
+        if (sdFreeGb != null) {
+            val (sdBg, sdText) = when (DvrStoragePolicy.classifySdHealth(sdFreeGb)) {
+                SdHealthLevel.CRITICAL -> AlertCrimson to Color.White
+                SdHealthLevel.LOW -> Color(0xFFF59E0B) to Color.Black
+                SdHealthLevel.OK -> CarbonBtnBg to Color.White
+            }
+            RailStatusPill(
+                label = "SD ${String.format(Locale.US, "%.1fG", sdFreeGb)}",
+                bgColor = sdBg,
+                textColor = sdText
+            )
+        }
+        RailStatusPill(
+            label = if (model.isWifiConnected) "WIFI" else "OFFLINE",
+            bgColor = if (model.isWifiConnected) OkGreen else CarbonBtnBg,
+            textColor = Color.White
+        )
+        if (model.adbWifiEnabled) {
+            RailStatusPill(
+                label = if (model.isOnHomeWifi) "ADB" else "ADB!",
+                bgColor = if (model.isOnHomeWifi) CarbonBtnBg else AlertCrimson,
+                textColor = Color.White
+            )
+        }
+        val socLabel = when {
+            model.socTempC != null -> "SoC ${model.socTempC}°C"
+            model.thermalTier == ThermalTier.HOT -> "SoC HOT"
+            model.thermalTier == ThermalTier.WARM -> "SoC WARM"
+            else -> null
+        }
+        if (socLabel != null) {
+            val (socBg, socText) = when (model.thermalTier) {
+                ThermalTier.HOT -> AlertCrimson to Color.White
+                ThermalTier.WARM -> VStromYellow to Color.Black
+                ThermalTier.NORMAL -> CarbonBtnBg to Color.White
+            }
+            RailStatusPill(label = socLabel, bgColor = socBg, textColor = socText)
+        }
+        if (includeObd) {
+            val obdBg = obdStatusBgColor(model.milOn, model.batteryHealth, model.hasObd)
+            RailStatusPill(
+                label = "OBD",
+                bgColor = obdBg,
+                textColor = if (obdBg == VStromYellow) Color.Black else Color.White
             )
         }
     }
@@ -1229,7 +1201,10 @@ private fun DvrSaveButton(
 ) {
     Button(
         onClick = onClick,
-        modifier = modifier.fillMaxHeight(),
+        modifier = modifier
+            .fillMaxHeight()
+            .heightIn(min = 92.dp)
+            .widthIn(min = 84.dp),
         shape = RoundedCornerShape(10.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = when {
@@ -1263,9 +1238,12 @@ private fun RailActionButton(
 ) {
     Button(
         onClick = onClick,
-        modifier = modifier.fillMaxHeight(),
+        modifier = modifier
+            .fillMaxHeight()
+            .heightIn(min = 92.dp)
+            .widthIn(min = 84.dp),
         shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(1.dp, borderColor),
+        border = BorderStroke(1.5.dp, borderColor),
         colors = ButtonDefaults.buttonColors(containerColor = containerColor),
         contentPadding = PaddingValues(horizontal = 4.dp)
     ) {
@@ -1280,12 +1258,11 @@ private fun RailActionButton(
 }
 
 @Composable
-private fun RailChip(
+fun RailStatusPill(
     label: String,
     bgColor: Color,
     textColor: Color,
-    borderColor: Color? = null,
-    onClick: (() -> Unit)? = null
+    borderColor: Color? = null
 ) {
     Text(
         text = label,
@@ -1300,26 +1277,20 @@ private fun RailChip(
                 if (borderColor != null) Modifier.border(1.dp, borderColor, RoundedCornerShape(5.dp))
                 else Modifier
             )
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = 5.dp, vertical = 2.dp)
+            .padding(horizontal = 6.dp, vertical = 2.dp)
     )
 }
 
-private fun coolantColorFor(obd2: BleObd2Reading?): Color {
-    val thermalState = obd2?.thermalState
-        ?.takeIf { it != Obd2EngineThermalState.UNKNOWN }
-        ?: Obd2Protocol.classifyEngineThermalState(obd2?.coolantTempC)
-    return when (thermalState) {
-        Obd2EngineThermalState.COLD -> Color(0xFF64B5F6)
-        Obd2EngineThermalState.WARMING,
-        Obd2EngineThermalState.OPTIMAL -> Color.White
-        Obd2EngineThermalState.HOT -> VStromYellow
-        Obd2EngineThermalState.OVERHEAT -> AlertCrimson
-        Obd2EngineThermalState.UNKNOWN -> Color(0xFFE0E6ED)
-    }
+private fun coolantColorFor(thermalState: Obd2EngineThermalState): Color = when (thermalState) {
+    Obd2EngineThermalState.COLD -> Color(0xFF64B5F6)
+    Obd2EngineThermalState.WARMING,
+    Obd2EngineThermalState.OPTIMAL -> Color.White
+    Obd2EngineThermalState.HOT -> VStromYellow
+    Obd2EngineThermalState.OVERHEAT -> AlertCrimson
+    Obd2EngineThermalState.UNKNOWN -> Color(0xFFE0E6ED)
 }
 
-private fun batteryColorFor(obd2: BleObd2Reading?): Color = when (obd2?.batteryHealth) {
+private fun batteryColorFor(batteryHealth: Obd2BatteryHealth): Color = when (batteryHealth) {
     Obd2BatteryHealth.KEY_ON_CRITICAL,
     Obd2BatteryHealth.OVERCHARGE -> AlertCrimson
     Obd2BatteryHealth.KEY_ON_LOW,
@@ -1327,11 +1298,11 @@ private fun batteryColorFor(obd2: BleObd2Reading?): Color = when (obd2?.batteryH
     else -> OkGreenText
 }
 
-private fun obdStatusBgColor(obd2: BleObd2Reading?, connectionState: Obd2ConnectionState): Color = when {
-    obd2?.milOn == true ||
-        obd2?.batteryHealth == Obd2BatteryHealth.KEY_ON_CRITICAL ||
-        obd2?.batteryHealth == Obd2BatteryHealth.OVERCHARGE -> AlertCrimson
-    obd2?.batteryHealth == Obd2BatteryHealth.KEY_ON_LOW -> VStromYellow
-    connectionState == Obd2ConnectionState.CONNECTED -> OkGreen
+private fun obdStatusBgColor(milOn: Boolean, batteryHealth: Obd2BatteryHealth, hasObd: Boolean): Color = when {
+    milOn ||
+        batteryHealth == Obd2BatteryHealth.KEY_ON_CRITICAL ||
+        batteryHealth == Obd2BatteryHealth.OVERCHARGE -> AlertCrimson
+    batteryHealth == Obd2BatteryHealth.KEY_ON_LOW -> VStromYellow
+    hasObd -> OkGreen
     else -> CarbonBtnBg
 }

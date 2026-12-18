@@ -284,7 +284,8 @@ fun KurveMapLibreView(
     directConnectorPoints: List<Pair<Double, Double>> = emptyList(),
     showAttribution: Boolean = true,
     maxFps: Int? = null,
-    lowMemoryMode: Boolean = BuildConfig.IS_DVR_LAUNCHER
+    lowMemoryMode: Boolean = BuildConfig.IS_DVR_LAUNCHER,
+    thermalMaxFps: Int? = null
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -383,7 +384,8 @@ fun KurveMapLibreView(
                 }
             }
             onCreate(null)
-            val initialMaxFps = maxFps ?: if (lowMemoryMode) 20 else null
+            val baseMaxFps = maxFps ?: if (lowMemoryMode) 20 else null
+            val initialMaxFps = listOfNotNull(baseMaxFps, thermalMaxFps?.takeIf { it > 0 }).minOrNull()
             initialMaxFps?.let { setMaximumFps(it) }
         }
     }
@@ -489,10 +491,25 @@ fun KurveMapLibreView(
         mapLibreMap?.uiSettings?.isAttributionEnabled = showAttribution
     }
 
-    LaunchedEffect(maxFps, lowMemoryMode) {
+    var hadMaxFpsApplied by remember {
+        mutableStateOf(
+            listOfNotNull(
+                maxFps ?: if (lowMemoryMode) 20 else null,
+                thermalMaxFps?.takeIf { it > 0 }
+            ).isNotEmpty()
+        )
+    }
+    LaunchedEffect(maxFps, thermalMaxFps, lowMemoryMode) {
         if (isDisposed || isMapViewDestroyed || mapView.isDestroyed) return@LaunchedEffect
-        val effectiveMaxFps = maxFps ?: if (lowMemoryMode) 20 else null
-        effectiveMaxFps?.let { mapView.setMaximumFps(it) }
+        val baseMaxFps = maxFps ?: if (lowMemoryMode) 20 else null
+        val effectiveMaxFps = listOfNotNull(baseMaxFps, thermalMaxFps?.takeIf { it > 0 }).minOrNull()
+        if (effectiveMaxFps != null) {
+            mapView.setMaximumFps(effectiveMaxFps)
+            hadMaxFpsApplied = true
+        } else if (hadMaxFpsApplied) {
+            mapView.setMaximumFps(Int.MAX_VALUE)
+            hadMaxFpsApplied = false
+        }
     }
 
     // Reload base style ONLY when the chosen map source/URL/base JSON actually changes — never touch camera!
@@ -514,8 +531,15 @@ fun KurveMapLibreView(
             val isVectorBase = !effectiveStyleUrl.isNullOrBlank() || localVectorPmtiles != null
             map.setStyle(builder) { style ->
                 if (!isDisposed && !mapView.isDestroyed && style.isFullyLoaded && map.style === style) {
+                    runCatching {
+                        if (map.locationComponent.isLocationComponentActivated) {
+                            map.locationComponent.isLocationComponentEnabled = false
+                        }
+                    }
                     MapMarkerIcons.registerAllOnStyle(style)
-                    ensureKurveSourcesAndLayers(style, colorConfig.safeRouteHex)
+                    val showPuck = currentUserHeadingDeg?.isFinite() != true
+                    ensureKurveSourcesAndLayers(style, colorConfig.safeRouteHex, showUserPuck = showPuck)
+                    updateUserPuckLayer(style, currentCenterLat, currentCenterLon, showUserPuck = showPuck)
                     loadedStyle = style
                     if (isVectorBase) {
                         applyVectorRenderOptions(style, currentRenderOptions)
@@ -568,7 +592,7 @@ fun KurveMapLibreView(
             val style = mapLibreMap?.style?.takeIf {
                 it.isFullyLoaded && it === loadedStyle && it === initialStyle
             } ?: return@LaunchedEffect
-            ensureKurveSourcesAndLayers(style, colorConfig.safeRouteHex)
+            ensureKurveSourcesAndLayers(style, colorConfig.safeRouteHex, showUserPuck = currentUserHeadingDeg?.isFinite() != true)
             applyRouteGeoJsonLayers(
                 style = style,
                 prepared = prepared,
@@ -587,7 +611,7 @@ fun KurveMapLibreView(
         val map = mapLibreMap ?: return@LaunchedEffect
         val style = map.style?.takeIf { it.isFullyLoaded && it === loadedStyle } ?: return@LaunchedEffect
         try {
-            ensureKurveSourcesAndLayers(style, colorConfig.safeRouteHex)
+            ensureKurveSourcesAndLayers(style, colorConfig.safeRouteHex, showUserPuck = currentUserHeadingDeg?.isFinite() != true)
             updatePassiveOverlayLayers(style, passiveOverlays)
         } catch (_: Throwable) {
         }
@@ -606,7 +630,7 @@ fun KurveMapLibreView(
             val style = mapLibreMap?.style?.takeIf {
                 it.isFullyLoaded && it === loadedStyle && it === initialStyle
             } ?: return@LaunchedEffect
-            ensureKurveSourcesAndLayers(style, colorConfig.safeRouteHex)
+            ensureKurveSourcesAndLayers(style, colorConfig.safeRouteHex, showUserPuck = currentUserHeadingDeg?.isFinite() != true)
             style.getSourceAs<GeoJsonSource>("preferred-roads-src")?.setGeoJson(geoJson)
         } catch (ce: CancellationException) {
             throw ce
@@ -627,7 +651,7 @@ fun KurveMapLibreView(
             val style = mapLibreMap?.style?.takeIf {
                 it.isFullyLoaded && it === loadedStyle && it === initialStyle
             } ?: return@LaunchedEffect
-            ensureKurveSourcesAndLayers(style, colorConfig.safeRouteHex)
+            ensureKurveSourcesAndLayers(style, colorConfig.safeRouteHex, showUserPuck = currentUserHeadingDeg?.isFinite() != true)
             style.getSourceAs<GeoJsonSource>("puzzle-highlight-src")?.setGeoJson(geoJson)
         } catch (ce: CancellationException) {
             throw ce
@@ -661,7 +685,7 @@ fun KurveMapLibreView(
                 it.isFullyLoaded && it === loadedStyle && it === initialStyle
             } ?: return@LaunchedEffect
             MapMarkerIcons.registerAll(style)
-            ensureKurveSourcesAndLayers(style, colorConfig.safeRouteHex)
+            ensureKurveSourcesAndLayers(style, colorConfig.safeRouteHex, showUserPuck = currentUserHeadingDeg?.isFinite() != true)
             applyMarkerGeoJsonLayers(
                 style = style,
                 prepared = prepared
@@ -679,8 +703,9 @@ fun KurveMapLibreView(
         refreshHeadingOverlay(map)
         val style = map.style?.takeIf { it.isFullyLoaded && it === loadedStyle } ?: return@LaunchedEffect
         try {
-            ensureKurveSourcesAndLayers(style, colorConfig.safeRouteHex)
-            updateUserPuckLayer(style, centerLat, centerLon)
+            val showPuck = userHeadingDeg?.isFinite() != true
+            ensureKurveSourcesAndLayers(style, colorConfig.safeRouteHex, showUserPuck = showPuck)
+            updateUserPuckLayer(style, centerLat, centerLon, showUserPuck = showPuck)
             refreshHeadingOverlay(map)
         } catch (_: Throwable) {
         }
@@ -710,8 +735,15 @@ fun KurveMapLibreView(
                 }
                 map.setStyle(builder) { freshStyle ->
                     if (!isDisposed && !mapView.isDestroyed && freshStyle.isFullyLoaded && map.style === freshStyle) {
+                        runCatching {
+                            if (map.locationComponent.isLocationComponentActivated) {
+                                map.locationComponent.isLocationComponentEnabled = false
+                            }
+                        }
                         MapMarkerIcons.registerAllOnStyle(freshStyle)
-                        ensureKurveSourcesAndLayers(freshStyle, colorConfig.safeRouteHex)
+                        val showPuck = currentUserHeadingDeg?.isFinite() != true
+                        ensureKurveSourcesAndLayers(freshStyle, colorConfig.safeRouteHex, showUserPuck = showPuck)
+                        updateUserPuckLayer(freshStyle, currentCenterLat, currentCenterLon, showUserPuck = showPuck)
                         loadedStyle = freshStyle
                         applyVectorRenderOptions(freshStyle, renderOptions)
                         applyOutdoorTouringStyleAndHillshade(
@@ -993,6 +1025,11 @@ fun KurveMapLibreView(
                         if (isDisposed || isMapViewDestroyed) return@getMapAsync
                         listenerRegistry.unregisterAll()
                         mapLibreMap = map
+                        runCatching {
+                            if (map.locationComponent.isLocationComponentActivated) {
+                                map.locationComponent.isLocationComponentEnabled = false
+                            }
+                        }
                         if (currentLowMemoryMode) {
                             map.setPrefetchZoomDelta(0)
                             map.setPrefetchesTiles(false)
@@ -1861,7 +1898,11 @@ private fun buildVpoiIconMatch(poiKeyExpr: Expression): Expression {
     return Expression.match(poiKeyExpr, Expression.literal(MapMarkerIcons.VPOI_GENERIC), *stops)
 }
 
-private fun ensureKurveSourcesAndLayers(style: Style, routeColorHex: String) {
+private fun ensureKurveSourcesAndLayers(
+    style: Style,
+    routeColorHex: String,
+    showUserPuck: Boolean = true
+) {
     if (!style.isFullyLoaded) return
 
     if (style.getSource("preview-alt-src") == null) {
@@ -2229,6 +2270,7 @@ private fun ensureKurveSourcesAndLayers(style: Style, routeColorHex: String) {
         )
     }
 
+    val puckVisibility = if (showUserPuck) Property.VISIBLE else Property.NONE
     if (style.getSource("user-puck-src") == null) {
         style.addSource(GeoJsonSource("user-puck-src", EMPTY_FC))
     }
@@ -2236,7 +2278,8 @@ private fun ensureKurveSourcesAndLayers(style: Style, routeColorHex: String) {
         style.addLayer(
             CircleLayer("user-puck-outer", "user-puck-src").withProperties(
                 PropertyFactory.circleColor("#FFFFFF"),
-                PropertyFactory.circleRadius(10f)
+                PropertyFactory.circleRadius(10f),
+                PropertyFactory.visibility(puckVisibility)
             )
         )
     }
@@ -2244,7 +2287,8 @@ private fun ensureKurveSourcesAndLayers(style: Style, routeColorHex: String) {
         style.addLayer(
             CircleLayer("user-puck-inner", "user-puck-src").withProperties(
                 PropertyFactory.circleColor("#00E5FF"),
-                PropertyFactory.circleRadius(7f)
+                PropertyFactory.circleRadius(7f),
+                PropertyFactory.visibility(puckVisibility)
             )
         )
     }
@@ -2547,11 +2591,15 @@ private fun applyMarkerGeoJsonLayers(
 private fun updateUserPuckLayer(
     style: Style,
     userLat: Double,
-    userLon: Double
+    userLon: Double,
+    showUserPuck: Boolean = true
 ) {
     if (!style.isFullyLoaded) return
+    val visibility = if (showUserPuck) Property.VISIBLE else Property.NONE
+    style.getLayer("user-puck-outer")?.setProperties(PropertyFactory.visibility(visibility))
+    style.getLayer("user-puck-inner")?.setProperties(PropertyFactory.visibility(visibility))
     val hasValidCoords = userLat.isFinite() && userLon.isFinite() && !(userLat == 0.0 && userLon == 0.0)
-    val puckGeo = if (hasValidCoords) {
+    val puckGeo = if (showUserPuck && hasValidCoords) {
         """{"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"Point","coordinates":[$userLon,$userLat]}}]}"""
     } else {
         EMPTY_FC

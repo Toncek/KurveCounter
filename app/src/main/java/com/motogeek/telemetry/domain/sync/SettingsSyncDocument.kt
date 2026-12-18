@@ -78,6 +78,7 @@ object SettingsSyncMerge {
         "startOnBoot",
         "dvrBootSoundsEnabled",
         "dvrBrightnessPreset",
+        "dvrMapThemeMode",
         "dvrHomeLayoutMode",
         "dvrHomeWifiSsid",
         "dvrTpmsSwapped",

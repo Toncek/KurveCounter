@@ -13,6 +13,7 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -69,12 +70,15 @@ import com.motogeek.telemetry.domain.sync.DriveSyncScheduler
 import com.motogeek.telemetry.launcher.AmbientLightHysteresis
 import com.motogeek.telemetry.launcher.DvrBrightnessPolicy
 import com.motogeek.telemetry.launcher.DvrBrightnessPreset
+import com.motogeek.telemetry.launcher.DvrMapThemeMode
 import com.motogeek.telemetry.launcher.DvrWifiPitStopScheduler
+import com.motogeek.telemetry.launcher.MapDayNightSchmittTrigger
 import com.motogeek.telemetry.launcher.MotoKeyAccessibilityService
 import com.motogeek.telemetry.launcher.MotoMediaNotificationListener
 import com.motogeek.telemetry.launcher.OemSystemBridge
 import com.motogeek.telemetry.launcher.OemTelemetryState
 import com.motogeek.telemetry.launcher.PowerLossRecoveryManager
+import com.motogeek.telemetry.launcher.ThermalTier
 import com.motogeek.telemetry.launcher.VStromSystemWallpaperHelper
 import com.motogeek.telemetry.launcher.ui.MotoDvrCockpitScreen
 import com.motogeek.telemetry.service.OrientationLockMode
@@ -119,6 +123,31 @@ class MainActivity : ComponentActivity() {
                 "MAP_ZOOM_OUT" -> MapCameraCommand(id = id, zoomDelta = -1.0)
                 "MAP_RECENTER" -> MapCameraCommand(id = id, recenter = true)
                 else -> return
+            }
+        }
+    }
+
+    private var uiFrozenUntilMs: Long = 0L
+    private val isUiFrozenState = mutableStateOf(false)
+    private var debugFreezeReceiverRegistered = false
+    private val debugFreezeUiReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (!BuildConfig.DEBUG || intent?.action != ACTION_DEBUG_FREEZE_UI) return
+            val durationMs = when {
+                intent.hasExtra("duration_ms") -> {
+                    val rawLong = intent.getLongExtra("duration_ms", -1L)
+                    if (rawLong > 0L) rawLong else intent.getIntExtra("duration_ms", 4_000).toLong()
+                }
+                else -> 4_000L
+            }.coerceIn(500L, 30_000L)
+            val targetUntil = SystemClock.elapsedRealtime() + durationMs
+            uiFrozenUntilMs = targetUntil
+            isUiFrozenState.value = true
+            lifecycleScope.launch {
+                kotlinx.coroutines.delay(durationMs)
+                if (SystemClock.elapsedRealtime() >= uiFrozenUntilMs) {
+                    isUiFrozenState.value = false
+                }
             }
         }
     }
@@ -187,9 +216,22 @@ class MainActivity : ComponentActivity() {
                 handlebarReceiverRegistered = true
             }
         }
+        if (BuildConfig.DEBUG && !debugFreezeReceiverRegistered) {
+            ContextCompat.registerReceiver(
+                this,
+                debugFreezeUiReceiver,
+                IntentFilter(ACTION_DEBUG_FREEZE_UI),
+                ContextCompat.RECEIVER_EXPORTED
+            )
+            debugFreezeReceiverRegistered = true
+        }
     }
 
     override fun onStop() {
+        if (debugFreezeReceiverRegistered) {
+            runCatching { unregisterReceiver(debugFreezeUiReceiver) }
+            debugFreezeReceiverRegistered = false
+        }
         if (BuildConfig.IS_DVR_LAUNCHER) {
             oemSystemBridge?.stop()
             if (handlebarReceiverRegistered) {
@@ -255,6 +297,8 @@ class MainActivity : ComponentActivity() {
         setContent {
             val appLang by viewModel.appLanguage.collectAsState()
             val settings by viewModel.settingsSnapshot.collectAsState()
+            val isUiFrozen by isUiFrozenState
+            var resolvedIsNightMap by remember { mutableStateOf<Boolean?>(null) }
             LaunchedEffect(settings.orientationLock) {
                 requestedOrientation = when (settings.orientationLock) {
                     OrientationLockMode.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
@@ -266,17 +310,22 @@ class MainActivity : ComponentActivity() {
                 val oemStateFlow = remember(oemSystemBridge) {
                     oemSystemBridge?.state ?: MutableStateFlow(OemTelemetryState())
                 }
-                val oemState by oemStateFlow.collectAsState()
+                val oemState by oemStateFlow.collectAsStatePausable(isUiFrozen)
                 val brightnessPreset = DvrBrightnessPolicy.fromCode(settings.dvrBrightnessPreset)
+                val mapThemeMode = DvrMapThemeMode.fromStorage(settings.dvrMapThemeMode)
                 val ambientHysteresis = remember { AmbientLightHysteresis() }
+                val mapSchmittTrigger = remember { MapDayNightSchmittTrigger(initialNight = false) }
+                var autoIsNightMap by remember { mutableStateOf(mapSchmittTrigger.isNightMap) }
                 var ambientLux by remember { mutableStateOf<Float?>(null) }
+                val needsLightSensor = brightnessPreset == DvrBrightnessPreset.AUTO ||
+                    mapThemeMode == DvrMapThemeMode.AUTO
 
                 LaunchedEffect(oemSystemBridge, settings.dvrTpmsSwapped) {
                     oemSystemBridge?.applyTpmsSwap(settings.dvrTpmsSwapped)
                 }
 
-                DisposableEffect(brightnessPreset) {
-                    if (brightnessPreset != DvrBrightnessPreset.AUTO) {
+                DisposableEffect(needsLightSensor) {
+                    if (!needsLightSensor) {
                         ambientLux = null
                         onDispose { }
                     } else {
@@ -304,15 +353,52 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                LaunchedEffect(brightnessPreset, ambientLux, oemState.cpuTempStatus, oemState.socTempC) {
+                LaunchedEffect(mapThemeMode, ambientLux) {
+                    if (mapThemeMode == DvrMapThemeMode.AUTO) {
+                        val lux = ambientLux
+                        if (lux != null) {
+                            autoIsNightMap = mapSchmittTrigger.update(lux, System.currentTimeMillis())
+                            resolvedIsNightMap = autoIsNightMap
+                            val dwellMs = if (autoIsNightMap) {
+                                MapDayNightSchmittTrigger.DAY_DWELL_MS
+                            } else {
+                                MapDayNightSchmittTrigger.NIGHT_DWELL_MS
+                            }
+                            kotlinx.coroutines.delay(dwellMs + 50L)
+                            autoIsNightMap = mapSchmittTrigger.update(lux, System.currentTimeMillis())
+                        }
+                        resolvedIsNightMap = autoIsNightMap
+                    } else {
+                        resolvedIsNightMap = mapThemeMode == DvrMapThemeMode.NIGHT
+                    }
+                }
+
+                LaunchedEffect(
+                    brightnessPreset,
+                    ambientLux,
+                    oemState.cpuTempStatus,
+                    oemState.socTempC,
+                    oemState.thermalTier,
+                    oemState.thermalDimMultiplier
+                ) {
                     val applyBrightness: () -> Unit = {
                         val attrs = window.attributes
-                        val targetBrightness = ambientHysteresis.resolveWindowBrightness(
+                        val baseBrightness = ambientHysteresis.resolveWindowBrightness(
                             preset = brightnessPreset,
                             lux = if (brightnessPreset == DvrBrightnessPreset.AUTO) ambientLux else null,
                             cpuTempStatus = oemState.cpuTempStatus,
                             socTempC = oemState.socTempC
                         )
+                        val targetBrightness = if (oemState.thermalTier == ThermalTier.HOT) {
+                            val effectiveBase = if (baseBrightness > 0f) {
+                                baseBrightness
+                            } else {
+                                DvrBrightnessPolicy.THERMAL_CLAMP_BRIGHTNESS
+                            }
+                            (effectiveBase * oemState.thermalDimMultiplier).coerceIn(0.1f, 1.0f)
+                        } else {
+                            baseBrightness
+                        }
                         if (attrs.screenBrightness != targetBrightness) {
                             attrs.screenBrightness = targetBrightness
                             window.attributes = attrs
@@ -528,7 +614,8 @@ class MainActivity : ComponentActivity() {
                                 }
                             },
                             bottomBar = {
-                                val hideBottomBar = isLauncherHome ||
+                                val hideBottomBar = BuildConfig.IS_DVR_LAUNCHER ||
+                                    isLauncherHome ||
                                     isDvrCockpit ||
                                     (currentRoute == "map" && activeNavState.isNavigating)
                                 if (!hideBottomBar) {
@@ -576,8 +663,8 @@ class MainActivity : ComponentActivity() {
                                 val oemStateFlow = remember(oemSystemBridge) {
                                     oemSystemBridge?.state ?: MutableStateFlow(OemTelemetryState())
                                 }
-                                val oemState by oemStateFlow.collectAsState()
-                                val telemetryState by viewModel.liveTelemetryState.collectAsState()
+                                val oemState by oemStateFlow.collectAsStatePausable(isUiFrozen)
+                                val telemetryState by viewModel.liveTelemetryState.collectAsStatePausable(isUiFrozen)
                                 val camCmd by handlebarCameraCommand
                                 MotoDvrCockpitScreen(
                                     viewModel = viewModel,
@@ -616,7 +703,10 @@ class MainActivity : ComponentActivity() {
                                         } else {
                                             startRideService(activeBike?.id)
                                         }
-                                    }
+                                    },
+                                    oemSystemBridge = oemSystemBridge,
+                                    isNightMap = resolvedIsNightMap,
+                                    uiFrozen = isUiFrozen
                                 )
                             }
                             composable("home") { HomeScreen(viewModel, navController) }
@@ -635,7 +725,8 @@ class MainActivity : ComponentActivity() {
                                                 restoreState = true
                                             }
                                         }
-                                    }
+                                    },
+                                    uiFrozen = isUiFrozen
                                 )
                             }
                             composable(
@@ -790,6 +881,7 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_START_RIDE_VEHICLE_ID = "EXTRA_START_RIDE_VEHICLE_ID"
+        const val ACTION_DEBUG_FREEZE_UI = "com.motogeek.telemetry.DEBUG_FREEZE_UI"
     }
 }
 

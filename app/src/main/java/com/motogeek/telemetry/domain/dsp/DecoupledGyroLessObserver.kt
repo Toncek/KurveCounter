@@ -64,9 +64,9 @@ class BiquadLowPass(fcHz: Double = 3.5, fsHz: Double = 100.0) {
  * Channel 2: 100 Hz grade-compensated |phi_az| = acos(gEff / azF), output blend ONLY above 12.0 deg.
  */
 class DecoupledGyroLessObserver(
-    private val tireHalfWidthM: Double = 0.090, // 180/55 rear = 0.090m; 150/70 ADV = 0.075m
-    private val cogHeightM: Double = 0.62,
-    private val sigmaABase: Double = 1.6,
+    private val tireHalfWidthM: Double = 0.075, // 2018 Suzuki V-Strom 650 (DL650) 150/70R17 rear
+    private val cogHeightM: Double = 0.68,      // 2018 Suzuki V-Strom 650 (DL650) CoG height
+    private val sigmaABase: Double = 1.0,
     fsHz: Double = 100.0
 ) {
     private companion object {
@@ -86,10 +86,17 @@ class DecoupledGyroLessObserver(
 
     private var lastSpeedMs = 0.0
     private var lastGnssTimeNs = 0L
-    private var smoothedGnssDtSec = 1.0
+    private var gnssCadenceHz = 1.0
     private var dvDtGps = 0.0
     private var gradeSinEst = 0.0
     private var prevAzFilt = G
+
+    internal var currentAzFilt: Double = G
+        private set
+    internal var currentGEff: Double = G
+        private set
+    internal var currentVerticalJerk: Double = 0.0
+        private set
 
     val currentEffectiveSigmaA: Double
         get() = effectiveSigmaA()
@@ -126,7 +133,8 @@ class DecoupledGyroLessObserver(
         if (lastGnssTimeNs > 0L && nowNs > lastGnssTimeNs) {
             val dtG = ((nowNs - lastGnssTimeNs) * 1e-9).coerceIn(0.05, 3.0)
             if (dtG in 0.08..2.0) {
-                smoothedGnssDtSec = 0.7 * smoothedGnssDtSec + 0.3 * dtG
+                val instHz = 1.0 / dtG
+                gnssCadenceHz = 0.80 * gnssCadenceHz + 0.20 * instHz
             }
             dvDtGps = 0.5 * dvDtGps + 0.5 * ((speed - lastSpeedMs) / dtG)
         }
@@ -139,11 +147,13 @@ class DecoupledGyroLessObserver(
         }
 
         val bearingAccDeg = if (bearingAccuracyDeg != null && bearingAccuracyDeg.isFinite()) {
-            bearingAccuracyDeg.coerceIn(0.4, 30.0)
+            val rawAcc = bearingAccuracyDeg.coerceIn(0.0, 30.0)
+            if (rawAcc > 15.0) return
+            val cadenceMult = if (gnssCadenceHz >= 3.5) 1.50 else 1.15
+            (rawAcc * cadenceMult).coerceAtLeast(0.60)
         } else {
             (18.0 / speed.coerceAtLeast(3.0)).coerceIn(0.8, 12.0)
         }
-        if (bearingAccDeg > 15.0) return
 
         val psiMeas = Math.toRadians(bearingDeg)
         if (!kfInitialized) {
@@ -193,6 +203,9 @@ class DecoupledGyroLessObserver(
 
         val dazDt = abs(azF - prevAzFilt) / dt
         prevAzFilt = azF
+        currentAzFilt = azF
+        currentGEff = gEff
+        currentVerticalJerk = dazDt
         val bumpActive = (dazDt > 8.0) || (azF > 2.2 * G)
         val qMult = if (dazDt in 1.5..8.0) 2.5 else 1.0
 
@@ -220,7 +233,9 @@ class DecoupledGyroLessObserver(
         lateralG = latG.coerceIn(-3.0, 3.0)
 
         val phiKinGps = atan(latG)
-        val phiGpsDeg = Math.toDegrees(applyCossalter(phiKinGps))
+        val rawPhiGpsDeg = Math.toDegrees(applyCossalter(phiKinGps))
+        val straightDeadband = abs(rawPhiGpsDeg) < 7.0 && (azF / gEff) < 1.012 && dazDt < 1.5
+        val phiGpsDeg = if (straightDeadband) rawPhiGpsDeg * 0.25 else rawPhiGpsDeg
 
         if (bumpActive || lastSpeedMs < 4.0) {
             leanAngleDeg = phiGpsDeg
@@ -260,20 +275,29 @@ class DecoupledGyroLessObserver(
         kfInitialized = false
         lastSpeedMs = 0.0
         lastGnssTimeNs = 0L
-        smoothedGnssDtSec = 1.0
+        gnssCadenceHz = 1.0
         dvDtGps = 0.0
         gradeSinEst = 0.0
         prevAzFilt = G
+        currentAzFilt = G
+        currentGEff = G
+        currentVerticalJerk = 0.0
         leanAngleDeg = 0.0
         lateralG = 0.0
         estimatedGradePct = 0.0
     }
 
     private fun effectiveSigmaA(): Double {
-        val hz = 1.0 / smoothedGnssDtSec.coerceIn(0.1, 2.0)
-        val scale = 1.0 + ((hz - 1.0) / 4.0).coerceIn(0.0, 1.0)
+        val scale = when {
+            gnssCadenceHz >= 3.5 -> 0.85
+            gnssCadenceHz > 1.8 -> 1.05
+            else -> 1.30
+        }
         return sigmaABase * scale
     }
+
+    internal fun applyCossalterDeg(phiKinDeg: Double): Double =
+        Math.toDegrees(applyCossalter(Math.toRadians(phiKinDeg)))
 
     private fun applyCossalter(phiKinRad: Double): Double {
         val k = (tireHalfWidthM / (cogHeightM - tireHalfWidthM)).coerceIn(0.0, 0.45)

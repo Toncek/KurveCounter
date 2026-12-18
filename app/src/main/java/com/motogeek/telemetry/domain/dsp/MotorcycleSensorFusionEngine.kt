@@ -38,6 +38,8 @@ class MotorcycleSensorFusionEngine(
         private set
     var currentPitchDeg = 0.0
         private set
+    var isLateralAnomaly = false
+        private set
 
     val isTrailBraking: Boolean
         get() = profileType != VehicleProfileType.CAR &&
@@ -56,6 +58,7 @@ class MotorcycleSensorFusionEngine(
     private var lastFilteredAx = 0.0
     private var lastFilteredAy = 0.0
     private var lastFilteredAz = 9.80665
+    private var prevBikeAz = 9.80665
 
     private var rawEstimatedLeanDeg = 0.0
     var manualLeanOffsetDeg: Double = 0.0
@@ -188,9 +191,15 @@ class MotorcycleSensorFusionEngine(
             currentLeanAngleDeg = 0.0
             rawEstimatedLeanDeg = 0.0
             currentRollRateDegPerSec = 0.0
+            isLateralAnomaly = false
             updateCarCornerStateMachine(safeWallClockMs)
             return
         }
+
+        val bikeVerticalJerk = abs(bikeAz - prevBikeAz) / dtSec
+        prevBikeAz = bikeAz
+        val ayBodyG = (bikeAy / 9.80665).takeIf { it.isFinite() } ?: 0.0
+        isLateralAnomaly = LeanAngleFilterPolicy.isLateralAnomaly(ayBodyG)
 
         // Motorcycle Road / Offroad branch (decoupled dual-channel gyro-less observer when no hardware gyro)
         if (!hasHardwareGyroscope) {
@@ -202,8 +211,11 @@ class MotorcycleSensorFusionEngine(
             currentLateralG = decoupledObserver.lateralG.takeIf { it.isFinite() }?.coerceIn(-3.0, 3.0) ?: 0.0
             rawEstimatedLeanDeg = safeNewLean
             currentLeanAngleDeg = LeanAngleFilterPolicy.clampLiveLeanDeg(
-                rawEstimatedLeanDeg - manualLeanOffsetDeg,
-                profileType.code
+                rawDeg = rawEstimatedLeanDeg - manualLeanOffsetDeg,
+                profileCode = profileType.code,
+                azFilt = decoupledObserver.currentAzFilt,
+                gEff = decoupledObserver.currentGEff,
+                verticalJerk = decoupledObserver.currentVerticalJerk
             )
             currentRollRateDegPerSec = rollRateDeg
             peakRollRateDegPerSec = max(peakRollRateDegPerSec, abs(rollRateDeg))
@@ -231,8 +243,11 @@ class MotorcycleSensorFusionEngine(
         }
         rawEstimatedLeanDeg = newLean.takeIf { it.isFinite() } ?: 0.0
         currentLeanAngleDeg = LeanAngleFilterPolicy.clampLiveLeanDeg(
-            rawEstimatedLeanDeg - manualLeanOffsetDeg,
-            profileType.code
+            rawDeg = rawEstimatedLeanDeg - manualLeanOffsetDeg,
+            profileCode = profileType.code,
+            azFilt = bikeAz,
+            gEff = 9.80665,
+            verticalJerk = bikeVerticalJerk
         )
 
         updateCornerStateMachine(safeWallClockMs, rollRateDeg)
@@ -596,9 +611,11 @@ class MotorcycleSensorFusionEngine(
         currentGpsYawRateDegSec = 0.0
         currentBearingDeg = 0.0
         currentPitchDeg = 0.0
+        isLateralAnomaly = false
         lastFilteredAx = 0.0
         lastFilteredAy = 0.0
         lastFilteredAz = 9.80665
+        prevBikeAz = 9.80665
         rawEstimatedLeanDeg = 0.0
         manualLeanOffsetDeg = 0.0
 

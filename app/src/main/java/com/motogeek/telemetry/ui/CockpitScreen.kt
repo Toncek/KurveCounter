@@ -5,8 +5,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.view.WindowManager
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -57,6 +57,7 @@ import com.motogeek.telemetry.service.UnitFormatter
 import com.motogeek.telemetry.ui.theme.WarningGold
 import com.motogeek.telemetry.ui.theme.tr
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlin.math.PI
@@ -68,6 +69,7 @@ enum class CockpitLayoutMode {
 }
 
 /** Low-frequency cockpit chrome flags so sibling chip/button bars do not recompose at 60fps. */
+@Immutable
 private data class CockpitChromeState(
     val isRiding: Boolean = false,
     val isPaused: Boolean = false,
@@ -75,6 +77,28 @@ private data class CockpitChromeState(
     val calibrationStatus: String = "CALIBRATING POCKET MODE",
     val autoStartAbove5Kmh: Boolean = true
 )
+
+@Immutable
+private data class CockpitStageCallbacks(
+    val onResetPeaks: () -> Unit,
+    val onOpenDiagnostics: () -> Unit
+)
+
+@Composable
+internal fun <T> StateFlow<T>.collectAsStatePausable(paused: Boolean): State<T> {
+    val state = remember(this) { mutableStateOf(value) }
+    val isPaused by rememberUpdatedState(paused)
+    LaunchedEffect(this, paused) {
+        if (!isPaused) {
+            collect { emission ->
+                if (!isPaused) {
+                    state.value = emission
+                }
+            }
+        }
+    }
+    return state
+}
 
 private val LeanZoneColors = listOf(
     Color(0xFFFF1744), // Red > 48
@@ -93,9 +117,10 @@ fun CockpitScreen(
     viewModel: MainViewModel,
     onStartRide: () -> Unit,
     onStopRide: () -> Unit,
-    onBackToHome: (() -> Unit)? = null
+    onBackToHome: (() -> Unit)? = null,
+    uiFrozen: Boolean = false
 ) {
-    val chromeState by remember(viewModel) {
+    val chromeFlow = remember(viewModel) {
         viewModel.liveTelemetryState
             .map { state ->
                 CockpitChromeState(
@@ -107,12 +132,23 @@ fun CockpitScreen(
                 )
             }
             .distinctUntilChanged()
-    }.collectAsState(initial = CockpitChromeState())
+    }
+    val isFrozenState by rememberUpdatedState(uiFrozen)
+    var chromeState by remember(chromeFlow) { mutableStateOf(CockpitChromeState()) }
+    LaunchedEffect(chromeFlow, uiFrozen) {
+        if (!isFrozenState) {
+            chromeFlow.collect { emission ->
+                if (!isFrozenState) {
+                    chromeState = emission
+                }
+            }
+        }
+    }
 
     val isDemoMode by viewModel.isDemoMode.collectAsState()
     val activeBike by viewModel.activeMotorcycle.collectAsState(initial = null)
     val settings by viewModel.settingsSnapshot.collectAsState()
-    val bleState by viewModel.bleTelemetryManager.snapshot.collectAsState()
+    val bleState by viewModel.bleTelemetryManager.snapshot.collectAsStatePausable(uiFrozen)
 
     val haptic = LocalHapticFeedback.current
     val configuration = LocalConfiguration.current
@@ -172,6 +208,13 @@ fun CockpitScreen(
         { viewModel.resetPeaks() }
     }
 
+    val stageCallbacks = remember(onResetPeaksAction) {
+        CockpitStageCallbacks(
+            onResetPeaks = onResetPeaksAction,
+            onOpenDiagnostics = { showObdDialog = true }
+        )
+    }
+
     if (isLandscape) {
         val isDvrLandscape = BuildConfig.IS_DVR_LAUNCHER
         Column(
@@ -184,7 +227,7 @@ fun CockpitScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = if (isDvrLandscape) 76.dp else 48.dp)
+                    .heightIn(min = if (isDvrLandscape) 92.dp else 48.dp)
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(if (isDvrLandscape) 8.dp else 6.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -195,8 +238,13 @@ fun CockpitScreen(
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             onBackToHome()
                         },
+                        border = BorderStroke(1.5.dp, Color(0xFFFFD100)),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = Color(0xFF1A202B),
+                            contentColor = Color(0xFFFFD100)
+                        ),
                         modifier = Modifier
-                            .height(72.dp)
+                            .heightIn(min = 92.dp)
                             .widthIn(min = 96.dp),
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp)
                     ) {
@@ -218,7 +266,7 @@ fun CockpitScreen(
                             currentLayoutMode = mode
                         },
                         modifier = if (isDvrLandscape) {
-                            Modifier.heightIn(min = 76.dp).widthIn(min = 88.dp)
+                            Modifier.heightIn(min = 92.dp).widthIn(min = 88.dp)
                         } else {
                             Modifier.heightIn(min = 44.dp)
                         },
@@ -227,7 +275,7 @@ fun CockpitScreen(
                                 text = mode.name.replace("_", "-"),
                                 fontSize = if (isDvrLandscape) 13.sp else 11.sp,
                                 maxLines = 1,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold
                             )
                         }
                     )
@@ -242,7 +290,7 @@ fun CockpitScreen(
                             sendTelemetryServiceAction(context, TelemetryForegroundService.ACTION_SYNC_PREFS)
                         },
                         modifier = if (isDvrLandscape) {
-                            Modifier.heightIn(min = 76.dp).widthIn(min = 88.dp)
+                            Modifier.heightIn(min = 92.dp).widthIn(min = 88.dp)
                         } else {
                             Modifier.heightIn(min = 44.dp)
                         },
@@ -253,7 +301,8 @@ fun CockpitScreen(
                                     "Auto-Štart >$autoStartThresholdLabel",
                                     "เริ่มอัตโนมัติ >$autoStartThresholdLabel"
                                 ),
-                                fontSize = 11.sp,
+                                fontSize = if (isDvrLandscape) 12.sp else 11.sp,
+                                fontWeight = FontWeight.Bold,
                                 maxLines = 1
                             )
                         }
@@ -261,7 +310,7 @@ fun CockpitScreen(
                     FilledTonalButton(
                         onClick = { viewModel.startDemoMode() },
                         modifier = if (isDvrLandscape) {
-                            Modifier.heightIn(min = 76.dp).widthIn(min = 88.dp)
+                            Modifier.heightIn(min = 92.dp).widthIn(min = 88.dp)
                         } else {
                             Modifier.heightIn(min = 44.dp)
                         },
@@ -270,12 +319,13 @@ fun CockpitScreen(
                         Icon(
                             imageVector = Icons.Default.PlayArrow,
                             contentDescription = null,
-                            modifier = Modifier.size(14.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             text = tr("Sim", "Simulácia", "จำลอง"),
-                            fontSize = if (isDvrLandscape) 13.sp else 11.sp,
+                            fontSize = if (isDvrLandscape) 14.sp else 11.sp,
+                            fontWeight = FontWeight.ExtraBold,
                             maxLines = 1
                         )
                     }
@@ -286,8 +336,10 @@ fun CockpitScreen(
                 ) {
                     Text(
                         text = localizedCalibrationStatus(chromeState.calibrationStatus),
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                        fontSize = 10.sp,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        color = Color.Black,
+                        fontWeight = FontWeight.Black,
+                        fontSize = 11.sp,
                         maxLines = 1
                     )
                 }
@@ -296,10 +348,10 @@ fun CockpitScreen(
                     Badge(containerColor = MaterialTheme.colorScheme.tertiary) {
                         Text(
                             text = tr("AUTO-PAUSED", "AUTO-PAUZA", "หยุดชั่วคราวอัตโนมัติ"),
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                             color = Color.Black,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 11.sp,
                             maxLines = 1
                         )
                     }
@@ -308,7 +360,7 @@ fun CockpitScreen(
                 ObdStatusChip(
                     bleState = bleState,
                     modifier = if (isDvrLandscape) {
-                        Modifier.heightIn(min = 76.dp).widthIn(min = 88.dp)
+                        Modifier.heightIn(min = 92.dp).widthIn(min = 88.dp)
                     } else {
                         Modifier
                     },
@@ -339,8 +391,8 @@ fun CockpitScreen(
                     bleState = bleState,
                     layoutMode = currentLayoutMode,
                     speedUnit = settings.speedUnit,
-                    onResetPeaks = onResetPeaksAction,
-                    onOpenDiagnostics = { showObdDialog = true },
+                    uiFrozen = uiFrozen,
+                    callbacks = stageCallbacks,
                     controlsContent = {
                         LandscapeActionControls(
                             isRidingOrDemo = isRidingOrDemo,
@@ -460,8 +512,8 @@ fun CockpitScreen(
                     bleState = bleState,
                     layoutMode = currentLayoutMode,
                     speedUnit = settings.speedUnit,
-                    onResetPeaks = onResetPeaksAction,
-                    onOpenDiagnostics = { showObdDialog = true }
+                    uiFrozen = uiFrozen,
+                    callbacks = stageCallbacks
                 )
             }
 
@@ -630,58 +682,79 @@ private fun CockpitPortraitStage(
     bleState: BleTelemetrySnapshot,
     layoutMode: CockpitLayoutMode,
     speedUnit: SpeedUnit,
-    onResetPeaks: () -> Unit,
-    onOpenDiagnostics: () -> Unit
+    uiFrozen: Boolean,
+    callbacks: CockpitStageCallbacks
 ) {
-    val telemetryState by telemetryFlow.collectAsState()
-    val animatedLeanAngleState = animateFloatAsState(
-        targetValue = telemetryState.leanAngleDeg.toFloat(),
-        animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow),
-        label = "leanAngle"
-    )
-    val animatedSpeedState = animateFloatAsState(
-        targetValue = telemetryState.currentSpeedKmh.toFloat(),
-        animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow),
-        label = "speed"
-    )
-    val animatedLongitudinalGState = animateFloatAsState(
-        targetValue = telemetryState.longitudinalG.toFloat(),
-        animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow),
-        label = "longitudinalG"
-    )
-    val animatedLateralGState = animateFloatAsState(
-        targetValue = telemetryState.lateralG.toFloat(),
-        animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow),
-        label = "lateralG"
-    )
+    val telemetryStateHolder = telemetryFlow.collectAsStatePausable(uiFrozen)
+    val animatedLean = remember { Animatable(telemetryStateHolder.value.leanAngleDeg.toFloat()) }
+    val animatedSpeed = remember { Animatable(telemetryStateHolder.value.currentSpeedKmh.toFloat()) }
+    val animatedLongG = remember { Animatable(telemetryStateHolder.value.longitudinalG.toFloat()) }
+    val animatedLatG = remember { Animatable(telemetryStateHolder.value.lateralG.toFloat()) }
+
+    LaunchedEffect(telemetryStateHolder) {
+        snapshotFlow { telemetryStateHolder.value.leanAngleDeg.toFloat() }
+            .collectLatest { target ->
+                animatedLean.animateTo(
+                    target,
+                    spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow)
+                )
+            }
+    }
+    LaunchedEffect(telemetryStateHolder) {
+        snapshotFlow { telemetryStateHolder.value.currentSpeedKmh.toFloat() }
+            .collectLatest { target ->
+                animatedSpeed.animateTo(
+                    target,
+                    spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow)
+                )
+            }
+    }
+    LaunchedEffect(telemetryStateHolder) {
+        snapshotFlow { telemetryStateHolder.value.longitudinalG.toFloat() }
+            .collectLatest { target ->
+                animatedLongG.animateTo(
+                    target,
+                    spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow)
+                )
+            }
+    }
+    LaunchedEffect(telemetryStateHolder) {
+        snapshotFlow { telemetryStateHolder.value.lateralG.toFloat() }
+            .collectLatest { target ->
+                animatedLatG.animateTo(
+                    target,
+                    spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow)
+                )
+            }
+    }
 
     when (layoutMode) {
         CockpitLayoutMode.APEX_R -> {
             ApexRLayout(
-                telemetryState = telemetryState,
-                leanAngleProvider = { animatedLeanAngleState.value },
-                speedKmhProvider = { animatedSpeedState.value },
+                telemetryStateHolder = telemetryStateHolder,
+                leanAngleProvider = { animatedLean.value },
+                speedKmhProvider = { animatedSpeed.value },
                 speedUnit = speedUnit,
-                onResetPeaks = onResetPeaks
+                onResetPeaks = callbacks.onResetPeaks
             )
         }
         CockpitLayoutMode.CIRCUIT -> {
             CircuitLayout(
-                telemetryState = telemetryState,
-                longitudinalGProvider = { animatedLongitudinalGState.value.toDouble() },
-                lateralGProvider = { animatedLateralGState.value.toDouble() }
+                telemetryStateHolder = telemetryStateHolder,
+                longitudinalGProvider = { animatedLongG.value.toDouble() },
+                lateralGProvider = { animatedLatG.value.toDouble() }
             )
         }
         CockpitLayoutMode.LAB -> {
-            LabLayout(telemetryState = telemetryState)
+            LabLayout(telemetryStateHolder = telemetryStateHolder)
         }
         CockpitLayoutMode.OBD_DASH -> {
-            ObdRaceDashLayout(
-                telemetryState = telemetryState,
+            ObdRaceDashStageHost(
+                telemetryStateHolder = telemetryStateHolder,
                 bleState = bleState,
                 speedUnit = speedUnit,
                 isLandscape = false,
-                onOpenDiagnostics = onOpenDiagnostics
+                onOpenDiagnostics = callbacks.onOpenDiagnostics
             )
         }
     }
@@ -693,31 +766,52 @@ private fun CockpitLandscapeStage(
     bleState: BleTelemetrySnapshot,
     layoutMode: CockpitLayoutMode,
     speedUnit: SpeedUnit,
-    onResetPeaks: () -> Unit,
-    onOpenDiagnostics: () -> Unit,
+    uiFrozen: Boolean,
+    callbacks: CockpitStageCallbacks,
     controlsContent: @Composable () -> Unit
 ) {
-    val telemetryState by telemetryFlow.collectAsState()
-    val animatedLeanAngleState = animateFloatAsState(
-        targetValue = telemetryState.leanAngleDeg.toFloat(),
-        animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow),
-        label = "leanAngle"
-    )
-    val animatedSpeedState = animateFloatAsState(
-        targetValue = telemetryState.currentSpeedKmh.toFloat(),
-        animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow),
-        label = "speed"
-    )
-    val animatedLongitudinalGState = animateFloatAsState(
-        targetValue = telemetryState.longitudinalG.toFloat(),
-        animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow),
-        label = "longitudinalG"
-    )
-    val animatedLateralGState = animateFloatAsState(
-        targetValue = telemetryState.lateralG.toFloat(),
-        animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow),
-        label = "lateralG"
-    )
+    val telemetryStateHolder = telemetryFlow.collectAsStatePausable(uiFrozen)
+    val animatedLean = remember { Animatable(telemetryStateHolder.value.leanAngleDeg.toFloat()) }
+    val animatedSpeed = remember { Animatable(telemetryStateHolder.value.currentSpeedKmh.toFloat()) }
+    val animatedLongG = remember { Animatable(telemetryStateHolder.value.longitudinalG.toFloat()) }
+    val animatedLatG = remember { Animatable(telemetryStateHolder.value.lateralG.toFloat()) }
+
+    LaunchedEffect(telemetryStateHolder) {
+        snapshotFlow { telemetryStateHolder.value.leanAngleDeg.toFloat() }
+            .collectLatest { target ->
+                animatedLean.animateTo(
+                    target,
+                    spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow)
+                )
+            }
+    }
+    LaunchedEffect(telemetryStateHolder) {
+        snapshotFlow { telemetryStateHolder.value.currentSpeedKmh.toFloat() }
+            .collectLatest { target ->
+                animatedSpeed.animateTo(
+                    target,
+                    spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow)
+                )
+            }
+    }
+    LaunchedEffect(telemetryStateHolder) {
+        snapshotFlow { telemetryStateHolder.value.longitudinalG.toFloat() }
+            .collectLatest { target ->
+                animatedLongG.animateTo(
+                    target,
+                    spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow)
+                )
+            }
+    }
+    LaunchedEffect(telemetryStateHolder) {
+        snapshotFlow { telemetryStateHolder.value.lateralG.toFloat() }
+            .collectLatest { target ->
+                animatedLatG.animateTo(
+                    target,
+                    spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow)
+                )
+            }
+    }
 
     Row(
         modifier = Modifier.fillMaxSize(),
@@ -726,7 +820,7 @@ private fun CockpitLandscapeStage(
     ) {
         when (layoutMode) {
             CockpitLayoutMode.APEX_R -> {
-                // Left: Responsive Lean Gauge + dedicated peak & glove-friendly Reset row below
+                // Left: Responsive Lean Gauge + dedicated peak & glove-friendly Reset pill below
                 Column(
                     modifier = Modifier
                         .weight(1f)
@@ -742,33 +836,18 @@ private fun CockpitLandscapeStage(
                         val gaugeSize = minOf(maxWidth, maxHeight).coerceIn(110.dp, 190.dp)
                         Box(modifier = Modifier.size(gaugeSize)) {
                             LeanAngleGauge(
-                                leanAngleProvider = { animatedLeanAngleState.value },
-                                peakLeftProvider = { telemetryState.peakLeanLeftDeg },
-                                peakRightProvider = { telemetryState.peakLeanRightDeg }
+                                leanAngleProvider = { animatedLean.value },
+                                peakLeftProvider = { telemetryStateHolder.value.peakLeanLeftDeg },
+                                peakRightProvider = { telemetryStateHolder.value.peakLeanRightDeg }
                             )
                         }
                     }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            text = LeanAngleFilterPolicy.formatPeakPair(
-                                telemetryState.peakLeanLeftDeg,
-                                telemetryState.peakLeanRightDeg
-                            ),
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
-                            color = Color.LightGray,
-                            maxLines = 1
-                        )
-                        TextButton(
-                            onClick = onResetPeaks,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 44.dp)
-                        ) {
-                            Text(tr("Reset", "Nulovať", "รีเซ็ต"), fontSize = 11.sp, maxLines = 1)
-                        }
+                        PeakPairLabel(telemetryStateHolder = telemetryStateHolder)
+                        GloveResetPillButton(onClick = callbacks.onResetPeaks)
                     }
                 }
 
@@ -781,7 +860,7 @@ private fun CockpitLandscapeStage(
                     verticalArrangement = Arrangement.Center
                 ) {
                     DigitalSpeedReadout(
-                        speedKmhProvider = { animatedSpeedState.value },
+                        speedKmhProvider = { animatedSpeed.value },
                         speedUnit = speedUnit,
                         stacked = true
                     )
@@ -790,14 +869,19 @@ private fun CockpitLandscapeStage(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        MetricCard(
+                        DerivedMetricCard(
                             label = tr("Avg Speed", "Priem. rýchlosť", "ความเร็วเฉลี่ย"),
-                            value = UnitFormatter.formatSpeed(telemetryState.averageSpeedKmh, speedUnit),
+                            valueProvider = {
+                                UnitFormatter.formatSpeed(telemetryStateHolder.value.averageSpeedKmh, speedUnit)
+                            },
                             modifier = Modifier.weight(1f).height(52.dp)
                         )
-                        MetricCard(
+                        DerivedMetricCard(
                             label = tr("Corners", "Zákruty", "ทางโค้ง"),
-                            value = "${telemetryState.leftCorners}L | ${telemetryState.rightCorners}R",
+                            valueProvider = {
+                                val s = telemetryStateHolder.value
+                                "${s.leftCorners}L | ${s.rightCorners}R"
+                            },
                             modifier = Modifier.weight(1f).height(52.dp)
                         )
                     }
@@ -820,10 +904,10 @@ private fun CockpitLandscapeStage(
                         val gSize = minOf(maxWidth, maxHeight).coerceIn(85.dp, 140.dp)
                         Box(modifier = Modifier.size(gSize)) {
                             GForceGauge(
-                                sampleLongitudinalG = telemetryState.longitudinalG,
-                                sampleLateralG = telemetryState.lateralG,
-                                longitudinalGProvider = { animatedLongitudinalGState.value.toDouble() },
-                                lateralGProvider = { animatedLateralGState.value.toDouble() }
+                                rawLongitudinalGProvider = { telemetryStateHolder.value.longitudinalG },
+                                rawLateralGProvider = { telemetryStateHolder.value.lateralG },
+                                longitudinalGProvider = { animatedLongG.value.toDouble() },
+                                lateralGProvider = { animatedLatG.value.toDouble() }
                             )
                         }
                     }
@@ -839,9 +923,9 @@ private fun CockpitLandscapeStage(
                     contentAlignment = Alignment.Center
                 ) {
                     CircuitLayout(
-                        telemetryState = telemetryState,
-                        longitudinalGProvider = { animatedLongitudinalGState.value.toDouble() },
-                        lateralGProvider = { animatedLateralGState.value.toDouble() }
+                        telemetryStateHolder = telemetryStateHolder,
+                        longitudinalGProvider = { animatedLongG.value.toDouble() },
+                        lateralGProvider = { animatedLatG.value.toDouble() }
                     )
                 }
 
@@ -863,7 +947,7 @@ private fun CockpitLandscapeStage(
                         .fillMaxHeight(),
                     contentAlignment = Alignment.Center
                 ) {
-                    LabLayout(telemetryState = telemetryState)
+                    LabLayout(telemetryStateHolder = telemetryStateHolder)
                 }
 
                 Column(
@@ -884,12 +968,12 @@ private fun CockpitLandscapeStage(
                         .fillMaxHeight(),
                     contentAlignment = Alignment.Center
                 ) {
-                    ObdRaceDashLayout(
-                        telemetryState = telemetryState,
+                    ObdRaceDashStageHost(
+                        telemetryStateHolder = telemetryStateHolder,
                         bleState = bleState,
                         speedUnit = speedUnit,
                         isLandscape = true,
-                        onOpenDiagnostics = onOpenDiagnostics
+                        onOpenDiagnostics = callbacks.onOpenDiagnostics
                     )
                 }
 
@@ -905,6 +989,77 @@ private fun CockpitLandscapeStage(
             }
         }
     }
+}
+
+@Composable
+private fun ObdRaceDashStageHost(
+    telemetryStateHolder: State<LiveTelemetryState>,
+    bleState: BleTelemetrySnapshot,
+    speedUnit: SpeedUnit,
+    isLandscape: Boolean,
+    onOpenDiagnostics: () -> Unit
+) {
+    ObdRaceDashLayout(
+        telemetryState = telemetryStateHolder.value,
+        bleState = bleState,
+        speedUnit = speedUnit,
+        isLandscape = isLandscape,
+        onOpenDiagnostics = onOpenDiagnostics
+    )
+}
+
+@Composable
+private fun PeakPairLabel(telemetryStateHolder: State<LiveTelemetryState>) {
+    val text by remember(telemetryStateHolder) {
+        derivedStateOf {
+            LeanAngleFilterPolicy.formatPeakPair(
+                telemetryStateHolder.value.peakLeanLeftDeg,
+                telemetryStateHolder.value.peakLeanRightDeg
+            )
+        }
+    }
+    Text(
+        text = text,
+        fontSize = 12.sp,
+        fontFamily = FontFamily.Monospace,
+        fontWeight = FontWeight.Bold,
+        color = Color.White,
+        maxLines = 1
+    )
+}
+
+@Composable
+private fun GloveResetPillButton(onClick: () -> Unit) {
+    OutlinedButton(
+        onClick = onClick,
+        shape = RoundedCornerShape(50),
+        border = BorderStroke(1.5.dp, Color(0xFFFFD100)),
+        colors = ButtonDefaults.outlinedButtonColors(
+            containerColor = Color(0xFF1A202B),
+            contentColor = Color.White
+        ),
+        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 0.dp),
+        modifier = Modifier
+            .heightIn(min = 94.dp)
+            .widthIn(min = 96.dp)
+    ) {
+        Text(
+            text = tr("Reset", "Nulovať", "รีเซ็ต"),
+            fontSize = 14.sp,
+            fontWeight = FontWeight.ExtraBold,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+private fun DerivedMetricCard(
+    label: String,
+    valueProvider: () -> String,
+    modifier: Modifier = Modifier
+) {
+    val value by remember(valueProvider) { derivedStateOf(valueProvider) }
+    MetricCard(label = label, value = value, modifier = modifier)
 }
 
 @Composable
@@ -1021,11 +1176,11 @@ private fun LandscapeActionControls(
     onCalibrateZero: () -> Unit
 ) {
     val btnModifier = if (isDvrLandscape) {
-        Modifier.heightIn(min = 76.dp).widthIn(min = 88.dp)
+        Modifier.heightIn(min = 92.dp).widthIn(min = 88.dp)
     } else {
         Modifier.heightIn(min = 44.dp)
     }
-    val btnFontSize = if (isDvrLandscape) 13.sp else 11.sp
+    val btnFontSize = if (isDvrLandscape) 14.sp else 11.sp
     Row(
         horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically
@@ -1432,19 +1587,22 @@ fun MetricCard(
 
 @Composable
 fun GForceGauge(
-    sampleLongitudinalG: Double,
-    sampleLateralG: Double,
+    rawLongitudinalGProvider: () -> Double,
+    rawLateralGProvider: () -> Double,
     longitudinalGProvider: () -> Double,
     lateralGProvider: () -> Double
 ) {
-    // Ring buffer for comet trail (10Hz samples)
+    // Ring buffer for comet trail (10Hz samples); read inside onDrawBehind so outer scope stays idle
     val trailPoints = remember { mutableStateListOf<Pair<Double, Double>>() }
 
-    LaunchedEffect(sampleLongitudinalG, sampleLateralG) {
-        trailPoints.add(Pair(sampleLongitudinalG, sampleLateralG))
-        if (trailPoints.size > 30) {
-            trailPoints.removeAt(0)
-        }
+    LaunchedEffect(rawLongitudinalGProvider, rawLateralGProvider) {
+        snapshotFlow { rawLongitudinalGProvider() to rawLateralGProvider() }
+            .collect { sample ->
+                trailPoints.add(sample)
+                if (trailPoints.size > 30) {
+                    trailPoints.removeAt(0)
+                }
+            }
     }
 
     Spacer(
@@ -1515,7 +1673,7 @@ fun GForceGauge(
 
 @Composable
 fun ApexRLayout(
-    telemetryState: LiveTelemetryState,
+    telemetryStateHolder: State<LiveTelemetryState>,
     leanAngleProvider: () -> Float,
     speedKmhProvider: () -> Float,
     speedUnit: SpeedUnit,
@@ -1537,8 +1695,8 @@ fun ApexRLayout(
             Box(modifier = Modifier.size(gaugeSize)) {
                 LeanAngleGauge(
                     leanAngleProvider = leanAngleProvider,
-                    peakLeftProvider = { telemetryState.peakLeanLeftDeg },
-                    peakRightProvider = { telemetryState.peakLeanRightDeg }
+                    peakLeftProvider = { telemetryStateHolder.value.peakLeanLeftDeg },
+                    peakRightProvider = { telemetryStateHolder.value.peakLeanRightDeg }
                 )
             }
         }
@@ -1550,42 +1708,30 @@ fun ApexRLayout(
             stacked = false
         )
 
-        // Peak lean + glove-friendly Reset button row
+        // Peak lean + glove-friendly Reset pill button row
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text(
-                text = LeanAngleFilterPolicy.formatPeakPair(
-                    telemetryState.peakLeanLeftDeg,
-                    telemetryState.peakLeanRightDeg
-                ),
-                fontSize = 12.sp,
-                fontFamily = FontFamily.Monospace,
-                color = Color.LightGray,
-                maxLines = 1
-            )
-            TextButton(
-                onClick = onResetPeaks,
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 44.dp)
-            ) {
-                Text(tr("Reset", "Nulovať", "รีเซ็ต"), fontSize = 12.sp, maxLines = 1)
-            }
+            PeakPairLabel(telemetryStateHolder = telemetryStateHolder)
+            GloveResetPillButton(onClick = onResetPeaks)
         }
 
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            MetricCard(
+            DerivedMetricCard(
                 label = tr("Avg Speed", "Priem. rýchlosť", "ความเร็วเฉลี่ย"),
-                value = UnitFormatter.formatSpeed(telemetryState.averageSpeedKmh, speedUnit),
+                valueProvider = { UnitFormatter.formatSpeed(telemetryStateHolder.value.averageSpeedKmh, speedUnit) },
                 modifier = Modifier.weight(1f).height(58.dp)
             )
-            MetricCard(
+            DerivedMetricCard(
                 label = tr("Corners", "Zákruty", "ทางโค้ง"),
-                value = "${telemetryState.leftCorners}L | ${telemetryState.rightCorners}R",
+                valueProvider = {
+                    val s = telemetryStateHolder.value
+                    "${s.leftCorners}L | ${s.rightCorners}R"
+                },
                 modifier = Modifier.weight(1f).height(58.dp)
             )
         }
@@ -1594,7 +1740,7 @@ fun ApexRLayout(
 
 @Composable
 fun CircuitLayout(
-    telemetryState: LiveTelemetryState,
+    telemetryStateHolder: State<LiveTelemetryState>,
     longitudinalGProvider: () -> Double,
     lateralGProvider: () -> Double
 ) {
@@ -1612,8 +1758,8 @@ fun CircuitLayout(
             val gaugeSize = minOf(maxWidth, maxHeight).coerceIn(120.dp, 190.dp)
             Box(modifier = Modifier.size(gaugeSize)) {
                 GForceGauge(
-                    sampleLongitudinalG = telemetryState.longitudinalG,
-                    sampleLateralG = telemetryState.lateralG,
+                    rawLongitudinalGProvider = { telemetryStateHolder.value.longitudinalG },
+                    rawLateralGProvider = { telemetryStateHolder.value.lateralG },
                     longitudinalGProvider = longitudinalGProvider,
                     lateralGProvider = lateralGProvider
                 )
@@ -1624,19 +1770,22 @@ fun CircuitLayout(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            MetricCard(
+            DerivedMetricCard(
                 label = tr("Timer", "Časovač", "จับเวลา"),
-                value = formatDuration(telemetryState.durationSeconds),
+                valueProvider = { formatDuration(telemetryStateHolder.value.durationSeconds) },
                 modifier = Modifier.weight(1f).height(60.dp)
             )
-            MetricCard(
+            DerivedMetricCard(
                 label = tr("Turn-In °/s", "Nájazd °/s", "อัตราเอียง °/s"),
-                value = "${telemetryState.peakRollRateDegPerSec.toInt()} °/s",
+                valueProvider = { "${telemetryStateHolder.value.peakRollRateDegPerSec.toInt()} °/s" },
                 modifier = Modifier.weight(1f).height(60.dp)
             )
-            MetricCard(
+            DerivedMetricCard(
                 label = tr("Corner Score", "Skóre zákruty", "คะแนนเข้าโค้ง"),
-                value = if (telemetryState.lastCornerScore > 0) "${telemetryState.lastCornerScore.toInt()} / 100" else "—",
+                valueProvider = {
+                    val score = telemetryStateHolder.value.lastCornerScore
+                    if (score > 0) "${score.toInt()} / 100" else "—"
+                },
                 modifier = Modifier.weight(1f).height(60.dp)
             )
         }
@@ -1652,22 +1801,27 @@ fun formatDuration(seconds: Long): String {
 
 @Composable
 fun LabLayout(
-    telemetryState: LiveTelemetryState
+    telemetryStateHolder: State<LiveTelemetryState>
 ) {
-    // Ring buffers for sparklines
+    // Ring buffers for sparklines; mutated via snapshotFlow and read inside onDrawBehind
     val leanHistory = remember { mutableStateListOf<Float>() }
     val longGHistory = remember { mutableStateListOf<Float>() }
     val latGHistory = remember { mutableStateListOf<Float>() }
 
-    LaunchedEffect(telemetryState.leanAngleDeg, telemetryState.longitudinalG, telemetryState.lateralG) {
-        leanHistory.add(telemetryState.leanAngleDeg.toFloat())
-        longGHistory.add(telemetryState.longitudinalG.toFloat())
-        latGHistory.add(telemetryState.lateralG.toFloat())
+    LaunchedEffect(telemetryStateHolder) {
+        snapshotFlow {
+            val s = telemetryStateHolder.value
+            Triple(s.leanAngleDeg.toFloat(), s.longitudinalG.toFloat(), s.lateralG.toFloat())
+        }.collect { (lean, longG, latG) ->
+            leanHistory.add(lean)
+            longGHistory.add(longG)
+            latGHistory.add(latG)
 
-        val maxPoints = 100
-        if (leanHistory.size > maxPoints) leanHistory.removeAt(0)
-        if (longGHistory.size > maxPoints) longGHistory.removeAt(0)
-        if (latGHistory.size > maxPoints) latGHistory.removeAt(0)
+            val maxPoints = 100
+            if (leanHistory.size > maxPoints) leanHistory.removeAt(0)
+            if (longGHistory.size > maxPoints) longGHistory.removeAt(0)
+            if (latGHistory.size > maxPoints) latGHistory.removeAt(0)
+        }
     }
 
     Column(

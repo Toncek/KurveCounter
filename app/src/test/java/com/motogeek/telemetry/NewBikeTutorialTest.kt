@@ -259,6 +259,11 @@ class NewBikeTutorialTest {
         override fun getActiveSavedWaypointsFlow(): Flow<List<SavedWaypointEntity>> = flowOf(emptyList())
         override suspend fun getActiveSavedWaypointsList(): List<SavedWaypointEntity> = emptyList()
         override suspend fun softDeleteSavedWaypoint(waypointId: String, updatedAtMs: Long) {}
+        override suspend fun upsertDvrDriveUploadSession(session: DvrDriveUploadSessionEntity) {}
+        override suspend fun getDvrDriveUploadSession(localPath: String): DvrDriveUploadSessionEntity? = null
+        override suspend fun updateDvrDriveUploadSessionOffset(localPath: String, confirmedOffset: Long) {}
+        override suspend fun deleteDvrDriveUploadSession(localPath: String) {}
+        override suspend fun deleteExpiredDvrDriveUploadSessions(cutoffEpochMs: Long) {}
     }
 
     private fun createCoordinator(

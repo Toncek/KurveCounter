@@ -258,4 +258,20 @@ interface MotoGeekDao {
 
     @Query("UPDATE saved_waypoints SET isDeleted = 1, updatedAtEpochMs = :updatedAtMs WHERE waypointId = :waypointId")
     suspend fun softDeleteSavedWaypoint(waypointId: String, updatedAtMs: Long)
+
+    // --- DVR Drive Resumable Upload Sessions ---
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertDvrDriveUploadSession(session: DvrDriveUploadSessionEntity)
+
+    @Query("SELECT * FROM dvr_drive_upload_sessions WHERE localPath = :localPath LIMIT 1")
+    suspend fun getDvrDriveUploadSession(localPath: String): DvrDriveUploadSessionEntity?
+
+    @Query("UPDATE dvr_drive_upload_sessions SET confirmedOffset = :confirmedOffset WHERE localPath = :localPath")
+    suspend fun updateDvrDriveUploadSessionOffset(localPath: String, confirmedOffset: Long)
+
+    @Query("DELETE FROM dvr_drive_upload_sessions WHERE localPath = :localPath")
+    suspend fun deleteDvrDriveUploadSession(localPath: String)
+
+    @Query("DELETE FROM dvr_drive_upload_sessions WHERE createdAtMs < :cutoffEpochMs")
+    suspend fun deleteExpiredDvrDriveUploadSessions(cutoffEpochMs: Long)
 }

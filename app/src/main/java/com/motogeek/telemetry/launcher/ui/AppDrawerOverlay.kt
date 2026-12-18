@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -42,6 +43,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -69,7 +71,9 @@ import com.motogeek.telemetry.domain.sync.DriveSyncPhase
 import com.motogeek.telemetry.domain.sync.DriveSyncScheduler
 import com.motogeek.telemetry.launcher.DvrBrightnessPolicy
 import com.motogeek.telemetry.launcher.DvrBrightnessPreset
+import com.motogeek.telemetry.launcher.DvrDriveVideoOffloader
 import com.motogeek.telemetry.launcher.DvrHomeLayoutPolicy
+import com.motogeek.telemetry.launcher.DvrMapThemeMode
 import com.motogeek.telemetry.launcher.DvrSoundEffectManager
 import com.motogeek.telemetry.launcher.DvrStoragePolicy
 import com.motogeek.telemetry.launcher.DvrWifiPitStopScheduler
@@ -79,6 +83,7 @@ import com.motogeek.telemetry.launcher.OemDvrBridge
 import com.motogeek.telemetry.launcher.OemSystemBridge
 import com.motogeek.telemetry.launcher.OemTelemetryState
 import com.motogeek.telemetry.launcher.SdHealthLevel
+import com.motogeek.telemetry.launcher.ThermalTier
 import com.motogeek.telemetry.service.DistanceUnit
 import com.motogeek.telemetry.service.NetworkPolicyGuard
 import com.motogeek.telemetry.service.TelemetryPreferences
@@ -86,6 +91,7 @@ import com.motogeek.telemetry.service.UnitFormatter
 import com.motogeek.telemetry.worker.AutoWifiOfflineSyncScheduler
 import java.util.Locale
 
+@Immutable
 private data class KurveShortcut(
     val label: String,
     val route: String? = null,
@@ -93,6 +99,7 @@ private data class KurveShortcut(
     val isCloudSync: Boolean = false,
     val isClipManager: Boolean = false,
     val isBrightnessPreset: Boolean = false,
+    val isMapTheme: Boolean = false,
     val isHomeLayout: Boolean = false,
     val isTpmsSwap: Boolean = false,
     val isAutoSavePr: Boolean = false,
@@ -112,6 +119,7 @@ fun AppDrawerOverlay(
     savedRoutes: List<PlannedRouteEntity> = emptyList(),
     onStartSavedRoute: ((PlannedRouteEntity) -> Unit)? = null,
     onOpenClipManager: (() -> Unit)? = null,
+    onOpenObd: (() -> Unit)? = null,
     onReplayIntro: (() -> Unit)? = null,
     oemState: OemTelemetryState? = null,
     isMediaListenerConnected: Boolean = false
@@ -124,6 +132,9 @@ fun AppDrawerOverlay(
     val telemetryPrefs = remember(context) { TelemetryPreferences(context) }
     var brightnessPreset by remember {
         mutableStateOf(DvrBrightnessPolicy.fromCode(telemetryPrefs.dvrBrightnessPreset))
+    }
+    var mapThemeMode by remember {
+        mutableStateOf(DvrMapThemeMode.fromStorage(telemetryPrefs.dvrMapThemeMode))
     }
     var layoutMode by remember {
         mutableStateOf(DvrHomeLayoutPolicy.fromCode(telemetryPrefs.dvrHomeLayoutMode))
@@ -142,6 +153,7 @@ fun AppDrawerOverlay(
     }
     val syncStatus by DriveSyncScheduler.status.collectAsState()
     val pitStopStatus by DvrWifiPitStopScheduler.status.collectAsState()
+    val driveStatus by DvrDriveVideoOffloader.status.collectAsState()
     val signedInAccount = remember(syncStatus) {
         GoogleAuthManager(context).getSignedInAccount()
     }
@@ -180,6 +192,7 @@ fun AppDrawerOverlay(
         isRiding,
         cloudSyncLabel,
         brightnessPreset,
+        mapThemeMode,
         layoutMode,
         tpmsSwapped,
         autoSavePr,
@@ -192,6 +205,7 @@ fun AppDrawerOverlay(
             KurveShortcut("DVR Clips", isClipManager = true),
             KurveShortcut("Auto-Save PR: ${if (autoSavePr) "ON" else "OFF"}", isAutoSavePr = true),
             KurveShortcut(brightnessPreset.label, isBrightnessPreset = true),
+            KurveShortcut("Map: ${mapThemeMode.label}", isMapTheme = true),
             KurveShortcut("Layout: ${layoutMode.shortLabel}", isHomeLayout = true),
             KurveShortcut("TPMS: ${if (tpmsSwapped) "F4/R2" else "F2/R4"}", isTpmsSwap = true),
             KurveShortcut(
@@ -223,19 +237,19 @@ fun AppDrawerOverlay(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .fillMaxSize()
-                    .alpha(0.30f)
+                    .alpha(0.18f)
             )
         }
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = mm.h(2.0f), vertical = mm.v(1.5f)),
-            verticalArrangement = Arrangement.spacedBy(mm.v(1.2f))
+                .padding(horizontal = mm.h(2.0f), vertical = mm.v(1.2f)),
+            verticalArrangement = Arrangement.spacedBy(mm.v(1.0f))
         ) {
-        // Top action bar: Search + [WI-FI SYNC] + [SECURITY] + [CLOSE]
+        // Top action bar: Search + [SNAP] + [OBD] + [WI-FI SYNC] + [SECURITY] + [CLOSE]
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(mm.h(1.2f)),
+            horizontalArrangement = Arrangement.spacedBy(mm.h(1.0f)),
             verticalAlignment = Alignment.CenterVertically
         ) {
             OutlinedTextField(
@@ -243,7 +257,7 @@ fun AppDrawerOverlay(
                 onValueChange = { searchQuery = it },
                 modifier = Modifier.weight(1f),
                 singleLine = true,
-                placeholder = { Text("Search apps...", color = Color(0xFF8C96A6), fontSize = 14.sp) },
+                placeholder = { Text("Search apps...", color = Color(0xFFC2CCD9), fontSize = 14.sp) },
                 leadingIcon = {
                     Icon(Icons.Default.Search, contentDescription = null, tint = Color(0xFF12B5CB))
                 },
@@ -260,15 +274,43 @@ fun AppDrawerOverlay(
                     focusedContainerColor = cardBg,
                     unfocusedContainerColor = cardBg,
                     focusedBorderColor = Color(0xFF12B5CB),
-                    unfocusedBorderColor = Color(0xFF2B3442)
+                    unfocusedBorderColor = Color(0xFF3E4B5E)
                 ),
                 shape = RoundedCornerShape(mm.v(1.5f))
             )
 
             OverlayActionButton(
+                label = "SNAP",
+                container = Color(0xFF1A202B),
+                borderColor = Color(0xFFFFD100),
+                textColor = Color(0xFFFFD100),
+                modifier = Modifier.widthIn(min = 96.dp).height(92.dp),
+                onClick = {
+                    OemDvrBridge.takeSnapshot(context)
+                    Toast.makeText(context, "Photo snapped ✓", Toast.LENGTH_SHORT).show()
+                }
+            )
+
+            OverlayActionButton(
+                label = "OBD",
+                container = Color(0xFF1A202B),
+                borderColor = Color(0xFF12B5CB),
+                textColor = Color(0xFF12B5CB),
+                modifier = Modifier.widthIn(min = 96.dp).height(92.dp),
+                onClick = {
+                    if (onOpenObd != null) {
+                        onOpenObd()
+                    } else {
+                        onDismiss()
+                        onNavigateRoute("cockpit")
+                    }
+                }
+            )
+
+            OverlayActionButton(
                 label = if (pitStopStatus.running) "SYNCING..." else "WI-FI SYNC",
                 container = Color(0xFFFFD100),
-                modifier = Modifier.height(86.dp),
+                modifier = Modifier.widthIn(min = 108.dp).height(92.dp),
                 onClick = {
                     DvrWifiPitStopScheduler.enqueueNow(context, force = true)
                     AutoWifiOfflineSyncScheduler.enqueueImmediateIfOnWifi(context, force = true)
@@ -291,7 +333,8 @@ fun AppDrawerOverlay(
             OverlayActionButton(
                 label = "SECURITY",
                 container = Color(0xFF2B3442),
-                modifier = Modifier.height(86.dp),
+                borderColor = Color(0xFF536278),
+                modifier = Modifier.widthIn(min = 102.dp).height(92.dp),
                 onClick = {
                     runCatching {
                         context.startActivity(
@@ -304,9 +347,48 @@ fun AppDrawerOverlay(
             OverlayActionButton(
                 label = "CLOSE",
                 container = Color(0xFFD93025),
-                modifier = Modifier.widthIn(min = 84.dp).height(86.dp),
+                modifier = Modifier.widthIn(min = 96.dp).height(92.dp),
                 onClick = onDismiss
             )
+        }
+
+        if (driveStatus.storageQuotaExceeded) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(mm.v(1.4f)))
+                    .background(Color(0xFF2B0E0E))
+                    .border(2.dp, Color(0xFFD93025), RoundedCornerShape(mm.v(1.4f)))
+                    .then(
+                        if (onOpenClipManager != null) Modifier.clickable(onClick = onOpenClipManager)
+                        else Modifier
+                    )
+                    .padding(horizontal = mm.h(1.6f), vertical = mm.v(0.9f)),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "DRIVE QUOTA FULL",
+                    color = Color.Black,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Black,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(Color(0xFFFFD100))
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                )
+                Text(
+                    text = driveStatus.storageQuotaAlert
+                        ?: "Google Drive storage quota exceeded — local SD clips preserved. Free Drive space before retrying.",
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            }
         }
 
         // KurveCounter shortcut chips
@@ -326,26 +408,31 @@ fun AppDrawerOverlay(
                     shortcut.isBrightnessPreset -> when (brightnessPreset) {
                         DvrBrightnessPreset.SUN -> Color(0xFFFFD100)
                         DvrBrightnessPreset.NIGHT -> Color(0xFF12B5CB)
-                        DvrBrightnessPreset.AUTO -> Color(0xFF5F6368)
+                        DvrBrightnessPreset.AUTO -> Color(0xFF7B8799)
+                    }
+                    shortcut.isMapTheme -> when (mapThemeMode) {
+                        DvrMapThemeMode.DAY -> Color(0xFFFFD100)
+                        DvrMapThemeMode.NIGHT -> Color(0xFF12B5CB)
+                        DvrMapThemeMode.AUTO -> Color(0xFF34A853)
                     }
                     shortcut.isHomeLayout -> Color(0xFFFFD100)
                     shortcut.isTpmsSwap -> if (tpmsSwapped) Color(0xFFFFD100) else Color(0xFF12B5CB)
-                    shortcut.isAutoSavePr -> if (autoSavePr) Color(0xFFFFD100) else Color(0xFF2B3442)
-                    shortcut.isHomeWifi -> if (homeWifiSsid.isNotBlank()) Color(0xFF1E8E3E) else Color(0xFF2B3442)
+                    shortcut.isAutoSavePr -> if (autoSavePr) Color(0xFFFFD100) else Color(0xFF3E4B5E)
+                    shortcut.isHomeWifi -> if (homeWifiSsid.isNotBlank()) Color(0xFF1E8E3E) else Color(0xFF3E4B5E)
                     shortcut.isReplayIntro -> Color(0xFFFFD100)
                     shortcut.isCloudSync && syncStatus.phase == DriveSyncPhase.SYNCED -> Color(0xFF1E8E3E)
                     shortcut.isCloudSync && (syncStatus.phase == DriveSyncPhase.NEEDS_PERMISSION ||
                         syncStatus.phase == DriveSyncPhase.ACCOUNT_MISMATCH) -> Color(0xFFFCC934)
                     shortcut.isCloudSync -> Color(0xFF1A73E8)
-                    else -> Color(0xFF2B3442)
+                    else -> Color(0xFF3E4B5E)
                 }
                 Box(
                     modifier = Modifier
-                        .height(84.dp)
-                        .widthIn(min = 84.dp)
+                        .height(92.dp)
+                        .widthIn(min = 88.dp)
                         .clip(RoundedCornerShape(mm.v(1.5f)))
                         .background(chipColor)
-                        .border(1.dp, borderColor, RoundedCornerShape(mm.v(1.5f)))
+                        .border(1.5.dp, borderColor, RoundedCornerShape(mm.v(1.5f)))
                         .clickable {
                             when {
                                 shortcut.isRideToggle -> onToggleRide()
@@ -362,6 +449,16 @@ fun AppDrawerOverlay(
                                     telemetryPrefs.dvrBrightnessPreset = next.code
                                     brightnessPreset = next
                                     Toast.makeText(context, next.label, Toast.LENGTH_SHORT).show()
+                                }
+                                shortcut.isMapTheme -> {
+                                    val next = when (mapThemeMode) {
+                                        DvrMapThemeMode.AUTO -> DvrMapThemeMode.DAY
+                                        DvrMapThemeMode.DAY -> DvrMapThemeMode.NIGHT
+                                        DvrMapThemeMode.NIGHT -> DvrMapThemeMode.AUTO
+                                    }
+                                    telemetryPrefs.dvrMapThemeMode = next.storageValue
+                                    mapThemeMode = next
+                                    Toast.makeText(context, "Map: ${next.label}", Toast.LENGTH_SHORT).show()
                                 }
                                 shortcut.isHomeLayout -> {
                                     val next = DvrHomeLayoutPolicy.next(layoutMode)
@@ -451,6 +548,7 @@ fun AppDrawerOverlay(
         }
         val dvrRecording = oemState?.dvrRecording == true
         val socTempC = oemState?.socTempC
+        val thermalTier = oemState?.thermalTier ?: ThermalTier.NORMAL
         val cpuHot = (oemState?.cpuTempStatus ?: 0) > 0
         val sdFreeGb = oemState?.sdFreeGb
         val sdHealth = DvrStoragePolicy.classifySdHealth(sdFreeGb)
@@ -479,13 +577,21 @@ fun AppDrawerOverlay(
                 }
             )
             HealthStripPill(
-                label = "BT MEDIA",
-                bgColor = if (isMediaListenerConnected) Color(0xFF1E8E3E) else Color(0xFF2B3442),
-                textColor = Color.White
+                label = if (isMediaListenerConnected) "BT MEDIA" else "MEDIA SYNC",
+                bgColor = if (isMediaListenerConnected) Color(0xFF1E8E3E) else Color(0xFFFFD100),
+                textColor = if (isMediaListenerConnected) Color.White else Color.Black,
+                onClick = {
+                    runCatching {
+                        context.startActivity(
+                            Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }
+                }
             )
             val (socBg, socText) = when {
-                cpuHot || (socTempC != null && socTempC >= 80) -> Color(0xFFD93025) to Color.White
-                socTempC != null && socTempC >= 70 -> Color(0xFFFFD100) to Color.Black
+                thermalTier == ThermalTier.HOT || cpuHot -> Color(0xFFD93025) to Color.White
+                thermalTier == ThermalTier.WARM -> Color(0xFFFFD100) to Color.Black
                 else -> Color(0xFF2B3442) to Color.White
             }
             HealthStripPill(
@@ -648,20 +754,24 @@ private fun OverlayActionButton(
     label: String,
     container: Color,
     modifier: Modifier = Modifier,
+    borderColor: Color? = null,
+    textColor: Color? = null,
     onClick: () -> Unit
 ) {
     val mm = rememberMmScaler()
+    val resolvedTextColor = textColor ?: if (container == Color(0xFFFFD100)) Color.Black else Color.White
     Button(
         onClick = onClick,
         modifier = modifier,
         shape = RoundedCornerShape(mm.v(1.5f)),
+        border = borderColor?.let { androidx.compose.foundation.BorderStroke(1.5.dp, it) },
         colors = ButtonDefaults.buttonColors(containerColor = container),
-        contentPadding = PaddingValues(horizontal = mm.h(2.0f), vertical = 0.dp)
+        contentPadding = PaddingValues(horizontal = mm.h(1.6f), vertical = 0.dp)
     ) {
         Text(
             text = label,
-            color = if (container == Color(0xFFFFD100)) Color.Black else Color.White,
-            fontSize = 13.sp,
+            color = resolvedTextColor,
+            fontSize = 14.sp,
             fontWeight = FontWeight.ExtraBold,
             maxLines = 1
         )

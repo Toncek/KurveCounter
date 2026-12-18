@@ -1,6 +1,8 @@
 package com.motogeek.telemetry.launcher
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DvrBrightnessPolicyTest {
@@ -155,5 +157,94 @@ class DvrBrightnessPolicyTest {
             hysteresis.resolveWindowBrightness(DvrBrightnessPreset.NIGHT, 5000f, 0, 60, nowMs = 5_000L),
             0.001f
         )
+    }
+
+    @Test
+    fun dvrMapThemeModeParsesStorageValuesSafely() {
+        assertEquals(DvrMapThemeMode.AUTO, DvrMapThemeMode.fromStorage(null))
+        assertEquals(DvrMapThemeMode.AUTO, DvrMapThemeMode.fromStorage("unknown"))
+        assertEquals(DvrMapThemeMode.AUTO, DvrMapThemeMode.fromStorage("auto"))
+        assertEquals(DvrMapThemeMode.DAY, DvrMapThemeMode.fromStorage(" day "))
+        assertEquals(DvrMapThemeMode.NIGHT, DvrMapThemeMode.fromStorage("NIGHT"))
+    }
+
+    @Test
+    fun mapDayNightSchmittTrigger120SecondSimulatedRideHasThreeCleanTransitionsAndZeroFalseSwitches() {
+        val trigger = MapDayNightSchmittTrigger(initialNight = false)
+        val transitions = mutableListOf<Pair<Int, Boolean>>()
+        var prevNight = trigger.isNightMap
+
+        // 120-second ride sampled at 1 Hz (t = 0..119s)
+        val rideLux = FloatArray(120) { sec ->
+            when (sec) {
+                in 0..19 -> 35_000f // Midday sun
+                in 20..29 -> when (sec % 5) { // Tree canopy flicker
+                    0 -> 600f
+                    1 -> 180f
+                    2 -> 900f
+                    3 -> 110f
+                    else -> 750f
+                }
+                in 30..31 -> 55f // 2s overpass shadow
+                in 32..35 -> 25_000f // Back in midday sun before tunnel
+                in 36..49 -> 8f // 14s tunnel
+                in 50..69 -> 2_500f // Overcast daylight after tunnel exit
+                in 70..74 -> 300f // Early dusk (within 120..450 deadband)
+                in 75..89 -> 80f // Sustained dusk (< 120 lux)
+                in 90..104 -> if (sec % 2 == 0) 320f else 15f // Oncoming 320 lux headlights at night
+                in 105..106 -> 550f // 2s fuel/charging station burst
+                else -> 12f // Night road
+            }
+        }
+
+        for (sec in rideLux.indices) {
+            val isNight = trigger.update(rideLux[sec], nowMs = sec * 1_000L)
+            if (isNight != prevNight) {
+                transitions += sec to isNight
+                prevNight = isNight
+            }
+        }
+
+        assertEquals(3, transitions.size)
+        // 1) Tunnel entry -> Night after 5s dwell (plus 2s median lag)
+        assertEquals(43 to true, transitions[0])
+        // 2) Tunnel exit to overcast -> Day after 3s dwell (plus 2s median lag)
+        assertEquals(55 to false, transitions[1])
+        // 3) Dusk -> Night after 5s dwell (plus 2s median lag)
+        assertEquals(82 to true, transitions[2])
+        assertTrue(trigger.isNightMap)
+    }
+
+    @Test
+    fun mapDayNightSchmittTriggerRespectsExactThresholdsAndIgnoresInvalidLux() {
+        val trigger = MapDayNightSchmittTrigger(initialNight = false)
+
+        // NaN and negative readings do not corrupt median or state
+        assertFalse(trigger.update(Float.NaN, 0L))
+        assertFalse(trigger.update(-10f, 1_000L))
+
+        // Exactly 120f does not enter night (must be < 120f)
+        for (i in 0..10) {
+            assertFalse(trigger.update(120f, 2_000L + i * 1_000L))
+        }
+
+        // Below 120f: first 2 samples keep 5-sample median at 120f; 3rd flips median < 120f and starts 5_000ms dwell
+        assertFalse(trigger.update(119.9f, 18_000L))
+        assertFalse(trigger.update(119.9f, 19_000L))
+        assertFalse(trigger.update(119.9f, 20_000L))
+        assertFalse(trigger.update(119.9f, 24_999L))
+        assertTrue(trigger.update(119.9f, 25_000L))
+
+        // Exactly 450f does not exit night (must be > 450f)
+        for (i in 0..10) {
+            assertTrue(trigger.update(450f, 30_000L + i * 1_000L))
+        }
+
+        // Above 450f: 3rd sample flips 5-sample median > 450f and starts 3_000ms dwell
+        assertTrue(trigger.update(450.1f, 48_000L))
+        assertTrue(trigger.update(450.1f, 49_000L))
+        assertTrue(trigger.update(450.1f, 50_000L))
+        assertTrue(trigger.update(450.1f, 52_999L))
+        assertFalse(trigger.update(450.1f, 53_000L))
     }
 }

@@ -53,17 +53,37 @@ class LeanAngleFilterPolicyTest {
         }
         assertEquals(0.0, tracker.peakLeftDeg, 0.001)
 
-        // 3. Low-G gyro-drift spike (38 deg at 0.10 g) sustained 500 ms must be rejected
-        assertFalse(LeanAngleFilterPolicy.isPlausiblePeakSample(38.0, 70.0, 0.10, "MOTO_ROAD"))
+        // 3. Upright-Z gyro-drift spike (38 deg while az_filt = 1.0 g, vertLatG = 0.0) sustained 500 ms must be rejected
+        assertFalse(
+            LeanAngleFilterPolicy.isPlausiblePeakSample(
+                absLeanDeg = 38.0,
+                speedKmh = 70.0,
+                absLateralG = 0.10,
+                profileCode = "MOTO_ROAD",
+                azFilt = 9.80665,
+                gEff = 9.80665,
+                verticalJerk = 0.0
+            )
+        )
         for (t in 3_000L..3_500L step 100L) {
-            tracker.recordSample(t, 38.0, 70.0, 0.10, "MOTO_ROAD")
+            tracker.recordSample(t, 38.0, 70.0, 0.10, "MOTO_ROAD", azFilt = 9.80665, gEff = 9.80665)
         }
         assertEquals(0.0, tracker.peakRightDeg, 0.001)
 
-        // 4. Genuine 36 deg left corner at 0.73 g sustained 450 ms must latch as 36.0 deg left
-        assertTrue(LeanAngleFilterPolicy.isPlausiblePeakSample(36.0, 75.0, 0.73, "MOTO_ROAD"))
+        // 4. Genuine 36 deg left corner at 1.24 g vertical-G sustained 450 ms must latch as 36.0 deg left
+        assertTrue(
+            LeanAngleFilterPolicy.isPlausiblePeakSample(
+                absLeanDeg = 36.0,
+                speedKmh = 75.0,
+                absLateralG = 0.02,
+                profileCode = "MOTO_ROAD",
+                azFilt = 1.24 * 9.80665,
+                gEff = 9.80665,
+                verticalJerk = 0.0
+            )
+        )
         for (t in 4_000L..4_450L step 50L) {
-            tracker.recordSample(t, -36.0, 75.0, 0.73, "MOTO_ROAD")
+            tracker.recordSample(t, -36.0, 75.0, 0.02, "MOTO_ROAD", azFilt = 1.24 * 9.80665, gEff = 9.80665)
         }
         assertEquals(36.0, tracker.peakLeftDeg, 0.001)
         assertEquals(0.0, tracker.peakRightDeg, 0.001)
@@ -106,5 +126,63 @@ class LeanAngleFilterPolicyTest {
         assertEquals("Fast Road", LeanAngleFilterPolicy.classifyLeanTierLabel(42.0))
         assertEquals("Club Racer", LeanAngleFilterPolicy.classifyLeanTierLabel(55.0))
         assertEquals("MotoGP", LeanAngleFilterPolicy.classifyLeanTierLabel(62.0))
+    }
+
+    @Test
+    fun coordinatedTurn_nearZeroBodyAyWithVerticalG_isNotRejectedAndFlagsOnlyAnomaly() {
+        val g = 9.80665
+        // Coordinated 30 deg turn: a_y_body = 0.02 g, a_z_body = 1.155 g
+        assertTrue(
+            LeanAngleFilterPolicy.isPlausiblePeakSample(
+                absLeanDeg = 30.0,
+                speedKmh = 72.0,
+                absLateralG = 0.02,
+                profileCode = "MOTO_ROAD",
+                azFilt = 1.155 * g,
+                gEff = g,
+                verticalJerk = 0.5
+            )
+        )
+        assertEquals(
+            30.0,
+            LeanAngleFilterPolicy.clampLiveLeanDeg(
+                rawDeg = 30.0,
+                profileCode = "MOTO_ROAD",
+                azFilt = 1.155 * g,
+                gEff = g,
+                verticalJerk = 0.5
+            ),
+            0.001
+        )
+
+        // Mounting/crash anomaly flag triggers at |a_y_body| > 0.35 g without rejecting coordinated turns
+        assertFalse(LeanAngleFilterPolicy.isLateralAnomaly(0.02))
+        assertFalse(LeanAngleFilterPolicy.isLateralAnomaly(0.35))
+        assertTrue(LeanAngleFilterPolicy.isLateralAnomaly(0.40))
+        assertTrue(LeanAngleFilterPolicy.isLateralAnomaly(-0.45))
+        assertTrue(
+            LeanAngleFilterPolicy.isPlausiblePeakSample(
+                absLeanDeg = 30.0,
+                speedKmh = 72.0,
+                absLateralG = 0.45,
+                profileCode = "MOTO_ROAD",
+                azFilt = 1.155 * g,
+                gEff = g,
+                verticalJerk = 0.5
+            )
+        )
+
+        // Pothole transient (verticalJerk >= 8.0 m/s^3) bypasses vertical-G rejection
+        assertTrue(
+            LeanAngleFilterPolicy.isPlausiblePeakSample(
+                absLeanDeg = 38.0,
+                speedKmh = 72.0,
+                absLateralG = 0.02,
+                profileCode = "MOTO_ROAD",
+                azFilt = 1.0 * g,
+                gEff = g,
+                verticalJerk = 9.0
+            )
+        )
     }
 }

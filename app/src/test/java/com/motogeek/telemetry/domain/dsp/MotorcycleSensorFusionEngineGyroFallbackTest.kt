@@ -9,7 +9,9 @@ import kotlin.math.abs
 import kotlin.math.atan
 import kotlin.math.cos
 import kotlin.math.sin
+import kotlin.math.sqrt
 import kotlin.math.tan
+import java.util.Random
 
 class MotorcycleSensorFusionEngineGyroFallbackTest {
 
@@ -366,12 +368,19 @@ class MotorcycleSensorFusionEngineGyroFallbackTest {
     }
 
     @Test
-    fun gyroLessObserver_effectiveSigmaA_adaptsHigherAt5HzThanAt1Hz() {
+    fun gyroLessObserver_effectiveSigmaA_scalesInverselyWithGnssCadence() {
         val observer1Hz = DecoupledGyroLessObserver()
         var t1Ns = 1_000_000_000L
         for (i in 0..10) {
             observer1Hz.onGnssSample(18.0, 45.0, 1.5, t1Ns)
             t1Ns += 1_000_000_000L
+        }
+
+        val observer2_5Hz = DecoupledGyroLessObserver()
+        var t25Ns = 1_000_000_000L
+        for (i in 0..20) {
+            observer2_5Hz.onGnssSample(18.0, 45.0, 1.5, t25Ns)
+            t25Ns += 400_000_000L
         }
 
         val observer5Hz = DecoupledGyroLessObserver()
@@ -381,14 +390,107 @@ class MotorcycleSensorFusionEngineGyroFallbackTest {
             t5Ns += 200_000_000L
         }
 
-        assertEquals(1.6, observer1Hz.currentEffectiveSigmaA, 0.05)
-        assertTrue(
-            "Expected 5 Hz effectiveSigmaA (${observer5Hz.currentEffectiveSigmaA}) > 1 Hz (${observer1Hz.currentEffectiveSigmaA})",
-            observer5Hz.currentEffectiveSigmaA > observer1Hz.currentEffectiveSigmaA
-        )
-        assertTrue(
-            "Expected 5 Hz effectiveSigmaA near 3.2, was ${observer5Hz.currentEffectiveSigmaA}",
-            observer5Hz.currentEffectiveSigmaA in 2.9..3.25
-        )
+        assertEquals(1.30, observer1Hz.currentEffectiveSigmaA, 0.01)
+        assertEquals(1.05, observer2_5Hz.currentEffectiveSigmaA, 0.01)
+        assertEquals(0.85, observer5Hz.currentEffectiveSigmaA, 0.01)
+        assertTrue(observer5Hz.currentEffectiveSigmaA < observer2_5Hz.currentEffectiveSigmaA)
+        assertTrue(observer2_5Hz.currentEffectiveSigmaA < observer1Hz.currentEffectiveSigmaA)
+    }
+
+    @Test
+    fun gyroLessObserver_dl650CossalterGeometry_matchesExpectedAngles() {
+        val observer = DecoupledGyroLessObserver()
+        assertEquals(33.55, observer.applyCossalterDeg(30.0), 0.1)
+        assertEquals(50.03, observer.applyCossalterDeg(45.0), 0.1)
+    }
+
+    @Test
+    fun gyroLessFallback_5HzStraightLineWithBearingNoise_suppressesPhantomLean() {
+        val engine = MotorcycleSensorFusionEngine { }
+        engine.hasHardwareGyroscope = false
+
+        var (tsNanos, wallMs) = calibrateGravity(engine)
+        val speedMs = 20.0
+        val rng = Random(42L)
+        engine.processGps(wallMs, speedMs, true, 90.0, true, 48.15, 17.11, bearingAccuracyDeg = 0.7)
+
+        var maxSpikeDeg = 0.0
+        var sumSq = 0.0
+        val totalSamples = 1000
+        for (i in 1..totalSamples) {
+            if (i % 20 == 0) { // 5 Hz GNSS
+                val noisyBearing = 90.0 + rng.nextGaussian() * 0.7
+                engine.processGps(
+                    timestampMs = wallMs,
+                    speedMs = speedMs,
+                    hasSpeed = true,
+                    bearingDeg = noisyBearing,
+                    hasBearing = true,
+                    latitude = 48.15 + i * 0.0001,
+                    longitude = 17.11,
+                    bearingAccuracyDeg = 0.7
+                )
+            }
+            engine.processImu(tsNanos, 0.0, 0.0, G, 0.0, 0.0, 0.0, wallClockMs = wallMs)
+            val lean = abs(engine.currentLeanAngleDeg)
+            if (lean > maxSpikeDeg) maxSpikeDeg = lean
+            sumSq += lean * lean
+            tsNanos += 10_000_000L
+            wallMs += 10L
+        }
+        val rmsDeg = sqrt(sumSq / totalSamples)
+
+        assertTrue("Expected 5 Hz straight max spike < 9.0 deg, was $maxSpikeDeg", maxSpikeDeg < 9.0)
+        assertTrue("Expected 5 Hz straight RMS < 4.0 deg, was $rmsDeg", rmsDeg < 4.0)
+    }
+
+    @Test
+    fun gyroLessFallback_5HzSteady32DegTurn_tracksAccurateSteadyLean() {
+        val engine = MotorcycleSensorFusionEngine { }
+        engine.hasHardwareGyroscope = false
+
+        var (tsNanos, wallMs) = calibrateGravity(engine)
+        val speedMs = 20.0
+        var bearingDeg = 0.0
+        engine.processGps(wallMs, speedMs, true, bearingDeg, true, 48.15, 17.11, bearingAccuracyDeg = 1.0)
+
+        // DL650 Cossalter: phi_kin = 28.60 deg -> 32.00 deg true lean
+        val phiKinRad = Math.toRadians(28.60)
+        val expectedLeanDeg = engine.decoupledObserver.applyCossalterDeg(28.60)
+        val yawRateDegSec = Math.toDegrees(G * tan(phiKinRad) / speedMs)
+        val azTurn = G / cos(phiKinRad)
+
+        var peakLean = 0.0
+        var sumSqErr = 0.0
+        var steadyCount = 0
+        for (i in 1..500) {
+            bearingDeg = (bearingDeg + yawRateDegSec * 0.01) % 360.0
+            if (i % 20 == 0) { // 5 Hz GNSS
+                engine.processGps(
+                    timestampMs = wallMs,
+                    speedMs = speedMs,
+                    hasSpeed = true,
+                    bearingDeg = bearingDeg,
+                    hasBearing = true,
+                    latitude = 48.15 + i * 0.0001,
+                    longitude = 17.11,
+                    bearingAccuracyDeg = 1.0
+                )
+            }
+            engine.processImu(tsNanos, 0.0, 0.0, azTurn, 0.0, 0.0, 0.0, wallClockMs = wallMs)
+            val lean = engine.currentLeanAngleDeg
+            if (lean > peakLean) peakLean = lean
+            if (i >= 150) { // steady-state window after 1.5s entry
+                val err = lean - expectedLeanDeg
+                sumSqErr += err * err
+                steadyCount++
+            }
+            tsNanos += 10_000_000L
+            wallMs += 10L
+        }
+        val steadyRmse = sqrt(sumSqErr / steadyCount)
+
+        assertTrue("Expected 5 Hz 32 deg turn steady RMSE < 2.5 deg, was $steadyRmse", steadyRmse < 2.5)
+        assertTrue("Expected 5 Hz 32 deg turn peak < 39.0 deg, was $peakLean", peakLean < 39.0)
     }
 }

@@ -57,7 +57,12 @@ data class OemTelemetryState(
     val lockVideoGb: Float = 0f,
     val adbWifiEnabled: Boolean = false,
     val accWakeEpoch: Int = 0,
-    val socTempC: Int? = null
+    val socTempC: Int? = null,
+    val thermalTier: ThermalTier = ThermalTier.NORMAL,
+    val thermalTargetMapFps: Int = 20,
+    val thermalDimMultiplier: Float = 1.0f,
+    val thermalPauseDriveOffload: Boolean = false,
+    val thermalHeadroom: Float? = null
 ) {
     val tpmsIsStale: Boolean
         get() {
@@ -169,6 +174,7 @@ class OemSystemBridge(
     private var lastAcc = 1
     private var started = false
     private var storageRefreshJob: Job? = null
+    private var thermalRefreshJob: Job? = null
 
     private val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
         override fun onChange(selfChange: Boolean, uri: Uri?) {
@@ -267,6 +273,13 @@ class OemSystemBridge(
                 refreshStorageStats()
             }
         }
+        thermalRefreshJob?.cancel()
+        thermalRefreshJob = ioScope.launch(Dispatchers.IO) {
+            while (isActive) {
+                delay(THERMAL_REFRESH_INTERVAL_MS)
+                refreshThermalState()
+            }
+        }
     }
 
     fun stop() {
@@ -274,6 +287,8 @@ class OemSystemBridge(
         started = false
         storageRefreshJob?.cancel()
         storageRefreshJob = null
+        thermalRefreshJob?.cancel()
+        thermalRefreshJob = null
         runCatching { context.contentResolver.unregisterContentObserver(observer) }
         runCatching { context.unregisterReceiver(powerAndDvrReceiver) }
     }
@@ -284,18 +299,51 @@ class OemSystemBridge(
         }
     }
 
+    private fun evaluateThermalState(): ThermalGovernorDecision {
+        val socTempC = readSocTempC()
+        val headroom = DvrThermalGovernor.readThermalHeadroom(context)
+        val thermalStatus = DvrThermalGovernor.readCurrentThermalStatus(context)
+        val decision = DvrThermalGovernor.evaluate(
+            socTempC = socTempC,
+            headroom = headroom,
+            thermalStatus = thermalStatus,
+            currentTier = DvrThermalGovernor.currentDecision.tier
+        )
+        DvrThermalGovernor.currentDecision = decision
+        return decision
+    }
+
+    private fun refreshThermalState() {
+        val decision = evaluateThermalState()
+        _state.update {
+            it.copy(
+                socTempC = decision.socTempC,
+                thermalTier = decision.tier,
+                thermalTargetMapFps = decision.targetMapFps,
+                thermalDimMultiplier = decision.dimMultiplier,
+                thermalPauseDriveOffload = decision.pauseDriveOffload,
+                thermalHeadroom = decision.headroom
+            )
+        }
+    }
+
     private fun refreshStorageStats() {
         val sdRoot = resolveExternalSdRoot(context)
         val (freeGb, totalGb) = readExternalSdStats(sdRoot)
         val lockSummary = DvrStorageInspector.scanLockVideoFolder(sdRoot)
-        val socTempC = readSocTempC()
+        val decision = evaluateThermalState()
         _state.update {
             it.copy(
                 sdFreeGb = freeGb,
                 sdTotalGb = totalGb,
                 lockVideoCount = lockSummary.count,
                 lockVideoGb = lockSummary.totalGb,
-                socTempC = socTempC
+                socTempC = decision.socTempC,
+                thermalTier = decision.tier,
+                thermalTargetMapFps = decision.targetMapFps,
+                thermalDimMultiplier = decision.dimMultiplier,
+                thermalPauseDriveOffload = decision.pauseDriveOffload,
+                thermalHeadroom = decision.headroom
             )
         }
     }
@@ -384,7 +432,9 @@ class OemSystemBridge(
         private const val STORAGE_ROOT = "/storage"
         private const val FALLBACK_SD_PATH = "/storage/FAC2-999E"
         private const val STORAGE_REFRESH_INTERVAL_MS = 60_000L
+        private const val THERMAL_REFRESH_INTERVAL_MS = 10_000L
         private const val LOCK_VIDEO_SUBDIR = "DCIM/LockVideo"
+        private const val THERMAL_SYSFS_DIR = "/sys/class/thermal"
         private const val THERMAL_ZONE3_PATH = "/sys/class/thermal/thermal_zone3/temp"
         private const val THERMAL_ZONE4_PATH = "/sys/class/thermal/thermal_zone4/temp"
 
@@ -431,7 +481,21 @@ class OemSystemBridge(
                 }.getOrNull()?.let(::parseThermalMillidegrees)
                 if (parsed != null) return parsed
             }
-            return null
+            val zoneDirs = runCatching {
+                File(THERMAL_SYSFS_DIR).listFiles { file ->
+                    file.isDirectory && file.name.startsWith("thermal_zone")
+                }?.sortedBy { it.name }
+            }.getOrNull().orEmpty()
+            var maxValidTemp: Int? = null
+            for (zoneDir in zoneDirs) {
+                val parsed = runCatching {
+                    File(zoneDir, "temp").takeIf { it.isFile && it.canRead() }?.readText()
+                }.getOrNull()?.let(::parseThermalMillidegrees)
+                if (parsed != null && (maxValidTemp == null || parsed > maxValidTemp)) {
+                    maxValidTemp = parsed
+                }
+            }
+            return maxValidTemp
         }
 
         fun resolveExternalSdRoot(context: Context? = null): File? {

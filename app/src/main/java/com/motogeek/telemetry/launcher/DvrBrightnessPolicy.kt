@@ -142,3 +142,86 @@ class AmbientLightHysteresis(
         const val DAY_THRESHOLD_LUX = 120f
     }
 }
+
+enum class DvrMapThemeMode(val storageValue: String, val label: String) {
+    AUTO("AUTO", "AUTO"),
+    DAY("DAY", "DAY"),
+    NIGHT("NIGHT", "NIGHT");
+
+    companion object {
+        fun fromStorage(value: String?): DvrMapThemeMode {
+            val trimmed = value?.trim()
+            return entries.firstOrNull { it.storageValue.equals(trimmed, ignoreCase = true) } ?: AUTO
+        }
+    }
+}
+
+/**
+ * 5-sample rolling median + asymmetric Schmitt trigger for map day/night switching:
+ * - Enter Night (`true`) when median lux < 120f for >= 5,000 ms
+ * - Exit to Day (`false`) when median lux > 450f for >= 3,000 ms
+ */
+class MapDayNightSchmittTrigger(initialNight: Boolean = false) {
+    var isNightMap: Boolean = initialNight
+        private set
+
+    private val samples = ArrayDeque<Float>(MEDIAN_WINDOW_SIZE)
+    private var pendingTargetNight: Boolean? = null
+    private var pendingSinceMs: Long = 0L
+
+    fun update(lux: Float, nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (!lux.isFinite() || lux < 0f) return isNightMap
+        if (samples.size >= MEDIAN_WINDOW_SIZE) {
+            samples.removeFirst()
+        }
+        samples.addLast(lux)
+
+        val sorted = samples.sorted()
+        val mid = sorted.size / 2
+        val medianLux = if (sorted.size % 2 == 1) {
+            sorted[mid]
+        } else {
+            (sorted[mid - 1] + sorted[mid]) * 0.5f
+        }
+
+        if (!isNightMap) {
+            if (medianLux < NIGHT_ENTER_LUX) {
+                if (pendingTargetNight != true || nowMs < pendingSinceMs) {
+                    pendingTargetNight = true
+                    pendingSinceMs = nowMs
+                } else if (nowMs - pendingSinceMs >= NIGHT_DWELL_MS) {
+                    isNightMap = true
+                    pendingTargetNight = null
+                    pendingSinceMs = 0L
+                }
+            } else {
+                pendingTargetNight = null
+                pendingSinceMs = 0L
+            }
+        } else {
+            if (medianLux > DAY_ENTER_LUX) {
+                if (pendingTargetNight != false || nowMs < pendingSinceMs) {
+                    pendingTargetNight = false
+                    pendingSinceMs = nowMs
+                } else if (nowMs - pendingSinceMs >= DAY_DWELL_MS) {
+                    isNightMap = false
+                    pendingTargetNight = null
+                    pendingSinceMs = 0L
+                }
+            } else {
+                pendingTargetNight = null
+                pendingSinceMs = 0L
+            }
+        }
+
+        return isNightMap
+    }
+
+    companion object {
+        const val MEDIAN_WINDOW_SIZE = 5
+        const val NIGHT_ENTER_LUX = 120f
+        const val DAY_ENTER_LUX = 450f
+        const val NIGHT_DWELL_MS = 5_000L
+        const val DAY_DWELL_MS = 3_000L
+    }
+}
