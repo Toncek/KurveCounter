@@ -1246,7 +1246,7 @@ private fun AdventureMediaDeckCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "$mediaSourceLabel: $mediaTitle",
+                text = formatDvrMediaHeader(mediaSourceLabel, mediaTitle),
                 color = Color.White,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -1698,7 +1698,7 @@ private fun MapOverlayButton(
             .height(height),
         shape = RoundedCornerShape(mm.v(2f)),
         border = BorderStroke(borderWidth, borderColor ?: motoTheme.accentBorder),
-        colors = ButtonDefaults.buttonColors(containerColor = motoTheme.cardHeaderBg.copy(alpha = 0.90f)),
+        colors = ButtonDefaults.buttonColors(containerColor = motoTheme.surface.copy(alpha = 0.96f)),
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp)
     ) {
         Text(

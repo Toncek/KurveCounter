@@ -241,6 +241,12 @@ fun AppDrawerOverlay(
             add(KurveShortcut("Routes", route = "planner"))
             add(
                 KurveShortcut(
+                    if (homeWifiSsid.isNotBlank()) "Home Wi-Fi ✓" else "Home Wi-Fi",
+                    isHomeWifi = true
+                )
+            )
+            add(
+                KurveShortcut(
                     if (gMapsTravelMode == GoogleMapsNavLauncher.MODE_DRIVING) "Maps: Car" else "Maps: Moto",
                     isGoogleMapsMode = true
                 )
@@ -262,12 +268,6 @@ fun AppDrawerOverlay(
             if (hasOemDvr) {
                 add(KurveShortcut("TPMS: ${if (tpmsSwapped) "F4/R2" else "F2/R4"}", isTpmsSwap = true))
             }
-            add(
-                KurveShortcut(
-                    if (homeWifiSsid.isNotBlank()) "Home Wi-Fi ✓" else "Home Wi-Fi",
-                    isHomeWifi = true
-                )
-            )
             add(KurveShortcut("Replay Intro", isReplayIntro = true))
             add(KurveShortcut("Offline Maps", route = "offline_maps"))
             add(KurveShortcut("Garage", route = "bike_info"))
@@ -311,7 +311,7 @@ fun AppDrawerOverlay(
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
-                modifier = Modifier.weight(1f).widthIn(min = 140.dp),
+                modifier = Modifier.weight(1f).widthIn(min = 150.dp),
                 singleLine = true,
                 placeholder = { Text("Search apps...", color = motoTheme.textMuted, fontSize = 14.sp) },
                 leadingIcon = {
@@ -346,7 +346,7 @@ fun AppDrawerOverlay(
                         container = motoTheme.surfaceElevated,
                         borderColor = motoTheme.primary,
                         textColor = motoTheme.primary,
-                        modifier = Modifier.widthIn(min = 96.dp).height(92.dp),
+                        modifier = Modifier.widthIn(min = 84.dp).height(82.dp),
                         onClick = {
                             OemDvrBridge.takeSnapshot(context)
                             Toast.makeText(context, "Photo snapped ✓", Toast.LENGTH_SHORT).show()
@@ -359,7 +359,7 @@ fun AppDrawerOverlay(
                     container = motoTheme.surfaceElevated,
                     borderColor = motoTheme.secondary,
                     textColor = motoTheme.secondary,
-                    modifier = Modifier.widthIn(min = 96.dp).height(92.dp),
+                    modifier = Modifier.widthIn(min = 84.dp).height(82.dp),
                     onClick = {
                         if (onOpenObd != null) {
                             onOpenObd()
@@ -374,7 +374,7 @@ fun AppDrawerOverlay(
                     label = if (pitStopStatus.running) "SYNCING..." else "WI-FI SYNC",
                     container = motoTheme.primary,
                     textColor = motoTheme.onPrimary,
-                    modifier = Modifier.widthIn(min = 108.dp).height(92.dp),
+                    modifier = Modifier.widthIn(min = 96.dp).height(82.dp),
                     onClick = {
                         DvrWifiPitStopScheduler.enqueueNow(context, force = true)
                         AutoWifiOfflineSyncScheduler.enqueueImmediateIfOnWifi(context, force = true)
@@ -399,17 +399,17 @@ fun AppDrawerOverlay(
                     container = motoTheme.surfaceElevated,
                     borderColor = motoTheme.accentBorder,
                     textColor = motoTheme.primary,
-                    modifier = Modifier.widthIn(min = 104.dp).height(92.dp),
+                    modifier = Modifier.widthIn(min = 96.dp).height(82.dp),
                     onClick = { LauncherModeManager.openHomeAppSelector(context) }
                 )
-
-                OverlayActionButton(
-                    label = "CLOSE",
-                    container = motoTheme.danger,
-                    modifier = Modifier.widthIn(min = 96.dp).height(92.dp),
-                    onClick = onDismiss
-                )
             }
+
+            OverlayActionButton(
+                label = "CLOSE",
+                container = motoTheme.danger,
+                modifier = Modifier.widthIn(min = 88.dp).height(82.dp),
+                onClick = onDismiss
+            )
         }
 
         if (driveStatus.storageQuotaExceeded) {
@@ -689,6 +689,7 @@ fun AppDrawerOverlay(
                 bgColor = if (keysOk) Color(0xFF1E8E3E) else motoTheme.warning,
                 textColor = if (keysOk) Color.White else Color.Black,
                 borderColor = motoTheme.accentBorder,
+                modifier = Modifier.heightIn(min = 52.dp).widthIn(min = 104.dp),
                 onClick = {
                     runCatching {
                         context.startActivity(
@@ -981,21 +982,26 @@ private fun HealthStripPill(
     bgColor: Color,
     textColor: Color,
     borderColor: Color,
+    modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null
 ) {
-    Text(
-        text = label,
-        color = textColor,
-        fontSize = 11.sp,
-        fontWeight = FontWeight.ExtraBold,
-        maxLines = 1,
-        modifier = Modifier
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
             .clip(RoundedCornerShape(6.dp))
             .background(bgColor)
             .border(1.dp, borderColor, RoundedCornerShape(6.dp))
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(horizontal = 8.dp, vertical = 4.dp)
-    )
+    ) {
+        Text(
+            text = label,
+            color = textColor,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.ExtraBold,
+            maxLines = 1
+        )
+    }
 }
 
 @Composable

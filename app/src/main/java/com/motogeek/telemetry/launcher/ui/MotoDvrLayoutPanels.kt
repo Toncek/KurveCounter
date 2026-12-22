@@ -64,6 +64,23 @@ import kotlin.math.roundToInt
 private val AlertCrimson = Color(0xFFD93025)
 private val OkGreen = Color(0xFF1E8E3E)
 private val OkGreenText = Color(0xFF34A853)
+private val DVR_MEDIA_PLACEHOLDERS = setOf("car", "null", "unknown", "audio")
+
+internal fun formatDvrMediaHeader(sourceLabel: String, title: String): String {
+    val cleanSource = sourceLabel.trim().takeUnless {
+        it.isEmpty() || it.lowercase(Locale.US) in DVR_MEDIA_PLACEHOLDERS
+    }
+    val cleanTitle = title.trim().takeUnless {
+        it.isEmpty() || it.lowercase(Locale.US) in DVR_MEDIA_PLACEHOLDERS
+    }
+    return when {
+        cleanSource == null && cleanTitle == null -> "Media Ready"
+        cleanSource == null -> cleanTitle!!
+        cleanTitle == null -> cleanSource
+        cleanSource.equals(cleanTitle, ignoreCase = true) -> cleanTitle
+        else -> "$cleanSource: $cleanTitle"
+    }
+}
 
 @Immutable
 data class DvrRailTelemetryModel(
@@ -840,7 +857,7 @@ fun CruiseHomeRail(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "${model.mediaSourceLabel.uppercase(Locale.US)} · ${model.mediaTitle}",
+                    text = formatDvrMediaHeader(model.mediaSourceLabel, model.mediaTitle),
                     color = Color.White,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
