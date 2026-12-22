@@ -43,6 +43,7 @@ import com.motogeek.telemetry.domain.poi.PoiResultItem
 import com.motogeek.telemetry.domain.routing.BrouterRoutingEngine
 import com.motogeek.telemetry.domain.routing.BrouterSegmentManager
 import com.motogeek.telemetry.domain.routing.ComputedRoute
+import com.motogeek.telemetry.domain.routing.EnrichedRoutePoiCache
 import com.motogeek.telemetry.domain.routing.GeoUtils
 import com.motogeek.telemetry.domain.routing.PolylineCodec
 import com.motogeek.telemetry.domain.routing.RoundtripPlannerEngine
@@ -105,6 +106,7 @@ class KurveAppCoordinator private constructor(context: Context) {
         routePlannerEngine = routePlannerEngine,
         osmSearchClient = osmFreeSearchClient
     )
+    val enrichedRoutePoiCache = EnrichedRoutePoiCache(appContext)
 
     private val simulatorEngine = RideSimulatorEngine()
     private var simulatorJob: Job? = null
@@ -114,6 +116,9 @@ class KurveAppCoordinator private constructor(context: Context) {
 
     private val _passiveOverlays = MutableStateFlow<List<PassiveGpxOverlay>>(emptyList())
     val passiveOverlays: StateFlow<List<PassiveGpxOverlay>> = _passiveOverlays.asStateFlow()
+
+    private val _activeRouteEnrichedPois = MutableStateFlow<List<PoiResultItem>>(enrichedRoutePoiCache.load())
+    val activeRouteEnrichedPois: StateFlow<List<PoiResultItem>> = _activeRouteEnrichedPois.asStateFlow()
 
     private val carFallbackLocationFlow = MutableStateFlow<LiveTelemetryState?>(null)
     private var carFusedLocationClient: FusedLocationProviderClient? = null
@@ -161,6 +166,20 @@ class KurveAppCoordinator private constructor(context: Context) {
         _passiveOverlays.update { list ->
             list.map { if (it.id == overlayId) it.copy(isVisible = !it.isVisible) else it }
         }
+    }
+
+    fun setActiveRouteEnrichedPois(routeId: String?, pois: List<PoiResultItem>) {
+        val cleaned = pois
+            .filter { it.canPlotOnOsmMap }
+            .distinctBy { it.id }
+            .take(40)
+        _activeRouteEnrichedPois.value = cleaned
+        enrichedRoutePoiCache.save(routeId, cleaned)
+    }
+
+    fun clearActiveRouteEnrichedPois() {
+        _activeRouteEnrichedPois.value = emptyList()
+        enrichedRoutePoiCache.clear()
     }
 
     fun startDemoMode() {

@@ -112,7 +112,14 @@ object GpxTelemetryCodec {
         sb.append("    <name>").append(rideName).append("</name>\n")
         sb.append("    <trkseg>\n")
 
+        var prevTimestampMs: Long? = null
         for (pt in validPoints) {
+            val prevTs = prevTimestampMs
+            if (prevTs != null && (pt.timestampMs - prevTs) > 60_000L) {
+                sb.append("    </trkseg>\n")
+                sb.append("    <trkseg>\n")
+            }
+            prevTimestampMs = pt.timestampMs
             val isoTime = try {
                 Instant.ofEpochMilli(pt.timestampMs).toString()
             } catch (_: Exception) {

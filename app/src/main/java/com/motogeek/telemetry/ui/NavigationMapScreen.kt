@@ -108,6 +108,7 @@ import com.motogeek.telemetry.domain.poi.PoiResultItem
 import com.motogeek.telemetry.domain.routing.BorderCrossingAnalysis
 import com.motogeek.telemetry.domain.routing.BrouterSegmentManager
 import com.motogeek.telemetry.domain.routing.ComputedRoute
+import com.motogeek.telemetry.domain.routing.EnrichedRoutePoi
 import com.motogeek.telemetry.domain.routing.GeoUtils
 import com.motogeek.telemetry.domain.routing.MapRoutePreviewSession
 import com.motogeek.telemetry.domain.routing.MapTripPlanningBackAction
@@ -120,6 +121,7 @@ import com.motogeek.telemetry.domain.routing.RoundtripDirection
 import com.motogeek.telemetry.domain.routing.RoundtripEndGoal
 import com.motogeek.telemetry.domain.routing.RoundtripOption
 import com.motogeek.telemetry.domain.routing.RoundtripStyle
+import com.motogeek.telemetry.domain.routing.RouteEnrichmentEngine
 import com.motogeek.telemetry.domain.routing.RouteLeg
 import com.motogeek.telemetry.domain.routing.RoutePlannerEngine
 import com.motogeek.telemetry.domain.routing.RoutePreviewStyle
@@ -150,6 +152,7 @@ import com.motogeek.telemetry.ui.map.MapTopOverlays
 import com.motogeek.telemetry.ui.map.maneuverIcon
 import com.motogeek.telemetry.ui.map.parseHexColorSafe
 import com.motogeek.telemetry.ui.planner.PreferredRoadsSheet
+import com.motogeek.telemetry.ui.planner.RouteEnrichSheetDialog
 import com.motogeek.telemetry.ui.planner.SaveRouteSheetDialog
 import com.motogeek.telemetry.ui.planner.UnifiedSavedRoutesSheet
 import com.motogeek.telemetry.ui.theme.*
@@ -209,6 +212,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val appLang = LocalAppLang.current
+    val motoTheme = LocalMotoTheme.current
     val configuration = LocalConfiguration.current
     val windowSizeClass = activity?.let { runCatching { calculateWindowSizeClass(it) }.getOrNull() }
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE ||
@@ -225,6 +229,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
     val savedWaypoints by viewModel.savedWaypoints.collectAsState()
     val homeWaypoint by viewModel.homeWaypoint.collectAsState()
     val savedRoutes by viewModel.plannedRoutes.collectAsState()
+    val activeRouteEnrichedPois by viewModel.activeRouteEnrichedPois.collectAsState()
     val preferredRoads = remember(settings.preferredRoadsJson) {
         TelemetryPreferences.parsePreferredRoads(settings.preferredRoadsJson)
     }
@@ -564,6 +569,10 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
     var roundtripScenicStopPois by remember { mutableStateOf(initialPreviewSession.roundtripScenicStopPois) }
     var loadedSavedRouteId by remember { mutableStateOf(initialPreviewSession.loadedSavedRouteId) }
     var loadedSavedRouteNote by remember { mutableStateOf(initialPreviewSession.loadedSavedRouteNote) }
+    var previewEnrichedPois by remember { mutableStateOf(initialPreviewSession.enrichedRoutePois) }
+    var isEnrichingPreview by remember { mutableStateOf(false) }
+    var showEnrichPreviewSheet by remember { mutableStateOf(false) }
+    var enrichPreviewJob by remember { mutableStateOf<Job?>(null) }
 
     SideEffect {
         viewModel.saveMapRoutePreviewSession(
@@ -578,7 +587,8 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                 puzzleModeEnabled = puzzleModeEnabled,
                 puzzleState = puzzleState,
                 loadedSavedRouteId = loadedSavedRouteId,
-                loadedSavedRouteNote = loadedSavedRouteNote
+                loadedSavedRouteNote = loadedSavedRouteNote,
+                enrichedRoutePois = previewEnrichedPois
             )
         )
     }
@@ -586,8 +596,9 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
     var showAutoPoiSheet by remember { mutableStateOf(false) }
     var autoShownPois by remember { mutableStateOf<List<PoiResultItem>>(emptyList()) }
     var activePoiSearchJob by remember { mutableStateOf<Job?>(null) }
+    var autoPoiSearchJob by remember { mutableStateOf<Job?>(null) }
     var lastAutoPoiFocus by remember { mutableStateOf<Pair<Double, Double>?>(null) }
-    var lastAutoPoiConfig by remember { mutableStateOf<Pair<List<OsmPoiCategory>, Int>?>(null) }
+    var lastAutoPoiConfig by remember { mutableStateOf<Triple<List<OsmPoiCategory>, Int, Triple<Int, Double, Double>?>?>(null) }
     val enabledAutoPoiCategories = remember(settings.autoShowPoiCategoriesJson) {
         TelemetryPreferences.parseAutoShowPoiCategories(settings.autoShowPoiCategoriesJson)
             .mapNotNull { code -> OsmPoiCategory.entries.firstOrNull { it.code == code } }
@@ -707,38 +718,61 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
             }
         }
     }
-    LaunchedEffect(enabledAutoPoiCategories, settings.autoShowPoiRadiusMeters, mapFocusLat, mapFocusLon) {
+    val useLiveAutoPoiCenter = followUser || navState.isNavigating || liveState.isRiding
+    val autoPoiQueryLat = if (useLiveAutoPoiCenter) curLat else mapFocusLat
+    val autoPoiQueryLon = if (useLiveAutoPoiCenter) curLon else mapFocusLon
+    val useRouteCorridorAutoPoi = navState.isNavigating && navState.routePoints.size >= 2
+    val autoPoiRouteKey = if (useRouteCorridorAutoPoi) {
+        val pts = navState.routePoints
+        Triple(pts.size, pts.first().latitude, pts.last().longitude)
+    } else {
+        null
+    }
+    LaunchedEffect(
+        enabledAutoPoiCategories,
+        settings.autoShowPoiRadiusMeters,
+        autoPoiQueryLat,
+        autoPoiQueryLon,
+        useRouteCorridorAutoPoi,
+        autoPoiRouteKey
+    ) {
         if (enabledAutoPoiCategories.isEmpty()) {
+            autoPoiSearchJob?.cancel()
             autoShownPois = emptyList()
             lastAutoPoiFocus = null
             lastAutoPoiConfig = null
             return@LaunchedEffect
         }
-        delay(450L)
-        val currentConfig = enabledAutoPoiCategories to settings.autoShowPoiRadiusMeters
+        val currentConfig = Triple(
+            enabledAutoPoiCategories,
+            settings.autoShowPoiRadiusMeters,
+            autoPoiRouteKey
+        )
         val prevFocus = lastAutoPoiFocus
         if (lastAutoPoiConfig == currentConfig &&
             prevFocus != null &&
             autoShownPois.isNotEmpty() &&
-            GeoUtils.distanceMeters(prevFocus.first, prevFocus.second, mapFocusLat, mapFocusLon) <= 600.0
+            GeoUtils.distanceMeters(prevFocus.first, prevFocus.second, autoPoiQueryLat, autoPoiQueryLon) <= 600.0
         ) {
             return@LaunchedEffect
         }
-        val targetLat = mapFocusLat
-        val targetLon = mapFocusLon
+        delay(if (useLiveAutoPoiCenter) 150L else 450L)
+        val targetLat = autoPoiQueryLat
+        val targetLon = autoPoiQueryLon
         val targetRadius = settings.autoShowPoiRadiusMeters
-        val collectedByCategory = linkedMapOf<OsmPoiCategory, List<PoiResultItem>>()
-        val mergeMutex = Mutex()
-        coroutineScope {
-            enabledAutoPoiCategories.forEach { cat ->
-                launch {
-                    val res = viewModel.osmFreeSearchClient.searchCategoryNoKey(
-                        category = cat,
-                        centerLat = targetLat,
-                        centerLon = targetLon,
-                        radiusMeters = targetRadius,
-                        limit = 40,
-                        onPartialResults = { partial ->
+        val corridorMode = useRouteCorridorAutoPoi
+        val routePolylineSnapshot = if (corridorMode) navState.routePoints else emptyList()
+        val categoriesSnapshot = enabledAutoPoiCategories.toList()
+        lastAutoPoiFocus = targetLat to targetLon
+        lastAutoPoiConfig = currentConfig
+        autoPoiSearchJob?.cancel()
+        autoPoiSearchJob = scope.launch {
+            val collectedByCategory = linkedMapOf<OsmPoiCategory, List<PoiResultItem>>()
+            val mergeMutex = Mutex()
+            coroutineScope {
+                categoriesSnapshot.forEach { cat ->
+                    launch {
+                        val onPartial: suspend (List<PoiResultItem>) -> Unit = { partial ->
                             mergeMutex.withLock {
                                 collectedByCategory[cat] = partial
                                 val merged = collectedByCategory.values.flatten().distinctBy { it.id }
@@ -747,22 +781,42 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                                 }
                             }
                         }
-                    )
-                    res.onSuccess { finalItems ->
-                        mergeMutex.withLock {
-                            collectedByCategory[cat] = finalItems
-                            val merged = collectedByCategory.values.flatten().distinctBy { it.id }
-                            withContext(Dispatchers.Main.immediate) {
-                                autoShownPois = merged
+                        val res = if (corridorMode && routePolylineSnapshot.size >= 2) {
+                            viewModel.osmFreeSearchClient.searchAlongRouteCorridor(
+                                category = cat,
+                                query = null,
+                                routePolyline = routePolylineSnapshot,
+                                userLat = targetLat,
+                                userLon = targetLon,
+                                corridorMeters = targetRadius.coerceIn(1_500, 10_000),
+                                maxAheadKm = 45.0,
+                                limit = 40,
+                                onPartialResults = onPartial
+                            )
+                        } else {
+                            viewModel.osmFreeSearchClient.searchCategoryNoKey(
+                                category = cat,
+                                centerLat = targetLat,
+                                centerLon = targetLon,
+                                radiusMeters = targetRadius,
+                                limit = 40,
+                                onPartialResults = onPartial
+                            )
+                        }
+                        res.onSuccess { finalItems ->
+                            mergeMutex.withLock {
+                                collectedByCategory[cat] = finalItems
+                                val merged = collectedByCategory.values.flatten().distinctBy { it.id }
+                                withContext(Dispatchers.Main.immediate) {
+                                    autoShownPois = merged
+                                }
                             }
                         }
                     }
                 }
             }
+            autoShownPois = collectedByCategory.values.flatten().distinctBy { it.id }
         }
-        autoShownPois = collectedByCategory.values.flatten().distinctBy { it.id }
-        lastAutoPoiFocus = targetLat to targetLon
-        lastAutoPoiConfig = currentConfig
     }
     LaunchedEffect(liveState.latitude, liveState.longitude) {
         if (liveState.latitude != 0.0 && liveState.longitude != 0.0) {
@@ -1305,6 +1359,10 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
     ) {
         roundtripJob?.cancel()
         bikeTypePreviewJob?.cancel()
+        enrichPreviewJob?.cancel()
+        isEnrichingPreview = false
+        showEnrichPreviewSheet = false
+        previewEnrichedPois = emptyList()
         val clampedDistanceKm = distanceKm.coerceIn(20, 600)
         val clampedDurationHours = durationHours.coerceIn(1f, 10f)
         nearbyTripDistanceKm = clampedDistanceKm
@@ -1423,6 +1481,10 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
         if (isRoutingToTarget) return
         roundtripJob?.cancel()
         bikeTypePreviewJob?.cancel()
+        enrichPreviewJob?.cancel()
+        isEnrichingPreview = false
+        showEnrichPreviewSheet = false
+        previewEnrichedPois = emptyList()
         activeRoundtripOptions = emptyList()
         roundtripScenicStopPois = emptyList()
         showRoadTripDetailsSheet = false
@@ -1795,15 +1857,87 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
         val routeId = selectedPreviewRoute?.routeId ?: return@remember null
         activeRoundtripOptions.firstOrNull { it.route.routeId == routeId }
     }
+    val activeProfile = when {
+        isCarProfile -> RoutingProfile.CAR_FASTEST
+        activeBikeTypes.any { !it.isRoadOnly } -> RoutingProfile.OFFROAD_ENDURO
+        else -> RoutingProfile.fromCode(settings.defaultRoutingProfile).let {
+            if (it == RoutingProfile.OFFROAD_ENDURO) RoutingProfile.MOTO_TWISTY else it
+        }
+    }
+
+    fun runPreviewRouteEnrichment(route: ComputedRoute) {
+        if (route.points.size < 2) return
+        enrichPreviewJob?.cancel()
+        isEnrichingPreview = true
+        showEnrichPreviewSheet = true
+        enrichPreviewJob = scope.launch {
+            try {
+                val res = RouteEnrichmentEngine.enrichRoute(
+                    route = route,
+                    osmFreeSearchClient = viewModel.osmFreeSearchClient,
+                    maxDetourMinutes = RouteEnrichmentEngine.DEFAULT_MAX_DETOUR_MINUTES,
+                    onPartialResults = { partial ->
+                        withContext(Dispatchers.Main) {
+                            previewEnrichedPois = partial
+                        }
+                        viewModel.cacheEnrichedRoutePois(
+                            route.routeId,
+                            partial.map { it.toMapPoiResultItem() }
+                        )
+                    }
+                )
+                res.getOrNull()?.let { finalList ->
+                    previewEnrichedPois = finalList
+                    viewModel.cacheEnrichedRoutePois(
+                        route.routeId,
+                        finalList.map { it.toMapPoiResultItem() }
+                    )
+                }
+            } finally {
+                isEnrichingPreview = false
+            }
+        }
+    }
+
+    fun togglePreviewEnrichedPoi(item: EnrichedRoutePoi) {
+        val route = (if (puzzleModeEnabled) puzzleState?.composedRoute else null)
+            ?: selectedPreviewRoute
+            ?: previewRoutes.firstOrNull()
+            ?: return
+        val currentWaypoints = if (previewTargetWaypoints.size >= 2) {
+            previewTargetWaypoints
+        } else {
+            route.waypoints
+        }
+        if (currentWaypoints.size < 2) return
+        val alreadyAdded = RouteEnrichmentEngine.isPoiInWaypoints(currentWaypoints, item.poi)
+        val (updatedWaypoints, changed) = if (alreadyAdded) {
+            RouteEnrichmentEngine.removePoiFromWaypoints(currentWaypoints, item.poi)
+        } else {
+            RouteEnrichmentEngine.insertPoiOptimally(
+                waypoints = currentWaypoints,
+                routePoints = route.points,
+                poi = item.poi,
+                defaultProfileCode = activeProfile.code
+            )
+        }
+        if (!changed) return
+        previewTargetWaypoints = updatedWaypoints
+        recomputePreviewForBikeTypes(activeBikeTypes)
+    }
 
     fun startPreviewRouteNavigation(selectedOption: ComputedRoute) {
         val isRoundtripSelection = activeRoundtripOptions.any { it.route.routeId == selectedOption.routeId }
+        val enrichedForNav = previewEnrichedPois.map { it.toMapPoiResultItem() }
         roundtripJob?.cancel()
         bikeTypePreviewJob?.cancel()
+        enrichPreviewJob?.cancel()
+        isEnrichingPreview = false
+        showEnrichPreviewSheet = false
         pendingPreviewStop = null
         showRoadTripDetailsSheet = false
         clearPuzzleSession()
-        viewModel.startNavigation(selectedOption)
+        viewModel.startNavigation(selectedOption, enrichedForNav)
         loadedSavedRouteId = null
         loadedSavedRouteNote = ""
         previewRoutes = emptyList()
@@ -1811,6 +1945,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
         previewTargetWaypoints = emptyList()
         previewTargetName = ""
         previewScenicCandidates = emptyList()
+        previewEnrichedPois = emptyList()
         activeRoundtripOptions = emptyList()
         if (!isRoundtripSelection) {
             roundtripScenicStopPois = emptyList()
@@ -1851,22 +1986,44 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
 
     val isSearchPoiActive = activePoiCategory != null || searchResults.isNotEmpty() || osmMapPois.isNotEmpty() || isSearching
     val isPoiFilterActive = isSearchPoiActive || activeRoundtripOptions.isNotEmpty()
+    val previewEnrichedMapPois = remember(previewEnrichedPois) {
+        previewEnrichedPois.map { it.toMapPoiResultItem() }
+    }
 
     val combinedMapPois = remember(
         isSearchPoiActive,
+        previewRoutes,
         activeRoundtripOptions,
+        navState.isNavigating,
+        liveState.isRiding,
         savedMapPois,
         osmMapPois,
         autoShownPois,
-        roundtripScenicStopPois
+        roundtripScenicStopPois,
+        previewEnrichedMapPois,
+        activeRouteEnrichedPois
     ) {
-        val activeList = when {
+        val baseList = when {
             isSearchPoiActive -> osmMapPois
             activeRoundtripOptions.isNotEmpty() -> roundtripScenicStopPois
             else -> savedMapPois + autoShownPois + roundtripScenicStopPois
         }
+        val activeList = buildList {
+            if (previewRoutes.isNotEmpty()) {
+                addAll(previewEnrichedMapPois)
+            }
+            if (navState.isNavigating) {
+                addAll(activeRouteEnrichedPois)
+                addAll(autoShownPois)
+                addAll(savedMapPois)
+            } else if (liveState.isRiding) {
+                addAll(autoShownPois)
+                addAll(savedMapPois)
+            }
+            addAll(baseList)
+        }
         activeList
-            .filter { it.source != PoiLayerSource.GOOGLE_PLACES_ISOLATED }
+            .filter { it.canPlotOnOsmMap }
             .distinctBy { it.id }
     }
 
@@ -2474,11 +2631,14 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                                         selectedTarget = null
                                     }
                                 },
-                                colors = ButtonDefaults.buttonColors(containerColor = RacingAmberPrimary),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = motoTheme.primary,
+                                    contentColor = motoTheme.onPrimary
+                                ),
                                 modifier = Modifier.weight(1f).height(40.dp),
                                 contentPadding = PaddingValues(horizontal = 8.dp)
                             ) {
-                                Text(trRes(R.string.nav_optimal_detour), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                Text(trRes(R.string.nav_optimal_detour), color = motoTheme.onPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                             }
                         } else {
                             val tripsTeal = if (overlayPalette.isDayMap) Color(0xFF00796B) else Color(0xFF00BFA5)
@@ -2606,6 +2766,20 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                 puzzleModeEnabled = puzzleModeEnabled,
                 puzzlePiecesCount = puzzleState?.pieces?.size ?: 0,
                 puzzleComposedRoute = puzzleState?.composedRoute,
+                enrichedPoisCount = previewEnrichedPois.size,
+                isEnrichingPreview = isEnrichingPreview,
+                onOpenEnrichPreview = {
+                    val active = (if (puzzleModeEnabled) puzzleState?.composedRoute else null)
+                        ?: selectedPreviewRoute
+                        ?: previewRoutes.firstOrNull()
+                    if (active != null) {
+                        if (previewEnrichedPois.isNotEmpty() || isEnrichingPreview) {
+                            showEnrichPreviewSheet = true
+                        } else {
+                            runPreviewRouteEnrichment(active)
+                        }
+                    }
+                },
                 onTogglePuzzleMode = {
                     if (puzzleModeEnabled) {
                         clearPuzzleSession()
@@ -2739,6 +2913,9 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                 onDismiss = {
                     roundtripJob?.cancel()
                     bikeTypePreviewJob?.cancel()
+                    enrichPreviewJob?.cancel()
+                    isEnrichingPreview = false
+                    showEnrichPreviewSheet = false
                     pendingPreviewStop = null
                     showRoadTripDetailsSheet = false
                     clearPuzzleSession()
@@ -2749,6 +2926,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                     previewTargetWaypoints = emptyList()
                     previewTargetName = ""
                     previewScenicCandidates = emptyList()
+                    previewEnrichedPois = emptyList()
                     activeRoundtripOptions = emptyList()
                     roundtripScenicStopPois = emptyList()
                     viewModel.clearMapRoutePreviewSession()
@@ -2874,13 +3052,16 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                             }
                             Button(
                                 onClick = { insertPreviewViaStop(stop, StopInsertStrategy.OPTIMAL_DETOUR) },
-                                colors = ButtonDefaults.buttonColors(containerColor = RacingAmberPrimary),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = motoTheme.primary,
+                                    contentColor = motoTheme.onPrimary
+                                ),
                                 modifier = Modifier.weight(1f).height(40.dp),
                                 contentPadding = PaddingValues(horizontal = 8.dp)
                             ) {
                                 Text(
                                     text = trRes(R.string.nav_optimal_detour),
-                                    color = Color.White,
+                                    color = motoTheme.onPrimary,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 12.sp,
                                     maxLines = 1
@@ -3184,7 +3365,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
     }
 
     // Full-bleed edge-to-edge map in BOTH Portrait and Landscape with strict Z-index hierarchy!
-    Box(modifier = Modifier.fillMaxSize().background(CarbonObsidianBg)) {
+    Box(modifier = Modifier.fillMaxSize().background(motoTheme.background)) {
         KurveMapLibreView(
             modifier = Modifier.fillMaxSize().zIndex(0f),
             theme = fallbackMapTheme,
@@ -3198,6 +3379,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
             is3dFollow = is3dFollow,
             followUser = followUser,
             isNavigating = navState.isNavigating,
+            isRiding = liveState.isRiding,
             autoZoomBySpeed = settings.autoZoomBySpeed,
             speedKmh = liveState.currentSpeedKmh,
             distanceToNextManeuverMeters = navState.distanceToNextManeuverMeters,
@@ -3249,7 +3431,48 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                 followUser = false
                 showPoiResultsList = false
                 showInNavSearch = false
-                selectedTarget = buildTargetFromPoi(poi)
+                val matchedEnriched = if (previewRoutes.isNotEmpty()) {
+                    previewEnrichedPois.firstOrNull { item ->
+                        item.poi.id == poi.id ||
+                            GeoUtils.distanceMeters(
+                                item.poi.latitude,
+                                item.poi.longitude,
+                                poi.latitude,
+                                poi.longitude
+                            ) <= 30.0
+                    }
+                } else {
+                    null
+                }
+                if (matchedEnriched != null) {
+                    val currentWps = if (previewTargetWaypoints.size >= 2) {
+                        previewTargetWaypoints
+                    } else {
+                        selectedPreviewRoute?.waypoints ?: previewRoutes.firstOrNull()?.waypoints.orEmpty()
+                    }
+                    val wasInWaypoints = RouteEnrichmentEngine.isPoiInWaypoints(currentWps, matchedEnriched.poi)
+                    togglePreviewEnrichedPoi(matchedEnriched)
+                    scope.launch {
+                        val poiTitle = matchedEnriched.poi.formattedBilingualName().ifBlank { matchedEnriched.poi.name }
+                        snackbarHostState.showSnackbar(
+                            if (wasInWaypoints) {
+                                appLang.pick(
+                                    "Removed stop: $poiTitle",
+                                    "Zastávka odstránená: $poiTitle",
+                                    "ลบจุดแวะแล้ว: $poiTitle"
+                                )
+                            } else {
+                                appLang.pick(
+                                    "Added stop along route: $poiTitle",
+                                    "Pridaná zastávka na trase: $poiTitle",
+                                    "เพิ่มจุดแวะตามเส้นทางแล้ว: $poiTitle"
+                                )
+                            }
+                        )
+                    }
+                } else {
+                    selectedTarget = buildTargetFromPoi(poi)
+                }
             },
             onPreviewRouteClick = {
                 selectedTarget = null
@@ -3328,8 +3551,8 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
         // Collapsible Digital Roadbook + Tripmaster + Passive GPX Layer Panel
         if (showRoadbookPanel) {
             Surface(
-                color = CarbonObsidianBg.copy(alpha = 0.96f),
-                border = BorderStroke(1.dp, RacingAmberPrimary),
+                color = motoTheme.background.copy(alpha = 0.96f),
+                border = BorderStroke(1.dp, motoTheme.primary),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
@@ -3342,7 +3565,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             tr("RALLY ROADBOOK & TRIP", "RALLY ROADBOOK & TRIP", "สมุดนำทางแรลลี่ & ทริป"),
-                            color = RacingAmberPrimary,
+                            color = motoTheme.primary,
                             fontWeight = FontWeight.Black,
                             fontSize = 12.sp,
                             fontFamily = FontFamily.Monospace
@@ -3362,7 +3585,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                                 "SMER ${liveState.bearingDeg.toInt()}°",
                                 "ทิศ ${liveState.bearingDeg.toInt()}°"
                             ),
-                            color = TelemetryIceCyan,
+                            color = motoTheme.secondary,
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.Bold
                         )
@@ -3401,7 +3624,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                                 "โหลดสมุดนำทาง PDF / รูปภาพ / GPX"
                             ),
                             fontSize = 11.sp,
-                            color = TelemetryIceCyan
+                            color = motoTheme.secondary
                         )
                     }
                     if (passiveOverlays.isNotEmpty()) {
@@ -3417,7 +3640,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                             }
                         }
                     }
-                    HorizontalDivider(color = TitaniumBorder, modifier = Modifier.padding(vertical = 6.dp))
+                    HorizontalDivider(color = motoTheme.border, modifier = Modifier.padding(vertical = 6.dp))
                     Column(modifier = Modifier.weight(1f).verticalScroll(roadbookScrollState), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         roadbookBitmaps.forEachIndexed { idx, img ->
                             Surface(color = Color.White, shape = RoundedCornerShape(6.dp), modifier = Modifier.fillMaxWidth()) {
@@ -3434,7 +3657,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                             }
                         }
                         roadbookLines.forEach { line ->
-                            Surface(color = TftSurfaceDark, shape = RoundedCornerShape(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            Surface(color = motoTheme.surface, shape = RoundedCornerShape(6.dp), modifier = Modifier.fillMaxWidth()) {
                                 Text(line, color = Color.White, fontSize = 13.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.padding(10.dp))
                             }
                         }
@@ -3453,8 +3676,8 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                     .clickable(enabled = true) { /* Consume raindrop touches */ }
             ) {
                 Surface(
-                    color = CarbonObsidianBg.copy(alpha = 0.9f),
-                    border = BorderStroke(1.5.dp, TelemetryIceCyan),
+                    color = motoTheme.background.copy(alpha = 0.9f),
+                    border = BorderStroke(1.5.dp, motoTheme.secondary),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -3465,7 +3688,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                         )
                 ) {
                     Row(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Lock, contentDescription = null, tint = TelemetryIceCyan)
+                        Icon(Icons.Default.Lock, contentDescription = null, tint = motoTheme.secondary)
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(trRes(R.string.nav_rain_lock_active), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
@@ -3688,6 +3911,10 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                 clearPuzzleSession()
                 roundtripJob?.cancel()
                 bikeTypePreviewJob?.cancel()
+                enrichPreviewJob?.cancel()
+                isEnrichingPreview = false
+                showEnrichPreviewSheet = false
+                previewEnrichedPois = emptyList()
                 activeRoundtripOptions = emptyList()
                 roundtripScenicStopPois = emptyList()
                 pendingPreviewStop = null
@@ -3782,7 +4009,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
         var stopLonText by remember { mutableStateOf(String.format(Locale.US, "%.5f", curLon + 0.015)) }
         AlertDialog(
             onDismissRequest = { showAddStopDialog = false },
-            containerColor = TftSurfaceDark,
+            containerColor = motoTheme.surface,
             title = { Text(trRes(R.string.nav_add_stop), color = Color.White, fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -3839,9 +4066,12 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                                 )
                             }
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = RacingAmberPrimary)
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = motoTheme.primary,
+                            contentColor = motoTheme.onPrimary
+                        )
                     ) {
-                        Text(trRes(R.string.nav_optimal_detour), fontSize = 11.sp, color = Color.White)
+                        Text(trRes(R.string.nav_optimal_detour), fontSize = 11.sp, color = motoTheme.onPrimary)
                     }
                 }
             }
@@ -3906,6 +4136,42 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
             }
         )
     }
+
+    if (showEnrichPreviewSheet && previewRoutes.isNotEmpty()) {
+        val activeEnrichRoute = (if (puzzleModeEnabled) puzzleState?.composedRoute else null)
+            ?: selectedPreviewRoute
+            ?: previewRoutes.firstOrNull()
+        val activeEnrichWaypoints = if (previewTargetWaypoints.size >= 2) {
+            previewTargetWaypoints
+        } else {
+            activeEnrichRoute?.waypoints.orEmpty()
+        }
+        RouteEnrichSheetDialog(
+            enrichedPois = previewEnrichedPois,
+            isLoading = isEnrichingPreview,
+            waypoints = activeEnrichWaypoints,
+            distanceUnit = settings.distanceUnit,
+            appLang = appLang,
+            onTogglePoi = { item -> togglePreviewEnrichedPoi(item) },
+            onFocusPoi = { item ->
+                showEnrichPreviewSheet = false
+                followUser = false
+                userHasManuallyMovedMap = true
+                mapFocusLat = item.poi.latitude
+                mapFocusLon = item.poi.longitude
+                cameraCommand = MapCameraCommand(
+                    id = System.nanoTime(),
+                    flyToLat = item.poi.latitude,
+                    flyToLon = item.poi.longitude,
+                    flyToZoom = 14.0
+                )
+            },
+            onRefresh = {
+                activeEnrichRoute?.let { runPreviewRouteEnrichment(it) }
+            },
+            onDismiss = { showEnrichPreviewSheet = false }
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -3920,6 +4186,7 @@ private fun MapSwitcherColorsOptionsSheet(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val appLang = LocalAppLang.current
+    val motoTheme = LocalMotoTheme.current
     val settings by viewModel.settingsSnapshot.collectAsState()
     val themeStyleMenu by viewModel.offlineMapManager.activeThemeStyleMenu.collectAsState()
 
@@ -3951,7 +4218,7 @@ private fun MapSwitcherColorsOptionsSheet(
         }
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = TftSurfaceDark) {
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = motoTheme.surface) {
         Column(
             modifier = Modifier
                 .padding(horizontal = 16.dp)
@@ -3960,7 +4227,7 @@ private fun MapSwitcherColorsOptionsSheet(
                 .heightIn(max = 520.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            TabRow(selectedTabIndex = activeTab, containerColor = CarbonObsidianBg, contentColor = RacingAmberPrimary) {
+            TabRow(selectedTabIndex = activeTab, containerColor = motoTheme.background, contentColor = motoTheme.primary) {
                 Tab(selected = activeTab == 0, onClick = { activeTab = 0 }, text = { Text(trRes(R.string.maps_switcher_title), fontSize = 12.sp, maxLines = 1) })
                 Tab(selected = activeTab == 1, onClick = { activeTab = 1 }, text = { Text(trRes(R.string.maps_colors_title), fontSize = 12.sp, maxLines = 1) })
                 Tab(selected = activeTab == 2, onClick = { activeTab = 2 }, text = { Text(tr("Options", "Možnosti", "ตัวเลือก"), fontSize = 12.sp, maxLines = 1) })
@@ -3998,7 +4265,7 @@ private fun MapSwitcherColorsOptionsSheet(
 
                         Text(
                             tr("ONLINE FREE MAPS", "ONLINE BEZPLATNÉ MAPY", "แผนที่ออนไลน์ฟรี"),
-                            color = TelemetryIceCyan,
+                            color = motoTheme.secondary,
                             fontSize = 10.sp,
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.Bold
@@ -4019,18 +4286,21 @@ private fun MapSwitcherColorsOptionsSheet(
 
                         Button(
                             onClick = onOpenDownloadMaps,
-                            colors = ButtonDefaults.buttonColors(containerColor = RacingAmberPrimary),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = motoTheme.primary,
+                                contentColor = motoTheme.onPrimary
+                            ),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Icon(Icons.Default.Download, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Default.Download, contentDescription = null, tint = motoTheme.onPrimary, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text(trRes(R.string.maps_download_more), color = Color.White, fontWeight = FontWeight.Bold)
+                            Text(trRes(R.string.maps_download_more), color = motoTheme.onPrimary, fontWeight = FontWeight.Bold)
                         }
                     }
 
                     // TAB 1: MAP COLORS (Live without moving camera!)
                     1 -> {
-                        Text(tr("COLOR PRESETS", "FAREBNÉ PREDVOĽBY", "ชุดสีที่ตั้งไว้"), color = TelemetryIceCyan, fontSize = 10.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                        Text(tr("COLOR PRESETS", "FAREBNÉ PREDVOĽBY", "ชุดสีที่ตั้งไว้"), color = motoTheme.secondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
                         Row(
                             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -4064,7 +4334,7 @@ private fun MapSwitcherColorsOptionsSheet(
                             }
                         }
 
-                        Text(tr("ROUTE LINE COLOR", "FARBA TRASY", "สีเส้นทาง"), color = TelemetryIceCyan, fontSize = 10.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                        Text(tr("ROUTE LINE COLOR", "FARBA TRASY", "สีเส้นทาง"), color = motoTheme.secondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -4204,7 +4474,7 @@ private fun MapSwitcherColorsOptionsSheet(
                         )
 
                         // Map Layer Visibility Toggles
-                        Text(tr("MAP FEATURES", "PRVKY MAPY", "องค์ประกอบแผนที่"), color = TelemetryIceCyan, fontSize = 10.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                        Text(tr("MAP FEATURES", "PRVKY MAPY", "องค์ประกอบแผนที่"), color = motoTheme.secondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
                         OptionToggleRow(tr("3D / Footprint Buildings", "Budovy", "อาคาร 3 มิติ / โครงร่างอาคาร"), settings.showMapBuildings) { v ->
                             viewModel.updateSettings { it.showMapBuildings = v }
                         }
@@ -4228,23 +4498,23 @@ private fun MapSwitcherColorsOptionsSheet(
                             viewModel.updateSettings { it.autoZoomBySpeed = v }
                         }
 
-                        HorizontalDivider(color = TitaniumBorder)
+                        HorizontalDivider(color = motoTheme.border)
                         OutlinedButton(
                             onClick = onOpenAutoPoiSheet,
-                            border = BorderStroke(1.dp, TelemetryIceCyan),
+                            border = BorderStroke(1.dp, motoTheme.secondary),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Icon(Icons.Default.Place, contentDescription = null, tint = TelemetryIceCyan, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Default.Place, contentDescription = null, tint = motoTheme.secondary, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(trRes(R.string.nav_auto_poi_title), color = TelemetryIceCyan, fontWeight = FontWeight.Bold)
+                            Text(trRes(R.string.nav_auto_poi_title), color = motoTheme.secondary, fontWeight = FontWeight.Bold)
                         }
 
                         // Mapsforge Render Theme Selector + Custom .xml Import
-                        HorizontalDivider(color = TitaniumBorder)
+                        HorizontalDivider(color = motoTheme.border)
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text(tr("OFFLINE .MAP RENDER THEME", "ŠTÝL OFFLINE .MAP", "ธีมแสดงผลแผนที่ออฟไลน์ .MAP"), color = RacingAmberPrimary, fontSize = 10.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                            Text(tr("OFFLINE .MAP RENDER THEME", "ŠTÝL OFFLINE .MAP", "ธีมแสดงผลแผนที่ออฟไลน์ .MAP"), color = motoTheme.primary, fontSize = 10.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
                             TextButton(onClick = { importXmlThemeLauncher.launch(arrayOf("text/xml", "application/xml", "*/*")) }) {
-                                Text(tr("+ Import .xml", "+ Import .xml", "+ นำเข้า .xml"), color = TelemetryIceCyan, fontSize = 11.sp)
+                                Text(tr("+ Import .xml", "+ Import .xml", "+ นำเข้า .xml"), color = motoTheme.secondary, fontSize = 11.sp)
                             }
                         }
                         val builtInThemes = listOf(
@@ -4303,7 +4573,7 @@ private fun MapSwitcherColorsOptionsSheet(
 
     infoSource?.let { src ->
         AlertDialog(
-            containerColor = TftSurfaceDark,
+            containerColor = motoTheme.surface,
             onDismissRequest = { infoSource = null },
             title = {
                 Text(
@@ -4317,7 +4587,7 @@ private fun MapSwitcherColorsOptionsSheet(
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
                         text = trRes(R.string.maps_source_info_title),
-                        color = TelemetryIceCyan,
+                        color = motoTheme.secondary,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -4337,7 +4607,7 @@ private fun MapSwitcherColorsOptionsSheet(
                     )
                     Text(
                         text = src.attributionUrl,
-                        color = TelemetryIceCyan,
+                        color = motoTheme.secondary,
                         fontSize = 11.sp,
                         fontFamily = FontFamily.Monospace
                     )
@@ -4351,12 +4621,12 @@ private fun MapSwitcherColorsOptionsSheet(
                         }
                     }
                 ) {
-                    Text(trRes(R.string.maps_source_open_link), color = TelemetryIceCyan, fontWeight = FontWeight.Bold)
+                    Text(trRes(R.string.maps_source_open_link), color = motoTheme.secondary, fontWeight = FontWeight.Bold)
                 }
             },
             confirmButton = {
                 TextButton(onClick = { infoSource = null }) {
-                    Text(trRes(R.string.action_close), color = RacingAmberPrimary, fontWeight = FontWeight.Bold)
+                    Text(trRes(R.string.action_close), color = motoTheme.primary, fontWeight = FontWeight.Bold)
                 }
             }
         )
@@ -4375,6 +4645,7 @@ private fun AutoShowPoiAndCacheSheet(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val appLang = LocalAppLang.current
+    val motoTheme = LocalMotoTheme.current
     val settings by viewModel.settingsSnapshot.collectAsState()
     val bgDownloads by BackgroundDownloadService.summary.collectAsState()
 
@@ -4449,7 +4720,7 @@ private fun AutoShowPoiAndCacheSheet(
         }
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = TftSurfaceDark) {
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = motoTheme.surface) {
         Column(
             modifier = Modifier
                 .padding(horizontal = 16.dp)
@@ -4473,13 +4744,13 @@ private fun AutoShowPoiAndCacheSheet(
                     fontSize = 12.sp
                 )
                 Surface(
-                    color = TelemetryIceCyan.copy(alpha = 0.12f),
-                    border = BorderStroke(1.dp, TelemetryIceCyan.copy(alpha = 0.45f)),
+                    color = motoTheme.secondary.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, motoTheme.secondary.copy(alpha = 0.45f)),
                     shape = RoundedCornerShape(8.dp)
                 ) {
                     Text(
                         text = trRes(R.string.nav_auto_poi_cached_hint),
-                        color = TelemetryIceCyan,
+                        color = motoTheme.secondary,
                         fontSize = 11.sp,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                     )
@@ -4493,7 +4764,7 @@ private fun AutoShowPoiAndCacheSheet(
                     "AUTOMATICKY ZOBRAZIŤ KATEGÓRIE",
                     "แสดงหมวดหมู่ใกล้เคียงอัตโนมัติ"
                 ),
-                color = TelemetryIceCyan,
+                color = motoTheme.secondary,
                 fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace,
                 fontWeight = FontWeight.Bold
@@ -4511,7 +4782,7 @@ private fun AutoShowPoiAndCacheSheet(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(8.dp))
-                            .background(if (checked) catColor.copy(alpha = 0.12f) else TftSurfaceElevated.copy(alpha = 0.5f))
+                            .background(if (checked) catColor.copy(alpha = 0.12f) else motoTheme.surfaceElevated.copy(alpha = 0.5f))
                             .clickable { onToggle(!checked) }
                             .padding(horizontal = 10.dp, vertical = 4.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -4552,7 +4823,7 @@ private fun AutoShowPoiAndCacheSheet(
             // Nearby Radius chips
             Text(
                 text = trRes(R.string.nav_auto_poi_radius).uppercase(Locale.US),
-                color = TelemetryIceCyan,
+                color = motoTheme.secondary,
                 fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace,
                 fontWeight = FontWeight.Bold
@@ -4575,7 +4846,7 @@ private fun AutoShowPoiAndCacheSheet(
                 }
             }
 
-            HorizontalDivider(color = TitaniumBorder)
+            HorizontalDivider(color = motoTheme.border)
 
             // Download POIs in Current Map Area to Cache
             Text(
@@ -4627,14 +4898,14 @@ private fun AutoShowPoiAndCacheSheet(
             ) {
                 Text(
                     text = trRes(R.string.nav_offline_poi_distance).uppercase(Locale.US),
-                    color = RacingAmberPrimary,
+                    color = motoTheme.primary,
                     fontSize = 10.sp,
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
                     text = "$poiRadiusKm km",
-                    color = TelemetryIceCyan,
+                    color = motoTheme.secondary,
                     fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace
                 )
@@ -4784,7 +5055,7 @@ private fun AutoShowPoiAndCacheSheet(
                 )
             }
 
-            HorizontalDivider(color = TitaniumBorder)
+            HorizontalDivider(color = motoTheme.border)
 
             // POI Cache Size Limit (max 4 GB)
             Text(
@@ -4793,7 +5064,7 @@ private fun AutoShowPoiAndCacheSheet(
                     "LIMIT VEĽKOSTI POI CACHE (MAX 4 GB)",
                     "จำกัดขนาดแคช POI (สูงสุด 4 GB)"
                 ),
-                color = RacingAmberPrimary,
+                color = motoTheme.primary,
                 fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace,
                 fontWeight = FontWeight.Bold
@@ -4813,7 +5084,7 @@ private fun AutoShowPoiAndCacheSheet(
                     cacheStats.tileCount,
                     cacheStats.cachedPoiCount
                 ),
-                color = TelemetryIceCyan,
+                color = motoTheme.secondary,
                 fontSize = 11.sp,
                 fontFamily = FontFamily.Monospace
             )
@@ -4829,8 +5100,8 @@ private fun AutoShowPoiAndCacheSheet(
                             "${stat.approxBytes / 1024L} KB"
                         }
                         Surface(
-                            color = TftSurfaceElevated,
-                            border = BorderStroke(1.dp, TitaniumBorder),
+                            color = motoTheme.surfaceElevated,
+                            border = BorderStroke(1.dp, motoTheme.border),
                             shape = RoundedCornerShape(8.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
@@ -4859,7 +5130,7 @@ private fun AutoShowPoiAndCacheSheet(
                                         )
                                         Text(
                                             text = "${stat.poiCount} POIs • $sizeStr",
-                                            color = TelemetryIceCyan,
+                                            color = motoTheme.secondary,
                                             fontSize = 10.sp,
                                             fontFamily = FontFamily.Monospace
                                         )
@@ -4954,9 +5225,10 @@ private fun MapSourceRow(
     onClick: () -> Unit,
     onInfoClick: () -> Unit
 ) {
+    val motoTheme = LocalMotoTheme.current
     Surface(
-        color = if (selected) ApexEmeraldGreen.copy(alpha = 0.16f) else TftSurfaceElevated,
-        border = BorderStroke(1.dp, if (selected) ApexEmeraldGreen else TitaniumBorder),
+        color = if (selected) ApexEmeraldGreen.copy(alpha = 0.16f) else motoTheme.surfaceElevated,
+        border = BorderStroke(1.dp, if (selected) ApexEmeraldGreen else motoTheme.border),
         shape = RoundedCornerShape(8.dp),
         modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)
     ) {
@@ -4970,7 +5242,7 @@ private fun MapSourceRow(
                     Icon(
                         imageVector = if (isOffline) Icons.Default.DownloadForOffline else Icons.Default.Public,
                         contentDescription = null,
-                        tint = if (isOffline) ApexEmeraldGreen else TelemetryIceCyan,
+                        tint = if (isOffline) ApexEmeraldGreen else motoTheme.secondary,
                         modifier = Modifier.size(16.dp)
                     )
                     Text(title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
@@ -4988,7 +5260,7 @@ private fun MapSourceRow(
                     Icon(
                         imageVector = Icons.Default.Info,
                         contentDescription = trRes(R.string.maps_source_info_title),
-                        tint = TelemetryIceCyan,
+                        tint = motoTheme.secondary,
                         modifier = Modifier.size(18.dp)
                     )
                 }
@@ -5008,16 +5280,17 @@ private fun ColorSliderRow(
     valueLabel: String,
     onValueChange: (Float) -> Unit
 ) {
+    val motoTheme = LocalMotoTheme.current
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(label, color = Color.White, fontSize = 12.sp)
-            Text(valueLabel, color = TelemetryIceCyan, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+            Text(valueLabel, color = motoTheme.secondary, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
         }
         Slider(
             value = value.coerceIn(range.start, range.endInclusive),
             onValueChange = onValueChange,
             valueRange = range,
-            colors = SliderDefaults.colors(thumbColor = RacingAmberPrimary, activeTrackColor = RacingAmberPrimary)
+            colors = SliderDefaults.colors(thumbColor = motoTheme.primary, activeTrackColor = motoTheme.primary)
         )
     }
 }
@@ -5175,6 +5448,9 @@ private fun BoxScope.RouteOptionsPreviewCard(
     puzzleModeEnabled: Boolean = false,
     puzzlePiecesCount: Int = 0,
     puzzleComposedRoute: ComputedRoute? = null,
+    enrichedPoisCount: Int = 0,
+    isEnrichingPreview: Boolean = false,
+    onOpenEnrichPreview: () -> Unit = {},
     onTogglePuzzleMode: () -> Unit = {},
     onUndoPuzzlePiece: () -> Unit = {},
     onResetPuzzle: () -> Unit = {},
@@ -5481,6 +5757,62 @@ private fun BoxScope.RouteOptionsPreviewCard(
                                 fontWeight = if (puzzleModeEnabled) FontWeight.Bold else FontWeight.Normal,
                                 maxLines = 1
                             )
+                        }
+                    }
+                }
+                val enrichActive = enrichedPoisCount > 0 || isEnrichingPreview
+                val enrichTint = overlayPalette.accentCyan
+                Surface(
+                    onClick = onOpenEnrichPreview,
+                    color = if (enrichActive) enrichTint.copy(alpha = 0.18f) else overlayPalette.surfaceElevated,
+                    border = BorderStroke(
+                        width = if (enrichActive) 1.25.dp else 1.dp,
+                        color = if (enrichActive) enrichTint else overlayPalette.border
+                    ),
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier.height(24.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (isEnrichingPreview) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(10.dp),
+                                strokeWidth = 1.5.dp,
+                                color = enrichTint
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.AutoAwesome,
+                                contentDescription = null,
+                                tint = if (enrichActive) enrichTint else overlayPalette.textSecondary,
+                                modifier = Modifier.size(11.dp)
+                            )
+                        }
+                        Text(
+                            text = tr("Enrich", "Obohatiť", "เพิ่มจุดแวะ"),
+                            color = if (enrichActive) enrichTint else overlayPalette.textSecondary,
+                            fontSize = 10.sp,
+                            fontWeight = if (enrichActive) FontWeight.Bold else FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                        if (enrichedPoisCount > 0) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .background(enrichTint, CircleShape)
+                                    .padding(horizontal = 4.dp, vertical = 0.5.dp)
+                            ) {
+                                Text(
+                                    text = enrichedPoisCount.toString(),
+                                    color = Color.Black,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                            }
                         }
                     }
                 }
@@ -5914,6 +6246,7 @@ private fun RoutePreviewOptionCard(
             breakdown.percent(RouteTerrainType.ENDURO) == 0))
     val extraDistM = option.distanceMeters - minDistM
     val isLongerScenic = option.distanceMeters > minDistM * 1.05 && extraDistM >= 500.0
+    val motoTheme = LocalMotoTheme.current
 
     Surface(
         onClick = onSelect,
@@ -5977,7 +6310,7 @@ private fun RoutePreviewOptionCard(
                     if (option.isDirectBeeline) {
                         RoutePreviewMicroBadge(
                             text = trRes(R.string.nav_direct_beeline_badge),
-                            color = RacingAmberPrimary
+                            color = motoTheme.primary
                         )
                     }
                     if (roundtripScenicStopCount > 0) {
@@ -5990,7 +6323,7 @@ private fun RoutePreviewOptionCard(
                         val chain = borderAnalysis.formattedCountryChain().ifBlank { "!" }
                         RoutePreviewMicroBadge(
                             text = trRes(R.string.nav_border_badge, chain),
-                            color = RacingAmberPrimary
+                            color = motoTheme.primary
                         )
                     }
                     if (isStrictRoad) {
@@ -6002,7 +6335,7 @@ private fun RoutePreviewOptionCard(
                     if (isLongerScenic) {
                         RoutePreviewMicroBadge(
                             text = "+${UnitFormatter.formatDistance(extraDistM / 1000.0, distanceUnit)}",
-                            color = TelemetryIceCyan
+                            color = motoTheme.secondary
                         )
                     }
                     if (option.curveCount > 0) {
@@ -6012,13 +6345,13 @@ private fun RoutePreviewOptionCard(
                                 "${option.curveCount} zákr.",
                                 "${option.curveCount} โค้ง"
                             ),
-                            color = RacingAmberPrimary
+                            color = motoTheme.primary
                         )
                     }
                     if (option.scenicPoiCount > 0) {
                         RoutePreviewMicroBadge(
                             text = "★ ${option.scenicPoiCount}",
-                            color = TelemetryIceCyan
+                            color = motoTheme.secondary
                         )
                     }
                 }
@@ -6030,7 +6363,7 @@ private fun RoutePreviewOptionCard(
                         .fillMaxWidth()
                         .height(5.dp)
                         .clip(RoundedCornerShape(2.5.dp))
-                        .background(CarbonObsidianBg)
+                        .background(motoTheme.background)
                 ) {
                     RouteTerrainType.entries.forEach { tType ->
                         val frac = breakdown.fraction(tType)
@@ -6050,7 +6383,7 @@ private fun RoutePreviewOptionCard(
                         .fillMaxWidth()
                         .height(5.dp)
                         .clip(RoundedCornerShape(2.5.dp))
-                        .background(if (isSelected) ApexEmeraldGreen else TitaniumBorder)
+                        .background(if (isSelected) ApexEmeraldGreen else motoTheme.border)
                 )
             }
         }
@@ -6094,10 +6427,11 @@ internal fun BorderCrossingWarningBanner(
             trRes(R.string.nav_border_avoid_impossible, chain)
     }
     val showAvoidButton = !analysis.endpointsInDifferentCountries && !avoidBorderCrossings
+    val motoTheme = LocalMotoTheme.current
 
     Surface(
-        color = RacingAmberPrimary.copy(alpha = 0.16f),
-        border = BorderStroke(1.dp, RacingAmberPrimary.copy(alpha = 0.72f)),
+        color = motoTheme.primary.copy(alpha = 0.16f),
+        border = BorderStroke(1.dp, motoTheme.primary.copy(alpha = 0.72f)),
         shape = RoundedCornerShape(if (compact) 8.dp else 10.dp),
         modifier = modifier
     ) {
@@ -6115,7 +6449,7 @@ internal fun BorderCrossingWarningBanner(
                 Icon(
                     imageVector = Icons.Default.Warning,
                     contentDescription = null,
-                    tint = RacingAmberPrimary,
+                    tint = motoTheme.primary,
                     modifier = Modifier.size(if (compact) 14.dp else 16.dp)
                 )
                 Text(
@@ -6130,7 +6464,10 @@ internal fun BorderCrossingWarningBanner(
             if (showAvoidButton) {
                 Button(
                     onClick = onAvoidBorders,
-                    colors = ButtonDefaults.buttonColors(containerColor = RacingAmberPrimary),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = motoTheme.primary,
+                        contentColor = motoTheme.onPrimary
+                    ),
                     shape = RoundedCornerShape(7.dp),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                     modifier = Modifier.height(if (compact) 26.dp else 30.dp)
@@ -6138,13 +6475,13 @@ internal fun BorderCrossingWarningBanner(
                     Icon(
                         imageVector = Icons.Default.PublicOff,
                         contentDescription = null,
-                        tint = Color.Black,
+                        tint = motoTheme.onPrimary,
                         modifier = Modifier.size(if (compact) 12.dp else 14.dp)
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
                         text = trRes(R.string.nav_border_avoid_action),
-                        color = Color.Black,
+                        color = motoTheme.onPrimary,
                         fontWeight = FontWeight.Black,
                         fontSize = if (compact) 10.sp else 11.sp,
                         maxLines = 1
@@ -6256,6 +6593,7 @@ private fun PortraitNavBottomPanel(
     onOpenPlanner: () -> Unit,
     onStopNav: () -> Unit
 ) {
+    val motoTheme = LocalMotoTheme.current
     Column(modifier = modifier, verticalArrangement = Arrangement.SpaceBetween) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Column {
@@ -6271,7 +6609,7 @@ private fun PortraitNavBottomPanel(
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
                     text = if (isCarProfile) String.format(Locale.US, "%.2f G", abs(lateralG)) else "${abs(leanDeg).toInt()}°",
-                    color = RacingAmberPrimary,
+                    color = motoTheme.primary,
                     fontSize = 26.sp,
                     fontWeight = FontWeight.Black,
                     fontFamily = FontFamily.Monospace
@@ -6289,7 +6627,7 @@ private fun PortraitNavBottomPanel(
             Column(horizontalAlignment = Alignment.End) {
                 Text(
                     text = UnitFormatter.formatDistance(navState.remainingDistanceMeters / 1000.0, settings.distanceUnit),
-                    color = TelemetryIceCyan,
+                    color = motoTheme.secondary,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -6306,19 +6644,22 @@ private fun PortraitNavBottomPanel(
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Button(
                 onClick = onAddStop,
-                colors = ButtonDefaults.buttonColors(containerColor = RacingAmberPrimary),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = motoTheme.primary,
+                    contentColor = motoTheme.onPrimary
+                ),
                 modifier = Modifier.weight(1f).height(48.dp),
                 contentPadding = PaddingValues(4.dp)
             ) {
-                Text(trRes(R.string.nav_add_stop), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                Text(trRes(R.string.nav_add_stop), color = motoTheme.onPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
             }
             OutlinedButton(
                 onClick = onOpenPoi,
-                border = BorderStroke(1.dp, TelemetryIceCyan),
+                border = BorderStroke(1.dp, motoTheme.secondary),
                 modifier = Modifier.weight(1f).height(48.dp),
                 contentPadding = PaddingValues(4.dp)
             ) {
-                Text("POI", color = TelemetryIceCyan, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                Text("POI", color = motoTheme.secondary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
             }
             OutlinedButton(
                 onClick = onToggleRoadbook,
@@ -6372,14 +6713,15 @@ private fun LandscapeNavDashboardColumn(
     onResetTrip2: () -> Unit,
     onStopNav: () -> Unit
 ) {
+    val motoTheme = LocalMotoTheme.current
     Column(modifier = modifier, verticalArrangement = Arrangement.SpaceBetween) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(maneuverIcon(navState.nextInstruction?.turnType), contentDescription = null, tint = RacingAmberPrimary, modifier = Modifier.size(38.dp))
+            Icon(maneuverIcon(navState.nextInstruction?.turnType), contentDescription = null, tint = motoTheme.primary, modifier = Modifier.size(38.dp))
             Spacer(modifier = Modifier.width(8.dp))
             Column {
                 Text(
                     text = "${navState.distanceToNextManeuverMeters.toInt()} m",
-                    color = TelemetryIceCyan,
+                    color = motoTheme.secondary,
                     fontWeight = FontWeight.Black,
                     fontSize = 18.sp,
                     fontFamily = FontFamily.Monospace
@@ -6416,20 +6758,20 @@ private fun LandscapeNavDashboardColumn(
             }
             Text(
                 text = "${settings.speedUnit.label} • $metricLabel",
-                color = RacingAmberPrimary,
+                color = motoTheme.primary,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold
             )
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-            Surface(color = TftSurfaceElevated, shape = RoundedCornerShape(6.dp), modifier = Modifier.weight(1f).clickable { onResetTrip1() }) {
+            Surface(color = motoTheme.surfaceElevated, shape = RoundedCornerShape(6.dp), modifier = Modifier.weight(1f).clickable { onResetTrip1() }) {
                 Column(modifier = Modifier.padding(6.dp)) {
                     Text(tr("TRIP 1", "TRIP 1", "ทริป 1"), color = Color.Gray, fontSize = 9.sp)
                     Text("${String.format(Locale.US, "%.1f", navState.trip1Km)} km", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                 }
             }
-            Surface(color = TftSurfaceElevated, shape = RoundedCornerShape(6.dp), modifier = Modifier.weight(1f).clickable { onResetTrip2() }) {
+            Surface(color = motoTheme.surfaceElevated, shape = RoundedCornerShape(6.dp), modifier = Modifier.weight(1f).clickable { onResetTrip2() }) {
                 Column(modifier = Modifier.padding(6.dp)) {
                     Text(tr("TRIP 2", "TRIP 2", "ทริป 2"), color = Color.Gray, fontSize = 9.sp)
                     Text("${String.format(Locale.US, "%.1f", navState.trip2Km)} km", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
@@ -6443,7 +6785,7 @@ private fun LandscapeNavDashboardColumn(
                 "SMER ${bearingDeg.toInt()}° • SKLON ${String.format(Locale.US, "%.1f", pitchDeg)}°",
                 "ทิศ ${bearingDeg.toInt()}° • ก้มเงย ${String.format(Locale.US, "%.1f", pitchDeg)}°"
             ),
-            color = TelemetryIceCyan,
+            color = motoTheme.secondary,
             fontSize = 10.sp,
             fontFamily = FontFamily.Monospace
         )
@@ -6453,19 +6795,27 @@ private fun LandscapeNavDashboardColumn(
 
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                Button(onClick = onZoomIn, modifier = Modifier.weight(1f).height(44.dp), colors = ButtonDefaults.buttonColors(containerColor = TftSurfaceElevated)) {
+                Button(onClick = onZoomIn, modifier = Modifier.weight(1f).height(44.dp), colors = ButtonDefaults.buttonColors(containerColor = motoTheme.surfaceElevated)) {
                     Text("+", fontSize = 18.sp, fontWeight = FontWeight.Black, color = Color.White)
                 }
-                Button(onClick = onZoomOut, modifier = Modifier.weight(1f).height(44.dp), colors = ButtonDefaults.buttonColors(containerColor = TftSurfaceElevated)) {
+                Button(onClick = onZoomOut, modifier = Modifier.weight(1f).height(44.dp), colors = ButtonDefaults.buttonColors(containerColor = motoTheme.surfaceElevated)) {
                     Text("−", fontSize = 18.sp, fontWeight = FontWeight.Black, color = Color.White)
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                Button(onClick = onAddStop, modifier = Modifier.weight(1f).height(44.dp), colors = ButtonDefaults.buttonColors(containerColor = RacingAmberPrimary), contentPadding = PaddingValues(2.dp)) {
-                    Text(trRes(R.string.nav_add_stop), fontSize = 11.sp, color = Color.White, fontWeight = FontWeight.Bold)
+                Button(
+                    onClick = onAddStop,
+                    modifier = Modifier.weight(1f).height(44.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = motoTheme.primary,
+                        contentColor = motoTheme.onPrimary
+                    ),
+                    contentPadding = PaddingValues(2.dp)
+                ) {
+                    Text(trRes(R.string.nav_add_stop), fontSize = 11.sp, color = motoTheme.onPrimary, fontWeight = FontWeight.Bold)
                 }
                 OutlinedButton(onClick = onOpenPoi, modifier = Modifier.weight(0.7f).height(44.dp), contentPadding = PaddingValues(2.dp)) {
-                    Text("POI", fontSize = 11.sp, color = TelemetryIceCyan, fontWeight = FontWeight.Bold)
+                    Text("POI", fontSize = 11.sp, color = motoTheme.secondary, fontWeight = FontWeight.Bold)
                 }
                 OutlinedButton(onClick = onToggleRoadbook, modifier = Modifier.weight(0.8f).height(44.dp), contentPadding = PaddingValues(2.dp)) {
                     Text("RB", fontSize = 11.sp, color = WarningGold, fontWeight = FontWeight.Bold)
@@ -6495,6 +6845,7 @@ private fun DualLayerPoiSheet(
 ) {
     val scope = rememberCoroutineScope()
     val appLang = LocalAppLang.current
+    val motoTheme = LocalMotoTheme.current
     val savedWaypoints by viewModel.savedWaypoints.collectAsState()
     val navState by viewModel.navigationController.state.collectAsState()
     val settings by viewModel.settingsSnapshot.collectAsState()
@@ -6508,10 +6859,10 @@ private fun DualLayerPoiSheet(
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var isLoading by remember { mutableStateOf(false) }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = TftSurfaceDark) {
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = motoTheme.surface) {
         Column(modifier = Modifier.padding(16.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(trRes(R.string.nav_poi_along_route), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-            TabRow(selectedTabIndex = activeTab, containerColor = CarbonObsidianBg, contentColor = RacingAmberPrimary) {
+            TabRow(selectedTabIndex = activeTab, containerColor = motoTheme.background, contentColor = motoTheme.primary) {
                 Tab(selected = activeTab == 0, onClick = { activeTab = 0 }, text = { Text(tr("Free OSM POI (No Key)", "OSM POI (Bez kľúča)", "OSM POI ฟรี (ไม่ต้องใช้คีย์)"), fontSize = 12.sp) })
                 Tab(selected = activeTab == 1, onClick = { activeTab = 1 }, text = { Text(tr("Google Places (List)", "Google Places (Zoznam)", "Google Places (รายการ)"), fontSize = 12.sp) })
             }
@@ -6627,9 +6978,12 @@ private fun DualLayerPoiSheet(
                                 }
                             }
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = RacingAmberPrimary)
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = motoTheme.primary,
+                            contentColor = motoTheme.onPrimary
+                        )
                     ) {
-                        Text(tr("Go", "Hľadať", "ค้นหา"), color = Color.White)
+                        Text(tr("Go", "Hľadať", "ค้นหา"), color = motoTheme.onPrimary)
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
@@ -6645,8 +6999,8 @@ private fun DualLayerPoiSheet(
             LazyColumn(modifier = Modifier.heightIn(max = 280.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(listToShow, key = { it.id }) { poi ->
                     Card(
-                        colors = CardDefaults.cardColors(containerColor = TftSurfaceElevated),
-                        border = BorderStroke(1.dp, TitaniumBorder)
+                        colors = CardDefaults.cardColors(containerColor = motoTheme.surfaceElevated),
+                        border = BorderStroke(1.dp, motoTheme.border)
                     ) {
                         Column(modifier = Modifier.padding(10.dp).fillMaxWidth()) {
                             Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
@@ -6654,7 +7008,7 @@ private fun DualLayerPoiSheet(
                                     Text(poi.formattedBilingualName(), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                                     val distTxt = poi.formattedDistance(settings.distanceUnit, includeDetour = navState.isNavigating)
                                     val infoTxt = listOf(distTxt, poi.address.ifBlank { poi.category }).filter { it.isNotBlank() }.joinToString(" • ")
-                                    Text(infoTxt, color = TelemetryIceCyan, fontSize = 11.sp)
+                                    Text(infoTxt, color = motoTheme.secondary, fontSize = 11.sp)
                                     poi.rating?.let { r ->
                                         Text(
                                             "★ ${String.format(Locale.US, "%.1f", r)} (${poi.userRatingCount ?: 0}) • ${poi.latestReviewRelativeTime ?: poi.latestReviewPublishTimeIso.orEmpty()}",
@@ -6860,6 +7214,7 @@ private fun FavoritesAndOwnPoisSheet(
     onNavigateToWaypoint: (SavedWaypointEntity) -> Unit
 ) {
     val appLang = LocalAppLang.current
+    val motoTheme = LocalMotoTheme.current
     val savedWaypoints by viewModel.savedWaypoints.collectAsState()
     val homeWaypoint by viewModel.homeWaypoint.collectAsState()
 
@@ -6875,7 +7230,7 @@ private fun FavoritesAndOwnPoisSheet(
         }
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = TftSurfaceDark) {
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = motoTheme.surface) {
         Column(
             modifier = Modifier
                 .padding(horizontal = 16.dp)
@@ -7103,7 +7458,7 @@ private fun FavoritesAndOwnPoisSheet(
                 }
             }
 
-            HorizontalDivider(color = TitaniumBorder)
+            HorizontalDivider(color = motoTheme.border)
 
             // Saved POIs List
             Text(
@@ -7112,7 +7467,7 @@ private fun FavoritesAndOwnPoisSheet(
                     "ULOŽENÉ BODY (${favoritePois.size})",
                     "จุดสนใจที่บันทึกไว้ (${favoritePois.size})"
                 ),
-                color = TelemetryIceCyan,
+                color = motoTheme.secondary,
                 fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace,
                 fontWeight = FontWeight.Bold
@@ -7137,8 +7492,8 @@ private fun FavoritesAndOwnPoisSheet(
                             PoiResultItem.formatMetersCompact(d, distanceUnit)
                         } else ""
                         Surface(
-                            color = TftSurfaceElevated,
-                            border = BorderStroke(1.dp, TitaniumBorder),
+                            color = motoTheme.surfaceElevated,
+                            border = BorderStroke(1.dp, motoTheme.border),
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
@@ -7254,6 +7609,7 @@ private fun NearbyTripsSheet(
     ) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val motoTheme = LocalMotoTheme.current
     val tripsTeal = Color(0xFF00BFA5)
     var distanceKm by remember(initialDistanceKm) { mutableIntStateOf(initialDistanceKm.coerceIn(20, 600)) }
     var useDuration by remember(initialUseDuration) { mutableStateOf(initialUseDuration) }
@@ -7263,7 +7619,7 @@ private fun NearbyTripsSheet(
     var selectedStyle by remember(initialStyle) { mutableStateOf(initialStyle) }
     var selectedDirection by remember(initialDirection) { mutableStateOf(initialDirection) }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = TftSurfaceDark) {
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = motoTheme.surface) {
         Column(
             modifier = Modifier
                 .padding(horizontal = 16.dp)
@@ -7335,8 +7691,8 @@ private fun NearbyTripsSheet(
                         )
                         Surface(
                             onClick = onClearOrigin,
-                            color = CarbonObsidianBg,
-                            border = BorderStroke(1.dp, TelemetryIceCyan.copy(alpha = 0.7f)),
+                            color = motoTheme.background,
+                            border = BorderStroke(1.dp, motoTheme.secondary.copy(alpha = 0.7f)),
                             shape = RoundedCornerShape(8.dp)
                         ) {
                             Row(
@@ -7347,12 +7703,12 @@ private fun NearbyTripsSheet(
                                 Icon(
                                     imageVector = Icons.Default.MyLocation,
                                     contentDescription = null,
-                                    tint = TelemetryIceCyan,
+                                    tint = motoTheme.secondary,
                                     modifier = Modifier.size(12.dp)
                                 )
                                 Text(
                                     text = "GPS",
-                                    color = TelemetryIceCyan,
+                                    color = motoTheme.secondary,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -7812,16 +8168,16 @@ private fun NearbyTripsSheet(
                                     )
                                 },
                                 colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = RacingAmberPrimary.copy(alpha = 0.22f),
-                                    selectedLabelColor = RacingAmberPrimary,
-                                    containerColor = CarbonObsidianBg,
+                                    selectedContainerColor = motoTheme.primary.copy(alpha = 0.22f),
+                                    selectedLabelColor = motoTheme.primary,
+                                    containerColor = motoTheme.background,
                                     labelColor = Color.LightGray
                                 ),
                                 border = FilterChipDefaults.filterChipBorder(
                                     enabled = true,
                                     selected = isPinSelected,
-                                    borderColor = TitaniumBorder,
-                                    selectedBorderColor = RacingAmberPrimary
+                                    borderColor = motoTheme.border,
+                                    selectedBorderColor = motoTheme.primary
                                 )
                             )
                         }
@@ -7833,7 +8189,7 @@ private fun NearbyTripsSheet(
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
                     text = trRes(R.string.nav_roundtrip_direction),
-                    color = TelemetryIceCyan,
+                    color = motoTheme.secondary,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -7969,16 +8325,17 @@ private fun RoadTripDetailsSheet(
     onStartNavigation: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val motoTheme = LocalMotoTheme.current
     val outboundTeal = Color(0xFF00BFA5)
     val returnAmber = Color(0xFFFF6D00)
     val uniqPct = planned.uniquenessPercentage
-    val uniqColor = if (uniqPct >= 80) ApexEmeraldGreen else RacingAmberPrimary
+    val uniqColor = if (uniqPct >= 80) ApexEmeraldGreen else motoTheme.primary
     val plannedStopCount = remember(planned.stops) { planned.stops.count { it.isPlannedStop } }
     val passByHighlights = remember(planned.stops) {
         planned.stops.filter { it.triggerType == RouteStopTriggerType.HIGHLIGHT }
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = TftSurfaceDark) {
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = motoTheme.surface) {
         Column(
             modifier = Modifier
                 .padding(horizontal = 16.dp)
@@ -8449,7 +8806,7 @@ private fun RoadTripDetailsSheet(
             ) {
                 OutlinedButton(
                     onClick = onSaveTrip,
-                    border = BorderStroke(1.dp, RacingAmberPrimary),
+                    border = BorderStroke(1.dp, motoTheme.primary),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .weight(0.95f)
@@ -8458,13 +8815,13 @@ private fun RoadTripDetailsSheet(
                     Icon(
                         imageVector = Icons.Default.BookmarkAdd,
                         contentDescription = null,
-                        tint = RacingAmberPrimary,
+                        tint = motoTheme.primary,
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = tr("Save Trip", "Uložiť výlet", "บันทึกทริป"),
-                        color = RacingAmberPrimary,
+                        color = motoTheme.primary,
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.sp,
                         maxLines = 1,
@@ -8505,8 +8862,9 @@ private fun RoadTripStatChip(
     value: String,
     accentColor: Color
 ) {
+    val motoTheme = LocalMotoTheme.current
     Surface(
-        color = TftSurfaceDark,
+        color = motoTheme.surface,
         border = BorderStroke(1.dp, accentColor.copy(alpha = 0.45f)),
         shape = RoundedCornerShape(9.dp)
     ) {

@@ -43,24 +43,20 @@ import com.motogeek.telemetry.service.LiveTelemetryState
 import com.motogeek.telemetry.service.SpeedUnit
 import com.motogeek.telemetry.service.UnitFormatter
 import com.motogeek.telemetry.ui.components.FittedMetricText
+import com.motogeek.telemetry.ui.theme.LocalMotoTheme
+import com.motogeek.telemetry.ui.theme.MotoThemePalette
+import com.motogeek.telemetry.ui.theme.RedlineCrimson
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private val DashCarbonBg = Color(0xFF12161E)
-private val DashCardBg = Color(0xFF1A202B)
-private val DashTrackBg = Color(0xFF232B38)
-private val DashBorder = Color(0xFF2B3442)
-private val DashYellow = Color(0xFFFFD100)
-private val DashCyan = Color(0xFF00E5FF)
 private val DashGreen = Color(0xFF00E676)
 private val DashGreenBg = Color(0xFF1E8E3E)
 private val DashOrange = Color(0xFFFF6D00)
 private val DashAmber = Color(0xFFFFB300)
-private val DashCrimson = Color(0xFFFF1744)
+private val DashCrimson = RedlineCrimson
 private val DashCrimsonBg = Color(0xFFD93025)
 private val DashColdBlue = Color(0xFF64B5F6)
-private val DashMuted = Color(0xFF9AA4B2)
 
 private const val MAX_RPM_SCALE = 10_500f
 
@@ -74,6 +70,7 @@ fun CockpitObdLiveBanner(
     onOpenDiagnostics: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val motoTheme = LocalMotoTheme.current
     val obd2 = bleState.obd2
     val rpm = obd2?.engineRpm
     val coolantC = obd2?.coolantTempC
@@ -88,10 +85,10 @@ fun CockpitObdLiveBanner(
             .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onOpenDiagnostics),
         shape = RoundedCornerShape(10.dp),
-        color = DashCarbonBg,
+        color = motoTheme.surface,
         border = BorderStroke(
             width = 1.dp,
-            color = if (obd2?.milOn == true) DashCrimsonBg else DashYellow.copy(alpha = 0.5f)
+            color = if (obd2?.milOn == true) DashCrimsonBg else motoTheme.accentBorder
         )
     ) {
         Row(
@@ -103,13 +100,13 @@ fun CockpitObdLiveBanner(
         ) {
             Text(
                 text = obd2?.estimatedGear ?: "-",
-                color = Color.Black,
+                color = motoTheme.onPrimary,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Black,
                 maxLines = 1,
                 modifier = Modifier
                     .clip(RoundedCornerShape(5.dp))
-                    .background(DashYellow)
+                    .background(motoTheme.primary)
                     .padding(horizontal = 7.dp, vertical = 2.dp)
             )
 
@@ -132,7 +129,7 @@ fun CockpitObdLiveBanner(
 
             FittedMetricText(
                 text = coolantC?.let { "${it.roundToInt()}°C" } ?: "--°C",
-                color = thermalTintColor(thermal),
+                color = thermalTintColor(thermal, motoTheme),
                 maxFontSize = 13.sp,
                 minFontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
@@ -141,7 +138,7 @@ fun CockpitObdLiveBanner(
 
             FittedMetricText(
                 text = obd2?.throttlePct?.let { "${it.roundToInt()}%" } ?: "--%",
-                color = DashCyan,
+                color = motoTheme.secondary,
                 maxFontSize = 13.sp,
                 minFontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
@@ -175,7 +172,7 @@ fun CockpitObdLiveBanner(
 }
 
 /**
- * Full-screen glove-readable V-Strom OBD-II + Lean Angle Race Dash.
+ * Full-screen glove-readable OBD-II + Lean Angle Race Dash.
  */
 @Composable
 fun ObdRaceDashLayout(
@@ -186,6 +183,7 @@ fun ObdRaceDashLayout(
     onOpenDiagnostics: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val motoTheme = LocalMotoTheme.current
     val obd2 = bleState.obd2
     val spacing = if (isLandscape) 6.dp else 8.dp
 
@@ -193,8 +191,8 @@ fun ObdRaceDashLayout(
         modifier = modifier
             .fillMaxSize()
             .clip(RoundedCornerShape(12.dp))
-            .background(DashCarbonBg)
-            .border(1.dp, DashYellow.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
+            .background(motoTheme.surface)
+            .border(1.dp, motoTheme.accentBorder, RoundedCornerShape(12.dp))
             .padding(8.dp),
         verticalArrangement = Arrangement.spacedBy(spacing)
     ) {
@@ -285,6 +283,7 @@ private fun ObdTopTachStrip(
     obd2: BleObd2Reading?,
     isLandscape: Boolean
 ) {
+    val motoTheme = LocalMotoTheme.current
     val rpm = obd2?.engineRpm
     val shiftLevel = obd2?.shiftLightLevel
         ?.takeIf { it != Obd2ShiftLightLevel.OFF }
@@ -293,8 +292,8 @@ private fun ObdTopTachStrip(
     val borderColor = when (shiftLevel) {
         Obd2ShiftLightLevel.REDLINE -> DashCrimson
         Obd2ShiftLightLevel.SHIFT -> DashOrange
-        Obd2ShiftLightLevel.PRE_SHIFT -> DashYellow
-        Obd2ShiftLightLevel.OFF -> DashBorder
+        Obd2ShiftLightLevel.PRE_SHIFT -> motoTheme.primary
+        Obd2ShiftLightLevel.OFF -> motoTheme.border
     }
 
     val (badgeLabel, badgeBg, badgeFg) = when (shiftLevel) {
@@ -303,11 +302,11 @@ private fun ObdTopTachStrip(
         Obd2ShiftLightLevel.PRE_SHIFT,
         Obd2ShiftLightLevel.OFF -> when (bleState.obdConnectionState) {
             Obd2ConnectionState.CONNECTED -> Triple("CONNECTED", DashGreenBg, Color.White)
-            Obd2ConnectionState.CONNECTING -> Triple("CONNECTING", DashCyan, Color.Black)
+            Obd2ConnectionState.CONNECTING -> Triple("CONNECTING", motoTheme.secondary, motoTheme.onSecondary)
             Obd2ConnectionState.INITIALIZING -> Triple("INIT", DashAmber, Color.Black)
             Obd2ConnectionState.PAUSED -> Triple("PAUSED", Color(0xFF475569), Color.White)
             Obd2ConnectionState.ERROR -> Triple("ERROR", DashCrimsonBg, Color.White)
-            Obd2ConnectionState.DISCONNECTED -> Triple("KEY OFF", DashTrackBg, DashAmber)
+            Obd2ConnectionState.DISCONNECTED -> Triple("KEY OFF", motoTheme.border, DashAmber)
         }
     }
 
@@ -315,7 +314,7 @@ private fun ObdTopTachStrip(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .background(DashCardBg)
+            .background(motoTheme.surfaceElevated)
             .border(1.5.dp, borderColor, RoundedCornerShape(10.dp))
             .padding(horizontal = 10.dp, vertical = 7.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp)
@@ -351,7 +350,7 @@ private fun ObdTopTachStrip(
                 )
                 Text(
                     text = "RPM",
-                    color = DashMuted,
+                    color = motoTheme.textMuted,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(bottom = 5.dp),
@@ -375,7 +374,7 @@ private fun ObdTopTachStrip(
                 )
                 FittedMetricText(
                     text = "PEAK ${obd2?.peakRpm?.let { String.format(Locale.US, "%,d", it) } ?: "--"}",
-                    color = DashYellow,
+                    color = motoTheme.primary,
                     maxFontSize = 11.sp,
                     minFontSize = 11.sp,
                     fontWeight = FontWeight.Bold
@@ -393,6 +392,7 @@ private fun GearSpeedHeroCard(
     speedUnit: SpeedUnit,
     modifier: Modifier = Modifier
 ) {
+    val motoTheme = LocalMotoTheme.current
     val ecuSpeed = obd2?.ecuSpeedKmh
     val useEcuSpeed = bleState.obdConnectionState == Obd2ConnectionState.CONNECTED && (ecuSpeed ?: 0) > 0
     val displaySpeedKmh = if (useEcuSpeed) ecuSpeed!!.toDouble() else telemetryState.currentSpeedKmh
@@ -403,14 +403,14 @@ private fun GearSpeedHeroCard(
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(10.dp))
-            .background(DashCardBg)
-            .border(1.dp, DashYellow.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+            .background(motoTheme.surfaceElevated)
+            .border(1.dp, motoTheme.accentBorder, RoundedCornerShape(10.dp))
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.SpaceBetween
     ) {
         Text(
             text = "GEAR & SPEED",
-            color = DashMuted,
+            color = motoTheme.textMuted,
             fontSize = 10.sp,
             fontWeight = FontWeight.ExtraBold,
             maxLines = 1
@@ -424,14 +424,14 @@ private fun GearSpeedHeroCard(
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(10.dp))
-                    .background(DashYellow.copy(alpha = 0.14f))
-                    .border(1.5.dp, DashYellow, RoundedCornerShape(10.dp))
+                    .background(motoTheme.primary.copy(alpha = 0.14f))
+                    .border(1.5.dp, motoTheme.primary, RoundedCornerShape(10.dp))
                     .padding(horizontal = 14.dp, vertical = 2.dp),
                 contentAlignment = Alignment.Center
             ) {
                 FittedMetricText(
                     text = obd2?.estimatedGear ?: "-",
-                    color = DashYellow,
+                    color = motoTheme.primary,
                     maxFontSize = 56.sp,
                     minFontSize = 11.sp,
                     fontWeight = FontWeight.Black,
@@ -454,7 +454,7 @@ private fun GearSpeedHeroCard(
                 )
                 FittedMetricText(
                     text = "$speedLabel • ${if (useEcuSpeed) "ECU" else "GPS"}",
-                    color = DashMuted,
+                    color = motoTheme.textMuted,
                     maxFontSize = 11.sp,
                     minFontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
@@ -470,23 +470,24 @@ private fun LeanAngleHeroCard(
     telemetryState: LiveTelemetryState,
     modifier: Modifier = Modifier
 ) {
+    val motoTheme = LocalMotoTheme.current
     val leanDeg = telemetryState.leanAngleDeg
     val absLean = abs(leanDeg)
-    val leanColor = leanZoneColor(absLean)
+    val leanColor = leanZoneColor(absLean, motoTheme)
     val leanLabel = LeanAngleFilterPolicy.formatSignedLean(leanDeg)
     val leanFraction = (leanDeg.toFloat() / 60f).coerceIn(-1f, 1f)
 
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(10.dp))
-            .background(DashCardBg)
+            .background(motoTheme.surfaceElevated)
             .border(1.dp, leanColor.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.SpaceBetween
     ) {
         Text(
             text = "LEAN ANGLE",
-            color = DashMuted,
+            color = motoTheme.textMuted,
             fontSize = 10.sp,
             fontWeight = FontWeight.ExtraBold,
             maxLines = 1
@@ -507,7 +508,7 @@ private fun LeanAngleHeroCard(
                 .fillMaxWidth()
                 .height(8.dp)
                 .clip(RoundedCornerShape(4.dp))
-                .background(DashTrackBg),
+                .background(motoTheme.border),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
@@ -565,7 +566,7 @@ private fun LeanAngleHeroCard(
             Spacer(modifier = Modifier.width(4.dp))
             Text(
                 text = "C ${telemetryState.leftCorners + telemetryState.rightCorners}",
-                color = DashYellow,
+                color = motoTheme.primary,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1
@@ -579,20 +580,21 @@ private fun ThrottleLoadHeroCard(
     obd2: BleObd2Reading?,
     modifier: Modifier = Modifier
 ) {
+    val motoTheme = LocalMotoTheme.current
     val throttlePct = obd2?.throttlePct
     val throttleFraction = ((throttlePct ?: 0.0) / 100.0).toFloat().coerceIn(0f, 1f)
 
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(10.dp))
-            .background(DashCardBg)
-            .border(1.dp, DashBorder, RoundedCornerShape(10.dp))
+            .background(motoTheme.surfaceElevated)
+            .border(1.dp, motoTheme.border, RoundedCornerShape(10.dp))
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.SpaceBetween
     ) {
         Text(
             text = "THROTTLE & LOAD",
-            color = DashMuted,
+            color = motoTheme.textMuted,
             fontSize = 10.sp,
             fontWeight = FontWeight.ExtraBold,
             maxLines = 1
@@ -605,7 +607,7 @@ private fun ThrottleLoadHeroCard(
         ) {
             FittedMetricText(
                 text = throttlePct?.let { "${it.roundToInt()}%" } ?: "--%",
-                color = DashCyan,
+                color = motoTheme.secondary,
                 maxFontSize = 36.sp,
                 minFontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
@@ -613,7 +615,7 @@ private fun ThrottleLoadHeroCard(
             )
             Text(
                 text = "TPS",
-                color = DashMuted,
+                color = motoTheme.textMuted,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(bottom = 5.dp),
@@ -626,13 +628,13 @@ private fun ThrottleLoadHeroCard(
                 .fillMaxWidth()
                 .height(8.dp)
                 .clip(RoundedCornerShape(4.dp))
-                .background(DashTrackBg)
+                .background(motoTheme.border)
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth(throttleFraction)
                     .fillMaxHeight()
-                    .background(DashCyan)
+                    .background(motoTheme.secondary)
             )
         }
 
@@ -653,7 +655,7 @@ private fun ThrottleLoadHeroCard(
             Spacer(modifier = Modifier.width(4.dp))
             FittedMetricText(
                 text = obd2?.timingAdvanceDeg?.let { String.format(Locale.US, "ADV %.1f°", it) } ?: "ADV --°",
-                color = DashYellow,
+                color = motoTheme.primary,
                 maxFontSize = 12.sp,
                 minFontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
@@ -669,9 +671,10 @@ private fun ObdBottomHealthSection(
     isLandscape: Boolean,
     onOpenDiagnostics: () -> Unit
 ) {
+    val motoTheme = LocalMotoTheme.current
     val coolantC = obd2?.coolantTempC
     val thermal = resolveThermalState(obd2)
-    val thermalColor = thermalTintColor(thermal)
+    val thermalColor = thermalTintColor(thermal, motoTheme)
     val thermalPillText = if (thermal == Obd2EngineThermalState.UNKNOWN) "--" else thermal.name
 
     val battV = obd2?.batteryVoltageV ?: obd2?.controlModuleVoltageV
@@ -701,7 +704,7 @@ private fun ObdBottomHealthSection(
                 pillText = thermalPillText,
                 pillBg = thermalColor.copy(alpha = 0.2f),
                 pillFg = thermalColor,
-                borderColor = if (thermal == Obd2EngineThermalState.OVERHEAT || thermal == Obd2EngineThermalState.HOT) thermalColor else DashBorder,
+                borderColor = if (thermal == Obd2EngineThermalState.OVERHEAT || thermal == Obd2EngineThermalState.HOT) thermalColor else motoTheme.border,
                 onClick = onOpenDiagnostics,
                 modifier = Modifier.weight(1f)
             )
@@ -712,7 +715,7 @@ private fun ObdBottomHealthSection(
                 pillText = battPillText,
                 pillBg = battColor.copy(alpha = 0.2f),
                 pillFg = battColor,
-                borderColor = if (battColor == DashCrimson || battColor == DashAmber) battColor else DashBorder,
+                borderColor = if (battColor == DashCrimson || battColor == DashAmber) battColor else motoTheme.border,
                 onClick = onOpenDiagnostics,
                 modifier = Modifier.weight(1f)
             )
@@ -721,7 +724,7 @@ private fun ObdBottomHealthSection(
                 value = fuelLoopText,
                 valueColor = if (fuelLoopText.startsWith("CLOSED")) DashGreen else Color.White,
                 subtitle = "$o2Text • $trimText",
-                borderColor = DashBorder,
+                borderColor = motoTheme.border,
                 onClick = onOpenDiagnostics,
                 modifier = Modifier.weight(1f)
             )
@@ -730,7 +733,7 @@ private fun ObdBottomHealthSection(
                 value = diagTitle,
                 valueColor = diagColor,
                 subtitle = "TAP FOR DTCs",
-                borderColor = if (hasFault) DashCrimson else DashBorder,
+                borderColor = if (hasFault) DashCrimson else motoTheme.border,
                 onClick = onOpenDiagnostics,
                 modifier = Modifier.weight(1f)
             )
@@ -751,7 +754,7 @@ private fun ObdBottomHealthSection(
                     pillText = thermalPillText,
                     pillBg = thermalColor.copy(alpha = 0.2f),
                     pillFg = thermalColor,
-                    borderColor = if (thermal == Obd2EngineThermalState.OVERHEAT || thermal == Obd2EngineThermalState.HOT) thermalColor else DashBorder,
+                    borderColor = if (thermal == Obd2EngineThermalState.OVERHEAT || thermal == Obd2EngineThermalState.HOT) thermalColor else motoTheme.border,
                     onClick = onOpenDiagnostics,
                     modifier = Modifier.weight(1f)
                 )
@@ -762,7 +765,7 @@ private fun ObdBottomHealthSection(
                     pillText = battPillText,
                     pillBg = battColor.copy(alpha = 0.2f),
                     pillFg = battColor,
-                    borderColor = if (battColor == DashCrimson || battColor == DashAmber) battColor else DashBorder,
+                    borderColor = if (battColor == DashCrimson || battColor == DashAmber) battColor else motoTheme.border,
                     onClick = onOpenDiagnostics,
                     modifier = Modifier.weight(1f)
                 )
@@ -776,7 +779,7 @@ private fun ObdBottomHealthSection(
                     value = fuelLoopText,
                     valueColor = if (fuelLoopText.startsWith("CLOSED")) DashGreen else Color.White,
                     subtitle = "$o2Text • $trimText",
-                    borderColor = DashBorder,
+                    borderColor = motoTheme.border,
                     onClick = onOpenDiagnostics,
                     modifier = Modifier.weight(1f)
                 )
@@ -785,7 +788,7 @@ private fun ObdBottomHealthSection(
                     value = diagTitle,
                     valueColor = diagColor,
                     subtitle = "TAP FOR DTCs",
-                    borderColor = if (hasFault) DashCrimson else DashBorder,
+                    borderColor = if (hasFault) DashCrimson else motoTheme.border,
                     onClick = onOpenDiagnostics,
                     modifier = Modifier.weight(1f)
                 )
@@ -803,14 +806,15 @@ private fun ObdHealthTile(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     pillText: String? = null,
-    pillBg: Color = DashTrackBg,
+    pillBg: Color? = null,
     pillFg: Color = Color.White,
     subtitle: String? = null
 ) {
+    val motoTheme = LocalMotoTheme.current
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(9.dp))
-            .background(DashCardBg)
+            .background(motoTheme.surfaceElevated)
             .border(1.dp, borderColor, RoundedCornerShape(9.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 6.dp),
@@ -818,7 +822,7 @@ private fun ObdHealthTile(
     ) {
         Text(
             text = label,
-            color = DashMuted,
+            color = motoTheme.textMuted,
             fontSize = 9.sp,
             fontWeight = FontWeight.ExtraBold,
             maxLines = 1
@@ -848,7 +852,7 @@ private fun ObdHealthTile(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .clip(RoundedCornerShape(4.dp))
-                        .background(pillBg)
+                        .background(pillBg ?: motoTheme.border)
                         .padding(horizontal = 5.dp, vertical = 2.dp)
                 )
             }
@@ -875,6 +879,7 @@ private fun SegmentedRpmBar(
     barHeight: Dp,
     modifier: Modifier = Modifier
 ) {
+    val motoTheme = LocalMotoTheme.current
     val activeSegments = if ((rpm ?: 0) <= 0) {
         0
     } else {
@@ -891,8 +896,8 @@ private fun SegmentedRpmBar(
         for (i in 0 until segmentCount) {
             val fraction = (i + 1).toFloat() / segmentCount
             val segColor = when {
-                fraction <= 0.55f -> DashCyan
-                fraction <= 0.72f -> DashYellow
+                fraction <= 0.55f -> motoTheme.secondary
+                fraction <= 0.72f -> motoTheme.primary
                 fraction <= 0.85f -> DashOrange
                 else -> DashCrimson
             }
@@ -902,7 +907,7 @@ private fun SegmentedRpmBar(
                     .weight(1f)
                     .fillMaxHeight()
                     .clip(RoundedCornerShape(2.dp))
-                    .background(if (isLit) segColor else DashTrackBg)
+                    .background(if (isLit) segColor else motoTheme.border)
             )
         }
     }
@@ -917,13 +922,13 @@ private fun resolveThermalState(obd2: BleObd2Reading?): Obd2EngineThermalState {
     }
 }
 
-private fun thermalTintColor(state: Obd2EngineThermalState): Color = when (state) {
+private fun thermalTintColor(state: Obd2EngineThermalState, motoTheme: MotoThemePalette): Color = when (state) {
     Obd2EngineThermalState.COLD -> DashColdBlue
     Obd2EngineThermalState.WARMING -> Color(0xFFE0E6ED)
     Obd2EngineThermalState.OPTIMAL -> DashGreen
     Obd2EngineThermalState.HOT -> DashAmber
     Obd2EngineThermalState.OVERHEAT -> DashCrimson
-    Obd2EngineThermalState.UNKNOWN -> DashMuted
+    Obd2EngineThermalState.UNKNOWN -> motoTheme.textMuted
 }
 
 private fun batteryHealthColor(health: Obd2BatteryHealth): Color = when (health) {
@@ -946,11 +951,11 @@ private fun formatBatteryHealthLabel(health: Obd2BatteryHealth): String = when (
     Obd2BatteryHealth.UNKNOWN -> "--"
 }
 
-private fun leanZoneColor(absLeanDeg: Double): Color = when {
+private fun leanZoneColor(absLeanDeg: Double, motoTheme: MotoThemePalette): Color = when {
     absLeanDeg >= 48.0 -> DashCrimson
     absLeanDeg >= 40.0 -> Color(0xFFFF5722)
-    absLeanDeg >= 30.0 -> DashYellow
-    absLeanDeg >= 15.0 -> DashCyan
+    absLeanDeg >= 30.0 -> motoTheme.warning
+    absLeanDeg >= 15.0 -> motoTheme.secondary
     else -> DashGreen
 }
 

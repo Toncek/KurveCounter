@@ -68,6 +68,14 @@ object InstalledAppsRepository {
     fun launchPackage(context: Context, pkg: String): Boolean {
         val launchIntent = context.packageManager.getLaunchIntentForPackage(pkg) ?: return false
         launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (pkg == "com.google.android.apps.maps") {
+            FastResumeStateStore.updateAndPersistAsync(context.applicationContext) { snap ->
+                snap.copy(
+                    savedWallMs = System.currentTimeMillis(),
+                    activeUiSurface = ActiveUiSurface.GOOGLE_MAPS
+                )
+            }
+        }
         return runCatching {
             context.startActivity(launchIntent)
             true

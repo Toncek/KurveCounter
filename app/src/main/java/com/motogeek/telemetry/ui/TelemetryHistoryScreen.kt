@@ -83,6 +83,7 @@ fun TelemetryHistoryScreen(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val appLang = LocalAppLang.current
+    val motoTheme = LocalMotoTheme.current
 
     // Auto-select initialRideId when rides load
     LaunchedEffect(rides, initialRideId) {
@@ -256,7 +257,7 @@ fun TelemetryHistoryScreen(
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
-        containerColor = CarbonObsidianBg,
+        containerColor = motoTheme.background,
         topBar = {
             if (selectedRide == null) {
                 TopAppBar(
@@ -271,7 +272,7 @@ fun TelemetryHistoryScreen(
                     navigationIcon = {
                         if (onBack != null) {
                             IconButton(onClick = onBack) {
-                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = tr("Back", "Späť", "กลับ"), tint = RacingAmberPrimary)
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = tr("Back", "Späť", "กลับ"), tint = motoTheme.primary)
                             }
                         }
                     },
@@ -279,7 +280,7 @@ fun TelemetryHistoryScreen(
                         TextButton(onClick = { viewModel.toggleAppLanguage() }) {
                             Text(
                                 text = "${appLang.flagEmoji} ${appLang.shortLabel}",
-                                color = TelemetryIceCyan,
+                                color = motoTheme.secondary,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 11.sp
                             )
@@ -289,12 +290,12 @@ fun TelemetryHistoryScreen(
                                 importGpxLauncher.launch(arrayOf("application/gpx+xml", "application/xml", "text/xml", "*/*"))
                             }
                         ) {
-                            Icon(Icons.Filled.FileUpload, contentDescription = null, tint = RacingAmberPrimary, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Filled.FileUpload, contentDescription = null, tint = motoTheme.primary, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text(tr("Import GPX", "Import GPX", "นำเข้า GPX"), color = RacingAmberPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            Text(tr("Import GPX", "Import GPX", "นำเข้า GPX"), color = motoTheme.primary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         }
                     },
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = CarbonObsidianBg)
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = motoTheme.background)
                 )
             } else {
                 val ride = selectedRide!!
@@ -313,7 +314,7 @@ fun TelemetryHistoryScreen(
                             selectedRide = null
                             scrubbedTimestampMs = null
                         }) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = tr("Back", "Späť", "กลับ"), tint = RacingAmberPrimary)
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = tr("Back", "Späť", "กลับ"), tint = motoTheme.primary)
                         }
                     },
                     actions = {
@@ -324,7 +325,7 @@ fun TelemetryHistoryScreen(
                             Icon(Icons.Filled.Delete, contentDescription = tr("Delete", "Vymazať", "ลบ"), tint = RedlineCrimson)
                         }
                     },
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = CarbonObsidianBg)
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = motoTheme.background)
                 )
             }
         }
@@ -370,8 +371,8 @@ fun TelemetryHistoryScreen(
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp),
-                        colors = CardDefaults.cardColors(containerColor = TftSurfaceDark),
-                        border = BorderStroke(1.dp, TitaniumBorder)
+                        colors = CardDefaults.cardColors(containerColor = motoTheme.surface),
+                        border = BorderStroke(1.dp, motoTheme.border)
                     ) {
                         Row(
                             modifier = Modifier
@@ -389,13 +390,13 @@ fun TelemetryHistoryScreen(
                             SummaryKpiItem(
                                 label = tr("TOTAL DIST", "CELKOVO KM", "ระยะทางรวม"),
                                 value = UnitFormatter.formatDistance(totalKm, settings.distanceUnit, decimals = 0),
-                                color = RacingAmberPrimary,
+                                color = motoTheme.primary,
                                 modifier = Modifier.weight(1f)
                             )
                             SummaryKpiItem(
                                 label = tr("PEAK LEAN", "MAX NÁKLON", "เอียงสูงสุด"),
                                 value = "${peakLean.roundToInt()}°",
-                                color = TelemetryIceCyan,
+                                color = motoTheme.secondary,
                                 modifier = Modifier.weight(1f)
                             )
                             SummaryKpiItem(
@@ -436,10 +437,10 @@ fun TelemetryHistoryScreen(
                         singleLine = true,
                         shape = RoundedCornerShape(10.dp),
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = TftSurfaceDark,
-                            unfocusedContainerColor = TftSurfaceDark,
-                            focusedBorderColor = RacingAmberPrimary,
-                            unfocusedBorderColor = TitaniumBorder
+                            focusedContainerColor = motoTheme.surface,
+                            unfocusedContainerColor = motoTheme.surface,
+                            focusedBorderColor = motoTheme.primary,
+                            unfocusedBorderColor = motoTheme.border
                         )
                     )
                 }
@@ -465,12 +466,12 @@ fun TelemetryHistoryScreen(
                                 onClick = { selectedStyle = style },
                                 label = { Text(label, fontSize = 11.sp, fontWeight = FontWeight.Bold) },
                                 colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = RacingAmberPrimary.copy(alpha = 0.2f),
-                                    selectedLabelColor = RacingAmberPrimary
+                                    selectedContainerColor = motoTheme.primary.copy(alpha = 0.2f),
+                                    selectedLabelColor = motoTheme.primary
                                 ),
                                 border = FilterChipDefaults.filterChipBorder(
-                                    borderColor = if (selectedStyle == style) RacingAmberPrimary else TitaniumBorder,
-                                    selectedBorderColor = RacingAmberPrimary,
+                                    borderColor = if (selectedStyle == style) motoTheme.primary else motoTheme.border,
+                                    selectedBorderColor = motoTheme.primary,
                                     enabled = true,
                                     selected = selectedStyle == style
                                 )
@@ -488,12 +489,12 @@ fun TelemetryHistoryScreen(
                                     )
                                 },
                                 colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = TelemetryIceCyan.copy(alpha = 0.2f),
-                                    selectedLabelColor = TelemetryIceCyan
+                                    selectedContainerColor = motoTheme.secondary.copy(alpha = 0.2f),
+                                    selectedLabelColor = motoTheme.secondary
                                 ),
                                 border = FilterChipDefaults.filterChipBorder(
-                                    borderColor = if (filterActiveBikeOnly) TelemetryIceCyan else TitaniumBorder,
-                                    selectedBorderColor = TelemetryIceCyan,
+                                    borderColor = if (filterActiveBikeOnly) motoTheme.secondary else motoTheme.border,
+                                    selectedBorderColor = motoTheme.secondary,
                                     enabled = true,
                                     selected = filterActiveBikeOnly
                                 )
@@ -510,8 +511,8 @@ fun TelemetryHistoryScreen(
                                 .fillMaxWidth()
                                 .padding(top = 24.dp),
                             shape = RoundedCornerShape(12.dp),
-                            colors = CardDefaults.cardColors(containerColor = TftSurfaceDark),
-                            border = BorderStroke(1.dp, TitaniumBorder)
+                            colors = CardDefaults.cardColors(containerColor = motoTheme.surface),
+                            border = BorderStroke(1.dp, motoTheme.border)
                         ) {
                             Column(
                                 modifier = Modifier
@@ -548,7 +549,10 @@ fun TelemetryHistoryScreen(
                                     onClick = {
                                         importGpxLauncher.launch(arrayOf("application/gpx+xml", "application/xml", "text/xml", "*/*"))
                                     },
-                                    colors = ButtonDefaults.buttonColors(containerColor = RacingAmberPrimary),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = motoTheme.primary,
+                                        contentColor = motoTheme.onPrimary
+                                    ),
                                     shape = RoundedCornerShape(8.dp)
                                 ) {
                                     Icon(Icons.Filled.FileUpload, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -574,8 +578,8 @@ fun TelemetryHistoryScreen(
                                 .fillMaxWidth()
                                 .clickable { selectedRide = ride },
                             shape = RoundedCornerShape(10.dp),
-                            colors = CardDefaults.cardColors(containerColor = TftSurfaceDark),
-                            border = BorderStroke(1.dp, TitaniumBorder)
+                            colors = CardDefaults.cardColors(containerColor = motoTheme.surface),
+                            border = BorderStroke(1.dp, motoTheme.border)
                         ) {
                             Column(modifier = Modifier.padding(14.dp)) {
                                 // Title row
@@ -603,12 +607,12 @@ fun TelemetryHistoryScreen(
 
                                     Surface(
                                         shape = RoundedCornerShape(4.dp),
-                                        color = RacingAmberPrimary.copy(alpha = 0.15f),
-                                        border = BorderStroke(1.dp, RacingAmberPrimary.copy(alpha = 0.4f))
+                                        color = motoTheme.primary.copy(alpha = 0.15f),
+                                        border = BorderStroke(1.dp, motoTheme.primary.copy(alpha = 0.4f))
                                     ) {
                                         Text(
                                             text = ride.ridingStyleBadge,
-                                            color = RacingAmberPrimary,
+                                            color = motoTheme.primary,
                                             fontSize = 10.sp,
                                             fontWeight = FontWeight.Bold,
                                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -641,7 +645,7 @@ fun TelemetryHistoryScreen(
                                     RideMetricMini(
                                         label = tr("MAX LEAN", "NÁKLON", "เอียงสูงสุด"),
                                         value = LeanAngleFilterPolicy.formatPeakPair(ride.maxLeanLeftDeg, ride.maxLeanRightDeg),
-                                        highlightColor = TelemetryIceCyan,
+                                        highlightColor = motoTheme.secondary,
                                         modifier = Modifier.weight(1.2f)
                                     )
                                 }
@@ -712,8 +716,8 @@ fun TelemetryHistoryScreen(
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(10.dp),
-                        colors = CardDefaults.cardColors(containerColor = TftSurfaceDark),
-                        border = BorderStroke(1.dp, TitaniumBorder)
+                        colors = CardDefaults.cardColors(containerColor = motoTheme.surface),
+                        border = BorderStroke(1.dp, motoTheme.border)
                     ) {
                         Column(modifier = Modifier.padding(10.dp)) {
                             Text(
@@ -733,7 +737,7 @@ fun TelemetryHistoryScreen(
                                 OutlinedButton(
                                     onClick = { saveGpxLauncher.launch("ride_${ride.rideId}.gpx") },
                                     shape = RoundedCornerShape(6.dp),
-                                    border = BorderStroke(1.dp, TitaniumBorder),
+                                    border = BorderStroke(1.dp, motoTheme.border),
                                     modifier = Modifier.weight(1f).height(34.dp),
                                     contentPadding = PaddingValues(horizontal = 4.dp)
                                 ) {
@@ -754,7 +758,7 @@ fun TelemetryHistoryScreen(
                                         }
                                     },
                                     shape = RoundedCornerShape(6.dp),
-                                    border = BorderStroke(1.dp, TitaniumBorder),
+                                    border = BorderStroke(1.dp, motoTheme.border),
                                     modifier = Modifier.weight(1f).height(34.dp),
                                     contentPadding = PaddingValues(horizontal = 4.dp)
                                 ) {
@@ -766,11 +770,11 @@ fun TelemetryHistoryScreen(
                                 OutlinedButton(
                                     onClick = { saveCsvLauncher.launch("ride_${ride.rideId}.csv") },
                                     shape = RoundedCornerShape(6.dp),
-                                    border = BorderStroke(1.dp, TitaniumBorder),
+                                    border = BorderStroke(1.dp, motoTheme.border),
                                     modifier = Modifier.weight(1f).height(34.dp),
                                     contentPadding = PaddingValues(horizontal = 4.dp)
                                 ) {
-                                    Icon(Icons.Default.Download, contentDescription = null, tint = RacingAmberPrimary, modifier = Modifier.size(13.dp))
+                                    Icon(Icons.Default.Download, contentDescription = null, tint = motoTheme.primary, modifier = Modifier.size(13.dp))
                                     Spacer(modifier = Modifier.width(3.dp))
                                     Text(tr("Save CSV", "Uložiť CSV", "บันทึก CSV"), color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                                 }
@@ -794,11 +798,11 @@ fun TelemetryHistoryScreen(
                                         }
                                     },
                                     shape = RoundedCornerShape(6.dp),
-                                    border = BorderStroke(1.dp, TitaniumBorder),
+                                    border = BorderStroke(1.dp, motoTheme.border),
                                     modifier = Modifier.weight(1f).height(34.dp),
                                     contentPadding = PaddingValues(horizontal = 4.dp)
                                 ) {
-                                    Icon(Icons.Default.Videocam, contentDescription = null, tint = RacingAmberPrimary, modifier = Modifier.size(13.dp))
+                                    Icon(Icons.Default.Videocam, contentDescription = null, tint = motoTheme.primary, modifier = Modifier.size(13.dp))
                                     Spacer(modifier = Modifier.width(3.dp))
                                     Text(tr("Share CSV", "Zdieľať CSV", "แชร์ CSV"), color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                                 }
@@ -822,7 +826,10 @@ fun TelemetryHistoryScreen(
                                             }
                                         }
                                     },
-                                    colors = ButtonDefaults.buttonColors(containerColor = RacingAmberPrimary),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = motoTheme.primary,
+                                        contentColor = motoTheme.onPrimary
+                                    ),
                                     shape = RoundedCornerShape(6.dp),
                                     modifier = Modifier.weight(1f).height(34.dp),
                                     contentPadding = PaddingValues(horizontal = 4.dp)
@@ -842,8 +849,8 @@ fun TelemetryHistoryScreen(
                         Card(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(8.dp),
-                            colors = CardDefaults.cardColors(containerColor = TftSurfaceDark),
-                            border = BorderStroke(1.dp, TitaniumBorder)
+                            colors = CardDefaults.cardColors(containerColor = motoTheme.surface),
+                            border = BorderStroke(1.dp, motoTheme.border)
                         ) {
                             Column(modifier = Modifier.padding(12.dp)) {
                                 Text(
@@ -964,8 +971,8 @@ fun TelemetryHistoryScreen(
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(10.dp),
-                        colors = CardDefaults.cardColors(containerColor = TftSurfaceDark),
-                        border = BorderStroke(1.dp, TitaniumBorder)
+                        colors = CardDefaults.cardColors(containerColor = motoTheme.surface),
+                        border = BorderStroke(1.dp, motoTheme.border)
                     ) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -984,18 +991,18 @@ fun TelemetryHistoryScreen(
                                 DetailMetricTile(
                                     label = tr("ELEVATION GAIN", "PREVÝŠENIE", "ความสูงสะสม"),
                                     value = "+${UnitFormatter.formatAltitude(ride.elevationGainMeters, settings.altitudeUnit)}",
-                                    color = TelemetryIceCyan,
+                                    color = motoTheme.secondary,
                                     modifier = Modifier.weight(0.95f)
                                 )
                             }
 
-                            HorizontalDivider(color = TitaniumBorder, thickness = 0.5.dp)
+                            HorizontalDivider(color = motoTheme.border, thickness = 0.5.dp)
 
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 DetailMetricTile(
                                     label = tr("LATERAL G", "BOČNÉ PREŤAŽENIE", "แรง G ข้าง"),
                                     value = String.format(Locale.US, "%.2fg", ride.maxLateralG),
-                                    color = RacingAmberPrimary,
+                                    color = motoTheme.primary,
                                     modifier = Modifier.weight(1f)
                                 )
                                 DetailMetricTile(
@@ -1012,13 +1019,13 @@ fun TelemetryHistoryScreen(
                                 )
                             }
 
-                            HorizontalDivider(color = TitaniumBorder, thickness = 0.5.dp)
+                            HorizontalDivider(color = motoTheme.border, thickness = 0.5.dp)
 
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 DetailMetricTile(
                                     label = tr("TURN-IN RATE", "RÝCHLOSŤ KLOPENIA", "อัตราพลิกรถ"),
                                     value = String.format(Locale.US, "%.1f°/s", ride.maxTurnInRateDegPerSec),
-                                    color = TelemetryIceCyan,
+                                    color = motoTheme.secondary,
                                     modifier = Modifier.weight(1f)
                                 )
                                 DetailMetricTile(
@@ -1035,7 +1042,7 @@ fun TelemetryHistoryScreen(
                                 )
                             }
 
-                            HorizontalDivider(color = TitaniumBorder, thickness = 0.5.dp)
+                            HorizontalDivider(color = motoTheme.border, thickness = 0.5.dp)
 
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 DetailMetricTile(
@@ -1053,7 +1060,7 @@ fun TelemetryHistoryScreen(
                                 DetailMetricTile(
                                     label = tr("STYLE BADGE", "ŠTÝL JAZDY", "สไตล์การขี่"),
                                     value = ride.ridingStyleBadge,
-                                    color = RacingAmberPrimary,
+                                    color = motoTheme.primary,
                                     modifier = Modifier.weight(0.9f)
                                 )
                             }
@@ -1165,11 +1172,11 @@ fun TelemetryHistoryScreen(
                                             .clickable { scrubbedTimestampMs = corner.timestampMs },
                                         shape = RoundedCornerShape(8.dp),
                                         colors = CardDefaults.cardColors(
-                                            containerColor = if (isSelected) RacingAmberPrimary.copy(alpha = 0.2f) else TftSurfaceDark
+                                            containerColor = if (isSelected) motoTheme.primary.copy(alpha = 0.2f) else motoTheme.surface
                                         ),
                                         border = BorderStroke(
                                             1.dp,
-                                            if (isSelected) RacingAmberPrimary else TitaniumBorder
+                                            if (isSelected) motoTheme.primary else motoTheme.border
                                         )
                                     ) {
                                         Column(modifier = Modifier.padding(8.dp)) {
@@ -1185,7 +1192,7 @@ fun TelemetryHistoryScreen(
                                                 )
                                                 Text(
                                                     corner.direction.take(1).uppercase(),
-                                                    color = if (corner.direction.contains("Left", ignoreCase = true)) TelemetryIceCyan else WarningGold,
+                                                    color = if (corner.direction.contains("Left", ignoreCase = true)) motoTheme.secondary else WarningGold,
                                                     fontWeight = FontWeight.Bold,
                                                     fontSize = 12.sp
                                                 )
@@ -1235,8 +1242,8 @@ fun TelemetryHistoryScreen(
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(10.dp),
-                        colors = CardDefaults.cardColors(containerColor = TftSurfaceDark),
-                        border = BorderStroke(1.dp, TitaniumBorder)
+                        colors = CardDefaults.cardColors(containerColor = motoTheme.surface),
+                        border = BorderStroke(1.dp, motoTheme.border)
                     ) {
                         Column(modifier = Modifier.padding(16.dp)) {
                             Row(
@@ -1247,7 +1254,7 @@ fun TelemetryHistoryScreen(
                                     modifier = Modifier.weight(1f),
                                     horizontalAlignment = Alignment.Start
                                 ) {
-                                    Text(tr("LEFT", "VĽAVO", "ซ้าย"), fontWeight = FontWeight.Bold, color = TelemetryIceCyan, maxLines = 1, softWrap = false)
+                                    Text(tr("LEFT", "VĽAVO", "ซ้าย"), fontWeight = FontWeight.Bold, color = motoTheme.secondary, maxLines = 1, softWrap = false)
                                     AutoFitSingleLineText(
                                         text = "${tr("Avg Entry", "Priem. nájazd", "ความเร็วเข้าโค้งเฉลี่ย")}: ${String.format(Locale.US, "%.1f", UnitFormatter.convertSpeedFromKmh(avgLeftSpeed, settings.speedUnit))} ${settings.speedUnit.label}",
                                         color = Color.LightGray,
@@ -1310,7 +1317,7 @@ fun TelemetryHistoryScreen(
                                 // Used Tire (Left)
                                 val leftSweep = (ride.maxLeanLeftDeg.toFloat() / 60f).coerceIn(0f, 1f) * 90f
                                 drawArc(
-                                    color = TelemetryIceCyan,
+                                    color = motoTheme.secondary,
                                     startAngle = 270f - leftSweep,
                                     sweepAngle = leftSweep,
                                     useCenter = false,

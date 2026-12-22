@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.UserManager
 import android.util.Log
 import androidx.core.content.ContextCompat
+import com.motogeek.telemetry.BuildConfig
 import com.motogeek.telemetry.data.local.MotoGeekDatabase
 import com.motogeek.telemetry.domain.navigation.KurveAppCoordinator
 import kotlinx.coroutines.CoroutineScope
@@ -53,14 +54,14 @@ class BootCompletedReceiver : BroadcastReceiver() {
                             ContextCompat.startForegroundService(appContext, navRideIntent)
                         } catch (e: Exception) {
                             Log.w("BootCompletedReceiver", "FGS blocked on boot; posting one-tap resume notification", e)
-                            BluetoothAutoStartManager.showOneTapRideStartNotification(
+                            maybeShowBootRideStartNotification(
                                 context = appContext,
                                 vehicleId = savedNav.vehicleId,
                                 deviceLabel = "Active Route"
                             )
                         }
                     } else {
-                        BluetoothAutoStartManager.showOneTapRideStartNotification(
+                        maybeShowBootRideStartNotification(
                             context = appContext,
                             vehicleId = savedNav.vehicleId,
                             deviceLabel = "Active Route"
@@ -77,14 +78,14 @@ class BootCompletedReceiver : BroadcastReceiver() {
                             ContextCompat.startForegroundService(appContext, serviceIntent)
                         } catch (e: Exception) {
                             Log.w("BootCompletedReceiver", "FGS blocked on boot; posting one-tap monitoring notification", e)
-                            BluetoothAutoStartManager.showOneTapRideStartNotification(
+                            maybeShowBootRideStartNotification(
                                 context = appContext,
                                 vehicleId = "",
                                 deviceLabel = "KurveCounter"
                             )
                         }
                     } else {
-                        BluetoothAutoStartManager.showOneTapRideStartNotification(
+                        maybeShowBootRideStartNotification(
                             context = appContext,
                             vehicleId = "",
                             deviceLabel = "KurveCounter"
@@ -97,5 +98,18 @@ class BootCompletedReceiver : BroadcastReceiver() {
                 pendingResult.finish()
             }
         }
+    }
+
+    private fun maybeShowBootRideStartNotification(
+        context: Context,
+        vehicleId: String,
+        deviceLabel: String
+    ) {
+        if (BuildConfig.IS_DVR_LAUNCHER) return
+        BluetoothAutoStartManager.showOneTapRideStartNotification(
+            context = context,
+            vehicleId = vehicleId,
+            deviceLabel = deviceLabel
+        )
     }
 }

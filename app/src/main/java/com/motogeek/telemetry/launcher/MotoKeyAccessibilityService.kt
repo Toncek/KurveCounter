@@ -22,6 +22,23 @@ class MotoKeyAccessibilityService : AccessibilityService() {
         const val EXTRA_CMD = "cmd"
         private const val TAG = "MotoKeyA11y"
         private const val LONG_PRESS_TIMEOUT_MS = 550L
+        private const val SYSTEM_UI_PACKAGE = "com.android.systemui"
+
+        @Volatile
+        var lastForegroundPackage: String = ""
+            internal set
+
+        @Volatile
+        var lastForegroundTimestampMs: Long = 0L
+            internal set
+
+        fun recentForegroundPackageWithin(nowMs: Long, windowMs: Long): String? {
+            val pkg = lastForegroundPackage
+            val ts = lastForegroundTimestampMs
+            if (pkg.isBlank() || ts <= 0L) return null
+            val ageMs = nowMs - ts
+            return if (ageMs in 0L..windowMs) pkg else null
+        }
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -65,7 +82,16 @@ class MotoKeyAccessibilityService : AccessibilityService() {
         }
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event == null) return
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            val pkg = event.packageName?.toString()?.trim().orEmpty()
+            if (pkg.isNotBlank() && pkg != SYSTEM_UI_PACKAGE) {
+                lastForegroundPackage = pkg
+                lastForegroundTimestampMs = System.currentTimeMillis()
+            }
+        }
+    }
 
     override fun onInterrupt() {
         handler.removeCallbacksAndMessages(null)

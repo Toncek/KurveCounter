@@ -7,6 +7,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -49,6 +50,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -81,12 +83,18 @@ import com.motogeek.telemetry.domain.maps.MapVisualTheme
 import com.motogeek.telemetry.domain.maps.OfflineMapManager
 import com.motogeek.telemetry.domain.maps.ResolvedMapStyle
 import com.motogeek.telemetry.domain.navigation.ActiveNavigationUiState
+import com.motogeek.telemetry.domain.poi.OsmFreeSearchClient
+import com.motogeek.telemetry.domain.poi.OsmPoiCategory
 import com.motogeek.telemetry.domain.poi.PoiResultItem
+import com.motogeek.telemetry.domain.routing.GeoUtils
 import com.motogeek.telemetry.domain.routing.RoutePoint
 import com.motogeek.telemetry.domain.routing.SavedRouteHelper
 import com.motogeek.telemetry.domain.dsp.LeanAngleFilterPolicy
+import com.motogeek.telemetry.launcher.ActiveNavEngine
 import com.motogeek.telemetry.launcher.DvrHomeLayoutMode
 import com.motogeek.telemetry.launcher.DvrHomeLayoutPolicy
+import com.motogeek.telemetry.launcher.FastResumeSnapshot
+import com.motogeek.telemetry.launcher.LauncherModeManager
 import com.motogeek.telemetry.launcher.MotoMediaNotificationListener
 import com.motogeek.telemetry.launcher.OemDvrBridge
 import com.motogeek.telemetry.launcher.OemSystemBridge
@@ -96,15 +104,19 @@ import com.motogeek.telemetry.service.DistanceUnit
 import com.motogeek.telemetry.service.LiveTelemetryState
 import com.motogeek.telemetry.service.NetworkPolicyGuard
 import com.motogeek.telemetry.service.SettingsSnapshot
+import com.motogeek.telemetry.service.TelemetryPreferences
 import com.motogeek.telemetry.service.UnitFormatter
 import com.motogeek.telemetry.ui.MainViewModel
 import com.motogeek.telemetry.ui.collectAsStatePausable
 import com.motogeek.telemetry.ui.components.KurveMapLibreView
 import com.motogeek.telemetry.ui.components.MapCameraCommand
+import com.motogeek.telemetry.ui.theme.LocalMotoTheme
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 @Immutable
 data class PhysicalMmScaler(val h: (Float) -> Dp, val v: (Float) -> Dp)
@@ -117,29 +129,34 @@ private data class DvrMapPaneModel(
     val renderOptions: MapRenderOptions,
     val centerLat: Double,
     val centerLon: Double,
+    val zoomLevel: Double,
     val userHeadingDeg: Double?,
     val bearingDeg: Double,
     val speedKmh: Double,
+    val isRiding: Boolean,
     val isNavigating: Boolean,
+    val autoZoomBySpeed: Boolean,
+    val distanceToNextManeuverMeters: Double,
     val routePoints: List<RoutePoint>,
     val traversedRoutePointIndex: Int,
     val cameraCommand: MapCameraCommand?,
     val thermalMaxFps: Int,
-    val mapExpanded: Boolean,
     val showIntro: Boolean,
     val isOffRoute: Boolean,
-    val nextTurnType: String?,
+    val nextTurnType: String,
     val maneuverDist: String,
     val maneuverInstruction: String,
     val etaDist: String,
-    val etaTime: String
+    val etaTime: String,
+    val osmPoiPins: List<PoiResultItem> = emptyList()
 )
 
 @Immutable
 private data class DvrMapPaneActions(
     val onOpenNav: () -> Unit,
     val onOpenAppDrawer: () -> Unit,
-    val onToggleMapExpanded: () -> Unit
+    val onFirstMapFrameRendered: (() -> Unit)? = null,
+    val onStopKurveNav: (() -> Unit)? = null
 )
 
 @Composable
@@ -206,7 +223,10 @@ fun MotoDvrCockpitScreen(
     onToggleRide: () -> Unit,
     oemSystemBridge: OemSystemBridge? = null,
     isNightMap: Boolean? = null,
-    uiFrozen: Boolean = false
+    uiFrozen: Boolean = false,
+    initialSnapshot: FastResumeSnapshot? = null,
+    onFirstMapFrameRendered: (() -> Unit)? = null,
+    onStopKurveNav: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -224,21 +244,21 @@ fun MotoDvrCockpitScreen(
     val settings by viewModel.settingsSnapshot.collectAsState()
     val activeVehicle by viewModel.activeMotorcycle.collectAsState(initial = null)
     val savedRoutes by viewModel.plannedRoutes.collectAsState()
+    val activeRouteEnrichedPois by viewModel.activeRouteEnrichedPois.collectAsState()
     val mediaState by MotoMediaNotificationListener.deckState.collectAsStatePausable(uiFrozen)
     val isMediaListenerConnected by MotoMediaNotificationListener.isConnected.collectAsState()
     val (isWifiConnected, currentWifiSsid) = rememberWifiConnectionState()
 
-    var showIntro by remember { mutableStateOf(!VStromIntroSession.playedThisProcess) }
+    var showIntro by remember { mutableStateOf(false) }
 
     LaunchedEffect(oemState.accWakeEpoch) {
         if (oemState.accWakeEpoch > 0) {
-            showIntro = true
             viewModel.bleTelemetryManager.reconnectObd2Now()
         }
     }
 
     LaunchedEffect(telemetryState.crashDetectedEpochMs) {
-        if (telemetryState.crashDetectedEpochMs != null) {
+        if (telemetryState.crashDetectedEpochMs != null && LauncherModeManager.hasOemDvrCamera(context)) {
             OemDvrBridge.triggerLockVideo(context)
         }
     }
@@ -252,6 +272,7 @@ fun MotoDvrCockpitScreen(
         settings = settings,
         activeVehicle = activeVehicle,
         savedRoutes = savedRoutes,
+        activeRouteEnrichedPois = activeRouteEnrichedPois,
         oemState = oemState,
         mediaState = mediaState,
         cameraCommand = cameraCommand,
@@ -260,11 +281,14 @@ fun MotoDvrCockpitScreen(
         isWifiConnected = isWifiConnected,
         currentWifiSsid = currentWifiSsid,
         isNightMap = isNightMap,
+        initialSnapshot = initialSnapshot,
         onOpenCockpit = onOpenCockpit,
         onOpenNav = onOpenNav,
         onNavigateRoute = onNavigateRoute,
         onToggleRide = onToggleRide,
-        onSetShowIntro = { showIntro = it }
+        onSetShowIntro = { showIntro = it },
+        onFirstMapFrameRendered = onFirstMapFrameRendered,
+        onStopKurveNav = onStopKurveNav
     )
 }
 
@@ -279,6 +303,7 @@ private fun MotoDvrCockpitContent(
     settings: SettingsSnapshot,
     activeVehicle: MotorcycleEntity?,
     savedRoutes: List<PlannedRouteEntity>,
+    activeRouteEnrichedPois: List<PoiResultItem>,
     oemState: OemTelemetryState,
     mediaState: com.motogeek.telemetry.launcher.MediaDeckUiState,
     cameraCommand: MapCameraCommand?,
@@ -287,15 +312,24 @@ private fun MotoDvrCockpitContent(
     isWifiConnected: Boolean,
     currentWifiSsid: String?,
     isNightMap: Boolean?,
+    initialSnapshot: FastResumeSnapshot?,
     onOpenCockpit: () -> Unit,
     onOpenNav: () -> Unit,
     onNavigateRoute: (String) -> Unit,
     onToggleRide: () -> Unit,
-    onSetShowIntro: (Boolean) -> Unit
+    onSetShowIntro: (Boolean) -> Unit,
+    onFirstMapFrameRendered: (() -> Unit)?,
+    onStopKurveNav: (() -> Unit)?
 ) {
     val context = LocalContext.current
     val mm = rememberMmScaler()
-    var mapExpanded by remember { mutableStateOf(false) }
+    val motoTheme = LocalMotoTheme.current
+    val hasOemDvrCamera = remember(context) { LauncherModeManager.hasOemDvrCamera(context) }
+    val bikeBadgeLabel = remember(activeVehicle, motoTheme.type) {
+        activeVehicle?.displayName?.takeIf { it.isNotBlank() }?.uppercase(Locale.US)
+            ?: motoTheme.type.labelEn.uppercase(Locale.US)
+    }
+    var mapFirstFrameReady by remember { mutableStateOf(false) }
     var showAppDrawer by remember { mutableStateOf(false) }
     var showClipManager by remember { mutableStateOf(false) }
     var showObdDialog by remember { mutableStateOf(false) }
@@ -348,61 +382,28 @@ private fun MotoDvrCockpitContent(
         isOnHomeWifi,
         dvrSegmentLabel,
         showSavedFeedback,
-        currentVolPct
+        currentVolPct,
+        hasOemDvrCamera,
+        bikeBadgeLabel
     ) {
-        val obd2 = bleState.obd2
-        val coolantC = obd2?.coolantTempC
-        val coolantThermal = obd2?.thermalState
-            ?.takeIf { it != Obd2EngineThermalState.UNKNOWN }
-            ?: Obd2Protocol.classifyEngineThermalState(coolantC)
-        DvrRailTelemetryModel(
-            speedKmh = telemetryState.currentSpeedKmh.roundToInt().coerceAtLeast(0),
-            leanAngleDeg = telemetryState.leanAngleDeg,
-            peakLeanLeftDeg = telemetryState.peakLeanLeftDeg,
-            peakLeanRightDeg = telemetryState.peakLeanRightDeg,
-            cornerCount = telemetryState.leftCorners + telemetryState.rightCorners,
-            altitudeMeters = telemetryState.altitudeMeters,
-            bearingDeg = telemetryState.bearingDeg,
+        buildDvrRailTelemetryModel(
+            telemetryState = telemetryState,
+            bleState = bleState,
+            oemState = oemState,
+            mediaState = mediaState,
             hasLiveGps = hasLiveGps,
-            frontPsi = oemState.frontPsi,
-            rearPsi = oemState.rearPsi,
-            tpmsUnit = oemState.tpmsUnit,
-            tpmsLowWarnPsi = oemState.tpmsLowWarnPsi,
-            tpmsHighWarnPsi = oemState.tpmsHighWarnPsi,
-            tpmsLiveThisRide = oemState.tpmsLiveThisRide,
-            tpmsIsStale = oemState.tpmsIsStale,
-            socTempC = oemState.socTempC,
-            cpuTempStatus = oemState.cpuTempStatus,
-            thermalTier = oemState.thermalTier,
-            adbWifiEnabled = oemState.adbWifiEnabled,
-            isOnHomeWifi = isOnHomeWifi,
-            cam1Online = oemState.cam1Online,
-            sdFreeGb = oemState.sdFreeGb,
+            isMediaListenerConnected = isMediaListenerConnected,
             isWifiConnected = isWifiConnected,
-            dvrRecording = oemState.dvrRecording,
+            isOnHomeWifi = isOnHomeWifi,
             dvrSegmentLabel = dvrSegmentLabel,
             showSavedFeedback = showSavedFeedback,
             currentVolPct = currentVolPct,
-            hasObd = bleState.obdConnectionState == Obd2ConnectionState.CONNECTED || obd2 != null,
-            engineRpm = obd2?.engineRpm,
-            peakRpm = obd2?.peakRpm,
-            estimatedGear = obd2?.estimatedGear ?: "-",
-            coolantTempC = coolantC,
-            coolantThermalState = coolantThermal,
-            batteryVoltageV = obd2?.batteryVoltageV ?: obd2?.controlModuleVoltageV,
-            batteryHealth = obd2?.batteryHealth ?: Obd2BatteryHealth.UNKNOWN,
-            throttlePct = obd2?.throttlePct,
-            milOn = obd2?.milOn == true,
-            mediaSourceLabel = mediaState.sourceLabel,
-            mediaTitle = mediaState.title,
-            mediaIsPlaying = mediaState.isPlaying,
-            mediaIsAudiobook = mediaState.isAudiobook,
-            mediaPackageName = mediaState.packageName,
-            isMediaListenerConnected = isMediaListenerConnected
+            hasOemDvrCamera = hasOemDvrCamera,
+            bikeBadgeLabel = bikeBadgeLabel
         )
     }
 
-    val railActions = remember(context, audioManager, onOpenCockpit) {
+    val railActions = remember(context, audioManager, onOpenCockpit, onToggleRide) {
         DvrRailActions(
             onLockVideo = {
                 OemDvrBridge.triggerLockVideo(context)
@@ -416,36 +417,43 @@ private fun MotoDvrCockpitContent(
                 currentVolPct = adjustMusicVolumePct(audioManager, AudioManager.ADJUST_RAISE)
             },
             onOpenObd = { showObdDialog = true },
-            onOpenCockpit = onOpenCockpit
+            onOpenCockpit = onOpenCockpit,
+            onToggleRide = onToggleRide
         )
     }
 
     val mapModel = rememberDvrMapPaneModel(
         offlineMapManager = viewModel.offlineMapManager,
+        osmFreeSearchClient = viewModel.osmFreeSearchClient,
         activeVehicle = activeVehicle,
         telemetryState = telemetryState,
         navState = navState,
         settings = settings,
         thermalTargetMapFps = oemState.thermalTargetMapFps,
         cameraCommand = cameraCommand,
-        mapExpanded = mapExpanded,
         showIntro = showIntro,
         hasLiveGps = hasLiveGps,
-        isNightMap = isNightMap
+        isNightMap = isNightMap,
+        initialSnapshot = initialSnapshot,
+        activeRouteEnrichedPois = activeRouteEnrichedPois
     )
 
-    val mapActions = remember(onOpenNav) {
+    val mapActions = remember(onOpenNav, onFirstMapFrameRendered, onStopKurveNav, viewModel) {
         DvrMapPaneActions(
             onOpenNav = onOpenNav,
             onOpenAppDrawer = { showAppDrawer = true },
-            onToggleMapExpanded = { mapExpanded = !mapExpanded }
+            onFirstMapFrameRendered = {
+                mapFirstFrameReady = true
+                onFirstMapFrameRendered?.invoke()
+            },
+            onStopKurveNav = onStopKurveNav ?: { viewModel.stopNavigation() }
         )
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF090B0E))
+            .background(motoTheme.background)
             .semantics { testTagsAsResourceId = true }
     ) {
         Row(
@@ -454,23 +462,31 @@ private fun MotoDvrCockpitContent(
                 .padding(horizontal = mm.h(1.2f), vertical = mm.v(1.2f)),
             horizontalArrangement = Arrangement.spacedBy(mm.h(1.5f))
         ) {
-            if (!mapExpanded) {
-                MotoDvrHomeRail(
-                    modifier = Modifier.weight(homeLayoutMode.leftRailWeight),
-                    homeLayoutMode = homeLayoutMode,
-                    mm = mm,
-                    model = railModel,
-                    actions = railActions
-                )
-            }
+            MotoDvrHomeRail(
+                modifier = Modifier.weight(homeLayoutMode.leftRailWeight),
+                homeLayoutMode = homeLayoutMode,
+                mm = mm,
+                model = railModel,
+                actions = railActions
+            )
 
             MotoDvrMapPane(
-                modifier = Modifier.weight(if (mapExpanded) 1f else homeLayoutMode.mapWeight),
+                modifier = Modifier.weight(homeLayoutMode.mapWeight),
                 mm = mm,
                 model = mapModel,
                 actions = mapActions
             )
         }
+
+        MotoDvrBootProgressHost(
+            mapFirstFrameReady = mapFirstFrameReady,
+            dvrRecording = oemState.dvrRecording,
+            gpsLocked = hasLiveGps,
+            bootIndex = oemState.accWakeEpoch,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(horizontal = mm.h(1.2f), vertical = mm.v(0.6f))
+        )
 
         MotoDvrCockpitDialogs(
             viewModel = viewModel,
@@ -504,16 +520,18 @@ private fun MotoDvrCockpitContent(
 @Composable
 private fun rememberDvrMapPaneModel(
     offlineMapManager: OfflineMapManager,
+    osmFreeSearchClient: OsmFreeSearchClient,
     activeVehicle: MotorcycleEntity?,
     telemetryState: LiveTelemetryState,
     navState: ActiveNavigationUiState,
     settings: SettingsSnapshot,
     thermalTargetMapFps: Int,
     cameraCommand: MapCameraCommand?,
-    mapExpanded: Boolean,
     showIntro: Boolean,
     hasLiveGps: Boolean,
-    isNightMap: Boolean?
+    isNightMap: Boolean?,
+    initialSnapshot: FastResumeSnapshot?,
+    activeRouteEnrichedPois: List<PoiResultItem> = emptyList()
 ): DvrMapPaneModel {
     val resolvedIsNight = isNightMap ?: (settings.themeMode.code != "DAY")
     val isOffroadProfile = activeVehicle?.resolvedProfileType() == VehicleProfileType.MOTO_OFFROAD
@@ -584,17 +602,47 @@ private fun rememberDvrMapPaneModel(
     val mapsforgeCenter = remember(resolvedStyle.sourceId) {
         offlineMapManager.resolveMapCenterForSource(resolvedStyle.sourceId)
     }
+    val snapshotLat = initialSnapshot?.lastLat?.takeIf { it.isFinite() && it in -85.0..85.0 }
+    val snapshotLon = initialSnapshot?.lastLon?.takeIf { it.isFinite() && it in -180.0..180.0 }
+    val useSnapshotCamera = !hasLiveGps && snapshotLat != null && snapshotLon != null
     val centerLat = when {
         hasLiveGps -> telemetryState.latitude
+        useSnapshotCamera -> snapshotLat!!
         settings.lastKnownGpsLat.isFinite() -> settings.lastKnownGpsLat
         mapsforgeCenter != null -> mapsforgeCenter.first
         else -> 48.1486
     }
     val centerLon = when {
         hasLiveGps -> telemetryState.longitude
+        useSnapshotCamera -> snapshotLon!!
         settings.lastKnownGpsLon.isFinite() -> settings.lastKnownGpsLon
         mapsforgeCenter != null -> mapsforgeCenter.second
         else -> 17.1077
+    }
+    val zoomLevel = if (useSnapshotCamera) {
+        initialSnapshot?.lastZoom?.toDouble()?.takeIf { it.isFinite() && it in 2.0..21.0 } ?: 14.0
+    } else {
+        14.0
+    }
+    val cachedPolylinePoints = remember(initialSnapshot) {
+        if (initialSnapshot?.activeNavEngine == ActiveNavEngine.KURVE_BROUTER) {
+            initialSnapshot.kurveNav?.cachedPolyline
+                ?.filter { it.lat.isFinite() && it.lon.isFinite() }
+                ?.map { RoutePoint(latitude = it.lat, longitude = it.lon) }
+                .orEmpty()
+        } else {
+            emptyList()
+        }
+    }
+    val effectiveRoutePoints = if (!navState.isNavigating && cachedPolylinePoints.isNotEmpty()) {
+        cachedPolylinePoints
+    } else {
+        navState.routePoints
+    }
+    val effectiveTraversedIdx = if (!navState.isNavigating && cachedPolylinePoints.isNotEmpty()) {
+        initialSnapshot?.kurveNav?.lastRouteProgressIndex ?: 0
+    } else {
+        navState.currentRoutePointIndex
     }
     val userHeadingDeg = telemetryState.bearingDeg.takeIf {
         it.isFinite() && telemetryState.currentSpeedKmh >= 2.0
@@ -610,6 +658,19 @@ private fun rememberDvrMapPaneModel(
         UnitFormatter.formatDistance(navState.remainingDistanceMeters / 1000.0, settings.distanceUnit)
     } else ""
     val etaTime = if (navState.isNavigating) formatEtaRemaining(navState.remainingDurationSeconds) else ""
+    val cachedSelectedPois = rememberDvrCachedSelectedPois(
+        osmFreeSearchClient = osmFreeSearchClient,
+        autoShowPoiCategoriesJson = settings.autoShowPoiCategoriesJson,
+        autoShowPoiRadiusMeters = settings.autoShowPoiRadiusMeters,
+        centerLat = centerLat,
+        centerLon = centerLon
+    )
+    val osmPoiPins = remember(activeRouteEnrichedPois, cachedSelectedPois) {
+        (cachedSelectedPois + activeRouteEnrichedPois)
+            .filter { it.canPlotOnOsmMap }
+            .distinctBy { it.id }
+            .take(36)
+    }
 
     return DvrMapPaneModel(
         theme = fallbackMapTheme,
@@ -618,23 +679,77 @@ private fun rememberDvrMapPaneModel(
         renderOptions = renderOptions,
         centerLat = centerLat,
         centerLon = centerLon,
+        zoomLevel = zoomLevel,
         userHeadingDeg = userHeadingDeg,
         bearingDeg = telemetryState.bearingDeg,
         speedKmh = telemetryState.currentSpeedKmh,
+        isRiding = telemetryState.isRiding,
         isNavigating = navState.isNavigating,
-        routePoints = navState.routePoints,
-        traversedRoutePointIndex = navState.currentRoutePointIndex,
+        autoZoomBySpeed = settings.autoZoomBySpeed,
+        distanceToNextManeuverMeters = navState.distanceToNextManeuverMeters,
+        routePoints = effectiveRoutePoints,
+        traversedRoutePointIndex = effectiveTraversedIdx,
         cameraCommand = cameraCommand,
         thermalMaxFps = thermalTargetMapFps,
-        mapExpanded = mapExpanded,
         showIntro = showIntro,
         isOffRoute = navState.isOffRoute,
-        nextTurnType = navState.nextInstruction?.turnType,
+        nextTurnType = navState.nextInstruction?.turnType ?: "STRAIGHT",
         maneuverDist = maneuverDist,
         maneuverInstruction = maneuverInstruction,
         etaDist = etaDist,
-        etaTime = etaTime
+        etaTime = etaTime,
+        osmPoiPins = osmPoiPins
     )
+}
+
+@Composable
+private fun rememberDvrCachedSelectedPois(
+    osmFreeSearchClient: OsmFreeSearchClient,
+    autoShowPoiCategoriesJson: String,
+    autoShowPoiRadiusMeters: Int,
+    centerLat: Double,
+    centerLon: Double
+): List<PoiResultItem> {
+    val selectedCategories = remember(autoShowPoiCategoriesJson) {
+        TelemetryPreferences.parseAutoShowPoiCategories(autoShowPoiCategoriesJson)
+            .mapNotNull { code -> OsmPoiCategory.entries.firstOrNull { it.code == code } }
+            .toSet()
+    }
+    var cachedPois by remember { mutableStateOf<List<PoiResultItem>>(emptyList()) }
+    var lastFetchCenter by remember { mutableStateOf<Pair<Double, Double>?>(null) }
+    var lastFetchConfig by remember { mutableStateOf<Pair<Set<OsmPoiCategory>, Int>?>(null) }
+
+    LaunchedEffect(selectedCategories, autoShowPoiRadiusMeters, centerLat, centerLon) {
+        if (selectedCategories.isEmpty()) {
+            cachedPois = emptyList()
+            lastFetchCenter = null
+            lastFetchConfig = null
+            return@LaunchedEffect
+        }
+        if (!centerLat.isFinite() || !centerLon.isFinite()) return@LaunchedEffect
+        val config = selectedCategories to autoShowPoiRadiusMeters
+        val prevCenter = lastFetchCenter
+        if (lastFetchConfig == config &&
+            prevCenter != null &&
+            GeoUtils.distanceMeters(prevCenter.first, prevCenter.second, centerLat, centerLon) <= 1_500.0
+        ) {
+            return@LaunchedEffect
+        }
+        val loaded = withContext(Dispatchers.IO) {
+            osmFreeSearchClient.getCachedPoisInRadius(
+                categories = selectedCategories,
+                centerLat = centerLat,
+                centerLon = centerLon,
+                radiusMeters = autoShowPoiRadiusMeters,
+                limit = 36
+            )
+        }
+        cachedPois = loaded
+        lastFetchCenter = centerLat to centerLon
+        lastFetchConfig = config
+    }
+
+    return cachedPois
 }
 
 @Composable
@@ -774,10 +889,13 @@ private fun AdventureHomeRail(
         AdventureDvrControlsRow(
             modifier = Modifier.weight(0.26f).fillMaxWidth(),
             mm = mm,
+            hasOemDvrCamera = model.hasOemDvrCamera,
             dvrRecording = model.dvrRecording,
             dvrSegmentLabel = model.dvrSegmentLabel,
             showSavedFeedback = model.showSavedFeedback,
+            isRiding = model.isRiding,
             onLockVideo = actions.onLockVideo,
+            onToggleRide = actions.onToggleRide,
             onVolumeDown = actions.onVolumeDown,
             onVolumeUp = actions.onVolumeUp
         )
@@ -801,9 +919,10 @@ private fun AdventureTelemetryCard(
     model: DvrRailTelemetryModel,
     onOpenCockpit: () -> Unit
 ) {
-    val cardBg = Color(0xFF13171E)
-    val amber = Color(0xFFFFD100)
-    val cyan = Color(0xFF12B5CB)
+    val motoTheme = LocalMotoTheme.current
+    val cardBg = motoTheme.surface
+    val primary = motoTheme.primary
+    val secondary = motoTheme.secondary
     val crimson = Color(0xFFD93025)
     val tpmsWarn = OemTpmsPolicy.isPressureOutOfRange(
         model.frontPsi,
@@ -819,14 +938,14 @@ private fun AdventureTelemetryCard(
         modifier = modifier
             .clip(RoundedCornerShape(mm.v(2f)))
             .background(cardBg)
-            .border(1.5.dp, Color(0x66FFD100), RoundedCornerShape(mm.v(2f)))
+            .border(1.5.dp, motoTheme.accentBorder, RoundedCornerShape(mm.v(2f)))
             .clickable(onClick = onOpenCockpit)
     ) {
         Box(
             modifier = Modifier
                 .width(3.dp)
                 .fillMaxHeight()
-                .background(amber)
+                .background(primary)
         )
         Column(
             modifier = Modifier
@@ -850,7 +969,7 @@ private fun AdventureTelemetryCard(
                     )
                     Text(
                         text = " km/h",
-                        color = Color(0xFFB8C2D0),
+                        color = motoTheme.textMuted,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(bottom = 5.dp)
@@ -861,19 +980,20 @@ private fun AdventureTelemetryCard(
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Text(
-                        text = "V-STROM 650",
-                        color = Color.Black,
+                        text = model.bikeBadgeLabel,
+                        color = motoTheme.onPrimary,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Black,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
                             .clip(RoundedCornerShape(4.dp))
-                            .background(amber)
+                            .background(primary)
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                     )
                     Text(
                         text = if (model.hasLiveGps) "GPS LOCK" else "GPS WAIT",
-                        color = if (model.hasLiveGps) Color(0xFF34A853) else Color(0xFFB8C2D0),
+                        color = if (model.hasLiveGps) Color(0xFF34A853) else motoTheme.textMuted,
                         fontSize = 9.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1
@@ -882,7 +1002,7 @@ private fun AdventureTelemetryCard(
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
                         text = LeanAngleFilterPolicy.formatSignedLean(model.leanAngleDeg),
-                        color = amber,
+                        color = primary,
                         fontSize = 21.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1
@@ -907,7 +1027,7 @@ private fun AdventureTelemetryCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    val tpmsColor = if (tpmsWarn) crimson else cyan
+                    val tpmsColor = if (tpmsWarn) crimson else secondary
                     val tpmsPrefix = if (model.tpmsLiveThisRide) "● " else ""
                     val fText = model.frontPsi?.let { String.format(Locale.US, "%.1f", it) } ?: "--"
                     val rText = model.rearPsi?.let { String.format(Locale.US, "%.1f", it) } ?: "--"
@@ -921,7 +1041,7 @@ private fun AdventureTelemetryCard(
                     if (model.tpmsIsStale) {
                         RailStatusPill(
                             label = "STALE",
-                            bgColor = amber,
+                            bgColor = motoTheme.warning,
                             textColor = Color.Black
                         )
                     }
@@ -941,35 +1061,36 @@ private fun AdventureTelemetryCard(
 
 @Composable
 private fun AdventureObdStrip(model: DvrRailTelemetryModel) {
-    val amber = Color(0xFFFFD100)
-    val cyan = Color(0xFF12B5CB)
+    val motoTheme = LocalMotoTheme.current
+    val primary = motoTheme.primary
+    val secondary = motoTheme.secondary
     val crimson = Color(0xFFD93025)
     val rpmVal = model.engineRpm
     val rpmBarFraction = ((rpmVal ?: 0) / 10_500f).coerceIn(0f, 1f)
     val rpmBarColor = when {
         (rpmVal ?: 0) >= 9_500 -> crimson
         (rpmVal ?: 0) >= 8_500 -> Color(0xFFFF6D00)
-        (rpmVal ?: 0) >= 7_500 -> amber
-        else -> cyan
+        (rpmVal ?: 0) >= 7_500 -> motoTheme.warning
+        else -> secondary
     }
     val coolantColor = when (model.coolantThermalState) {
         Obd2EngineThermalState.COLD -> Color(0xFF64B5F6)
         Obd2EngineThermalState.WARMING,
         Obd2EngineThermalState.OPTIMAL -> Color.White
-        Obd2EngineThermalState.HOT -> amber
+        Obd2EngineThermalState.HOT -> motoTheme.warning
         Obd2EngineThermalState.OVERHEAT -> crimson
         Obd2EngineThermalState.UNKNOWN -> Color(0xFFE0E6ED)
     }
     val battColor = when (model.batteryHealth) {
         Obd2BatteryHealth.KEY_ON_CRITICAL, Obd2BatteryHealth.OVERCHARGE -> crimson
-        Obd2BatteryHealth.KEY_ON_LOW, Obd2BatteryHealth.CHARGING_LOW -> amber
+        Obd2BatteryHealth.KEY_ON_LOW, Obd2BatteryHealth.CHARGING_LOW -> motoTheme.warning
         else -> Color(0xFF34A853)
     }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(6.dp))
-            .background(Color(0xFF1A202B))
+            .background(motoTheme.surfaceElevated)
             .padding(horizontal = 7.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
@@ -980,13 +1101,13 @@ private fun AdventureObdStrip(model: DvrRailTelemetryModel) {
         ) {
             Text(
                 text = model.estimatedGear,
-                color = Color.Black,
+                color = motoTheme.onPrimary,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Black,
                 maxLines = 1,
                 modifier = Modifier
                     .clip(RoundedCornerShape(4.dp))
-                    .background(amber)
+                    .background(primary)
                     .padding(horizontal = 6.dp, vertical = 2.dp)
             )
             Text(
@@ -1001,7 +1122,7 @@ private fun AdventureObdStrip(model: DvrRailTelemetryModel) {
                     .width(40.dp)
                     .height(7.dp)
                     .clip(RoundedCornerShape(3.dp))
-                    .background(Color(0xFF2B3442))
+                    .background(motoTheme.border)
             ) {
                 Box(
                     modifier = Modifier
@@ -1027,7 +1148,7 @@ private fun AdventureObdStrip(model: DvrRailTelemetryModel) {
         )
         Text(
             text = model.throttlePct?.let { "${it.roundToInt()}%" } ?: "--%",
-            color = cyan,
+            color = secondary,
             fontSize = 13.sp,
             fontWeight = FontWeight.Bold,
             maxLines = 1
@@ -1052,50 +1173,39 @@ private fun AdventureObdStrip(model: DvrRailTelemetryModel) {
 private fun AdventureDvrControlsRow(
     modifier: Modifier,
     mm: PhysicalMmScaler,
+    hasOemDvrCamera: Boolean,
     dvrRecording: Boolean,
     dvrSegmentLabel: String,
     showSavedFeedback: Boolean,
+    isRiding: Boolean,
     onLockVideo: () -> Unit,
+    onToggleRide: () -> Unit,
     onVolumeDown: () -> Unit,
     onVolumeUp: () -> Unit
 ) {
-    val amber = Color(0xFFFFD100)
-    val crimson = Color(0xFFD93025)
+    val dvrLabel = when {
+        showSavedFeedback -> "SAVED ✓"
+        !dvrRecording -> "DVR IDLE"
+        else -> "● $dvrSegmentLabel SAVE"
+    }
     Row(
         modifier = modifier,
         horizontalArrangement = Arrangement.spacedBy(mm.h(1.2f))
     ) {
-        Button(
-            onClick = onLockVideo,
+        PrimaryDvrOrRideButton(
+            dvrLabel = dvrLabel,
+            hasOemDvrCamera = hasOemDvrCamera,
+            dvrRecording = dvrRecording,
+            showSavedFeedback = showSavedFeedback,
+            isRiding = isRiding,
             modifier = Modifier
                 .weight(0.46f)
-                .fillMaxHeight()
-                .heightIn(min = 92.dp)
-                .widthIn(min = 84.dp)
                 .testTag("btn_dvr_save"),
-            shape = RoundedCornerShape(mm.v(2f)),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = when {
-                    showSavedFeedback -> Color(0xFF1E8E3E)
-                    dvrRecording -> crimson
-                    else -> Color(0xFF474E59)
-                }
-            ),
-            contentPadding = PaddingValues(mm.h(1f))
-        ) {
-            Text(
-                text = when {
-                    showSavedFeedback -> "SAVED ✓"
-                    !dvrRecording -> "DVR IDLE"
-                    else -> "● $dvrSegmentLabel SAVE"
-                },
-                color = if (!showSavedFeedback && !dvrRecording) amber else Color.White,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.ExtraBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
+            fontSizeSp = 15,
+            cornerRadiusDp = 12,
+            onLockVideo = onLockVideo,
+            onToggleRide = onToggleRide
+        )
         GloveVolumeButton(
             label = "VOL -",
             modifier = Modifier.weight(0.27f).testTag("btn_vol_down"),
@@ -1120,13 +1230,13 @@ private fun AdventureMediaDeckCard(
     isMediaListenerConnected: Boolean,
     currentVolPct: Int
 ) {
-    val cardBg = Color(0xFF13171E)
-    val amber = Color(0xFFFFD100)
+    val motoTheme = LocalMotoTheme.current
+    val cardBg = motoTheme.surface
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(mm.v(2f)))
             .background(cardBg)
-            .border(1.5.dp, Color(0x66FFD100), RoundedCornerShape(mm.v(2f)))
+            .border(1.5.dp, motoTheme.accentBorder, RoundedCornerShape(mm.v(2f)))
             .padding(horizontal = mm.h(1.2f), vertical = mm.v(0.8f)),
         verticalArrangement = Arrangement.spacedBy(mm.v(0.6f))
     ) {
@@ -1148,14 +1258,14 @@ private fun AdventureMediaDeckCard(
                 Spacer(modifier = Modifier.size(4.dp))
                 RailStatusPill(
                     label = "NO SYNC",
-                    bgColor = amber,
+                    bgColor = motoTheme.warning,
                     textColor = Color.Black
                 )
             }
             Spacer(modifier = Modifier.size(6.dp))
             Text(
                 text = "VOL ${currentVolPct}%",
-                color = Color(0xFFB8C2D0),
+                color = motoTheme.textMuted,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1
@@ -1177,7 +1287,7 @@ private fun AdventureMediaDeckCard(
             GloveTransportBtn(
                 label = if (mediaIsPlaying) "⏸" else "▶",
                 modifier = Modifier.weight(1.15f).testTag("btn_media_play"),
-                container = Color(0xFFFFD100),
+                isPrimary = true,
                 onClick = { MotoMediaNotificationListener.playPause() }
             )
             GloveTransportBtn(
@@ -1196,7 +1306,8 @@ private fun MotoDvrMapPane(
     model: DvrMapPaneModel,
     actions: DvrMapPaneActions
 ) {
-    val bg = Color(0xFF090B0E)
+    val motoTheme = LocalMotoTheme.current
+    val bg = motoTheme.background
 
     // RIGHT CANVAS: dynamic map weight (or 100% expanded), FULL height MapLibre
     Box(
@@ -1215,15 +1326,22 @@ private fun MotoDvrMapPane(
                 centerLon = model.centerLon,
                 userHeadingDeg = model.userHeadingDeg,
                 bearingDeg = model.bearingDeg,
+                zoomLevel = model.zoomLevel,
                 isNavigating = model.isNavigating,
+                isRiding = model.isRiding,
+                autoZoomBySpeed = model.autoZoomBySpeed,
+                distanceToNextManeuverMeters = model.distanceToNextManeuverMeters,
+                nextTurnType = model.nextTurnType,
                 routePoints = model.routePoints,
                 traversedRoutePointIndex = model.traversedRoutePointIndex,
+                osmPoiPins = model.osmPoiPins,
                 speedKmh = model.speedKmh,
                 cameraCommand = model.cameraCommand,
                 showAttribution = false,
                 maxFps = model.thermalMaxFps,
                 lowMemoryMode = true,
-                thermalMaxFps = model.thermalMaxFps
+                thermalMaxFps = model.thermalMaxFps,
+                onFirstMapFrameRendered = actions.onFirstMapFrameRendered
             )
         } else {
             Box(Modifier.fillMaxSize().background(bg))
@@ -1234,7 +1352,7 @@ private fun MotoDvrMapPane(
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(horizontal = mm.h(1.4f), vertical = mm.v(1.4f))
-                    .widthIn(min = 96.dp, max = if (model.mapExpanded) mm.h(50.0f) else mm.h(30.0f)),
+                    .widthIn(min = 96.dp, max = mm.h(30.0f)),
                 mm = mm,
                 maneuverDist = model.maneuverDist,
                 instructionText = model.maneuverInstruction,
@@ -1251,9 +1369,18 @@ private fun MotoDvrMapPane(
                 etaDist = model.etaDist,
                 etaTime = model.etaTime
             )
+
+            actions.onStopKurveNav?.let { stopNav ->
+                MotoDvrStopNavButton(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(horizontal = mm.h(1.4f), vertical = mm.v(1.4f)),
+                    onClick = stopNav
+                )
+            }
         }
 
-        // Top-right glove map action buttons (matte #E60E1116 fill, 94.dp x >=96.dp)
+        // Top-right glove map action buttons (matte #E60E1116 fill, >= 108.dp x 94.dp)
         Row(
             modifier = Modifier
                 .align(Alignment.TopEnd)
@@ -1263,18 +1390,17 @@ private fun MotoDvrMapPane(
         ) {
             MapOverlayButton(
                 label = "APPS",
+                minWidth = 108.dp,
+                height = 94.dp,
                 modifier = Modifier.testTag("btn_map_apps"),
                 onClick = actions.onOpenAppDrawer
             )
             MapOverlayButton(
                 label = "NAV",
+                minWidth = 108.dp,
+                height = 94.dp,
                 modifier = Modifier.testTag("btn_map_nav"),
                 onClick = actions.onOpenNav
-            )
-            MapOverlayButton(
-                label = if (model.mapExpanded) "SPLIT" else "FULL",
-                modifier = Modifier.testTag("btn_map_full"),
-                onClick = actions.onToggleMapExpanded
             )
         }
     }
@@ -1290,18 +1416,19 @@ private fun MotoDvrNavManeuverBanner(
     isOffRoute: Boolean,
     onOpenNav: () -> Unit
 ) {
-    val amber = Color(0xFFFFD100)
-    val cyan = Color(0xFF12B5CB)
+    val motoTheme = LocalMotoTheme.current
+    val primary = motoTheme.primary
+    val secondary = motoTheme.secondary
     val crimson = Color(0xFFD93025)
 
     Row(
         modifier = modifier
             .heightIn(min = 92.dp)
             .clip(RoundedCornerShape(mm.v(1.8f)))
-            .background(Color(0xE60E1116))
+            .background(motoTheme.cardHeaderBg.copy(alpha = 0.90f))
             .border(
                 1.5.dp,
-                if (isOffRoute) crimson else Color(0x66FFD100),
+                if (isOffRoute) crimson else motoTheme.accentBorder,
                 RoundedCornerShape(mm.v(1.8f))
             )
             .clickable(onClick = onOpenNav)
@@ -1312,7 +1439,7 @@ private fun MotoDvrNavManeuverBanner(
         Icon(
             imageVector = cockpitManeuverIcon(turnType),
             contentDescription = null,
-            tint = if (isOffRoute) crimson else amber,
+            tint = if (isOffRoute) crimson else primary,
             modifier = Modifier.size(26.dp)
         )
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -1322,7 +1449,7 @@ private fun MotoDvrNavManeuverBanner(
             ) {
                 Text(
                     text = maneuverDist,
-                    color = cyan,
+                    color = secondary,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Black,
                     maxLines = 1
@@ -1360,26 +1487,26 @@ private fun MotoDvrBottomLeftEtaPill(
     etaDist: String,
     etaTime: String
 ) {
-    val cyan = Color(0xFF12B5CB)
+    val motoTheme = LocalMotoTheme.current
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(mm.v(1.8f)))
-            .background(Color(0xE60E1116))
-            .border(1.dp, Color(0xFF3E4B5E), RoundedCornerShape(mm.v(1.8f)))
+            .background(motoTheme.cardHeaderBg.copy(alpha = 0.90f))
+            .border(1.dp, motoTheme.border, RoundedCornerShape(mm.v(1.8f)))
             .padding(horizontal = mm.h(1.6f), vertical = mm.v(1.0f)),
         horizontalArrangement = Arrangement.spacedBy(mm.h(0.9f)),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             text = etaDist,
-            color = cyan,
+            color = motoTheme.secondary,
             fontSize = 14.sp,
             fontWeight = FontWeight.ExtraBold,
             maxLines = 1
         )
         Text(
             text = "•",
-            color = Color(0xFFB8C2D0),
+            color = motoTheme.textMuted,
             fontSize = 12.sp
         )
         Text(
@@ -1418,6 +1545,7 @@ private fun GloveVolumeButton(
     onClick: () -> Unit
 ) {
     val mm = rememberMmScaler()
+    val motoTheme = LocalMotoTheme.current
     Button(
         onClick = onClick,
         modifier = modifier
@@ -1425,8 +1553,8 @@ private fun GloveVolumeButton(
             .heightIn(min = 92.dp)
             .widthIn(min = 84.dp),
         shape = RoundedCornerShape(mm.v(2f)),
-        border = BorderStroke(1.5.dp, Color(0x66FFD100)),
-        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2B3442)),
+        border = BorderStroke(1.5.dp, motoTheme.accentBorder),
+        colors = ButtonDefaults.buttonColors(containerColor = motoTheme.surfaceElevated),
         contentPadding = PaddingValues(mm.h(1f))
     ) {
         Text(
@@ -1459,9 +1587,11 @@ private fun adjustMusicVolumePct(audioManager: AudioManager?, direction: Int): I
 private fun GloveTransportBtn(
     label: String,
     modifier: Modifier,
-    onClick: () -> Unit,
-    container: Color = Color(0xFF2B3442)
+    isPrimary: Boolean = false,
+    onClick: () -> Unit
 ) {
+    val motoTheme = LocalMotoTheme.current
+    val container = if (isPrimary) motoTheme.primary else motoTheme.surfaceElevated
     Button(
         onClick = onClick,
         modifier = modifier
@@ -1469,16 +1599,80 @@ private fun GloveTransportBtn(
             .heightIn(min = 92.dp)
             .widthIn(min = 84.dp),
         shape = RoundedCornerShape(8.dp),
-        border = BorderStroke(1.5.dp, if (container == Color(0xFFFFD100)) Color(0xFFFFD100) else Color(0x66FFD100)),
+        border = BorderStroke(1.5.dp, if (isPrimary) motoTheme.primary else motoTheme.accentBorder),
         colors = ButtonDefaults.buttonColors(containerColor = container),
         contentPadding = PaddingValues(0.dp)
     ) {
         Text(
             text = label,
-            color = if (container == Color(0xFFFFD100)) Color.Black else Color.White,
+            color = if (isPrimary) motoTheme.onPrimary else Color.White,
             fontSize = 16.sp,
             fontWeight = FontWeight.Bold,
             maxLines = 1
+        )
+    }
+}
+
+@Composable
+private fun MotoDvrBootProgressHost(
+    mapFirstFrameReady: Boolean,
+    dvrRecording: Boolean,
+    gpsLocked: Boolean,
+    bootIndex: Int,
+    modifier: Modifier = Modifier
+) {
+    val startMs = remember { SystemClock.elapsedRealtime() }
+    var elapsedMs by remember { mutableLongStateOf(0L) }
+    var readyAtElapsedMs by remember { mutableStateOf<Long?>(null) }
+    val currentMapReady by rememberUpdatedState(mapFirstFrameReady)
+    val currentDvrRec by rememberUpdatedState(dvrRecording)
+    val currentGpsLocked by rememberUpdatedState(gpsLocked)
+
+    LaunchedEffect(mapFirstFrameReady, dvrRecording, gpsLocked) {
+        if (readyAtElapsedMs == null && mapFirstFrameReady && dvrRecording && gpsLocked) {
+            readyAtElapsedMs = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(0L)
+        }
+    }
+
+    val state = BootProgressEvaluator.evaluate(
+        mapReady = mapFirstFrameReady,
+        dvrRecording = dvrRecording,
+        gpsLocked = gpsLocked,
+        elapsedMs = elapsedMs,
+        bootIndex = bootIndex,
+        readyAtElapsedMs = readyAtElapsedMs
+    )
+
+    LaunchedEffect(state.visible) {
+        if (!state.visible) return@LaunchedEffect
+        while (true) {
+            delay(250L)
+            val nowElapsed = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(0L)
+            elapsedMs = nowElapsed
+            val nextReadyAt = readyAtElapsedMs ?: if (
+                (currentMapReady && currentDvrRec && currentGpsLocked) ||
+                nowElapsed >= BootProgressEvaluator.READY_TIMEOUT_MS
+            ) {
+                nowElapsed.also { readyAtElapsedMs = it }
+            } else {
+                null
+            }
+            val nextState = BootProgressEvaluator.evaluate(
+                mapReady = currentMapReady,
+                dvrRecording = currentDvrRec,
+                gpsLocked = currentGpsLocked,
+                elapsedMs = nowElapsed,
+                bootIndex = bootIndex,
+                readyAtElapsedMs = nextReadyAt
+            )
+            if (!nextState.visible) break
+        }
+    }
+
+    if (state.visible) {
+        BootProgressHeaderBar(
+            state = state,
+            modifier = modifier
         )
     }
 }
@@ -1490,20 +1684,21 @@ private fun MapOverlayButton(
     minWidth: Dp = 96.dp,
     height: Dp = 94.dp,
     fontSizeSp: Int = 15,
-    borderColor: Color = Color(0x66FFD100),
+    borderColor: Color? = null,
     borderWidth: Dp = 1.5.dp,
     textColor: Color = Color.White,
     onClick: () -> Unit
 ) {
     val mm = rememberMmScaler()
+    val motoTheme = LocalMotoTheme.current
     Button(
         onClick = onClick,
         modifier = modifier
             .widthIn(min = minWidth)
             .height(height),
         shape = RoundedCornerShape(mm.v(2f)),
-        border = BorderStroke(borderWidth, borderColor),
-        colors = ButtonDefaults.buttonColors(containerColor = Color(0xE60E1116)),
+        border = BorderStroke(borderWidth, borderColor ?: motoTheme.accentBorder),
+        colors = ButtonDefaults.buttonColors(containerColor = motoTheme.cardHeaderBg.copy(alpha = 0.90f)),
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp)
     ) {
         Text(

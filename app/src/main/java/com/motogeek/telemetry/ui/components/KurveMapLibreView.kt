@@ -9,6 +9,7 @@ import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.ViewConfiguration
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -47,6 +48,7 @@ import com.motogeek.telemetry.domain.maps.MapLibreInitializer
 import com.motogeek.telemetry.domain.maps.MapRenderOptions
 import com.motogeek.telemetry.domain.maps.MapStyleBuilder
 import com.motogeek.telemetry.domain.maps.MapVisualTheme
+import com.motogeek.telemetry.domain.maps.OfflineMapFirstPolicy
 import com.motogeek.telemetry.domain.maps.PassiveGpxOverlay
 import com.motogeek.telemetry.domain.maps.ResolvedMapStyle
 import com.motogeek.telemetry.domain.poi.PoiLayerSource
@@ -58,6 +60,7 @@ import com.motogeek.telemetry.domain.routing.RoutePuzzleEngine
 import com.motogeek.telemetry.domain.routing.RouteTerrainSegment
 import com.motogeek.telemetry.domain.routing.RouteWaypoint
 import com.motogeek.telemetry.service.NetworkPolicyGuard
+import org.maplibre.android.MapLibre
 import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
@@ -89,6 +92,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.pow
@@ -252,6 +256,7 @@ fun KurveMapLibreView(
     is3dFollow: Boolean = false,
     followUser: Boolean = true,
     isNavigating: Boolean = false,
+    isRiding: Boolean = false,
     autoZoomBySpeed: Boolean = false,
     speedKmh: Double = 0.0,
     distanceToNextManeuverMeters: Double = Double.POSITIVE_INFINITY,
@@ -285,7 +290,8 @@ fun KurveMapLibreView(
     showAttribution: Boolean = true,
     maxFps: Int? = null,
     lowMemoryMode: Boolean = BuildConfig.IS_DVR_LAUNCHER,
-    thermalMaxFps: Int? = null
+    thermalMaxFps: Int? = null,
+    onFirstMapFrameRendered: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -322,6 +328,11 @@ fun KurveMapLibreView(
     val currentCenterLat by rememberUpdatedState(centerLat)
     val currentCenterLon by rememberUpdatedState(centerLon)
     val currentUserHeadingDeg by rememberUpdatedState(userHeadingDeg)
+    val currentOnFirstMapFrameRendered by rememberUpdatedState(onFirstMapFrameRendered)
+    val firstFrameFired = remember { AtomicBoolean(false) }
+    var hasFirstFrameRendered by remember { mutableStateOf(false) }
+    val frameListenerHolder = remember { arrayOfNulls<MapView.OnDidFinishRenderingFrameListener>(1) }
+    val idleListenerHolder = remember { arrayOfNulls<MapView.OnDidBecomeIdleListener>(1) }
     val headingOverlayState = remember { mutableStateOf<UserHeadingOverlayState?>(null) }
     var lastReportedBearing by remember { mutableDoubleStateOf(Double.NaN) }
 
@@ -370,6 +381,7 @@ fun KurveMapLibreView(
             .logoEnabled(false)
             .attributionEnabled(showAttribution)
         SmoothKurveMapView(context, options).apply {
+            setBackgroundColor(0xFF090B0E.toInt())
             onTouchDownCancelTransitions = {
                 if (!isDisposed && !isMapViewDestroyed) {
                     if (currentFollowUser) {
@@ -443,6 +455,10 @@ fun KurveMapLibreView(
             mapLibreMap = null
             mapView.onTouchDownCancelTransitions = null
             mapView.onUserDragStart = null
+            frameListenerHolder[0]?.let { runCatching { mapView.removeOnDidFinishRenderingFrameListener(it) } }
+            idleListenerHolder[0]?.let { runCatching { mapView.removeOnDidBecomeIdleListener(it) } }
+            frameListenerHolder[0] = null
+            idleListenerHolder[0] = null
             lifecycleOwner.lifecycle.removeObserver(observer)
             try {
                 context.unregisterComponentCallbacks(componentCallbacks)
@@ -512,6 +528,10 @@ fun KurveMapLibreView(
         }
     }
 
+    LaunchedEffect(resolvedStyle?.sourceId) {
+        syncMapLibreNetworkPolicy(context, resolvedStyle?.sourceId)
+    }
+
     // Reload base style ONLY when the chosen map source/URL/base JSON actually changes — never touch camera!
     val styleReloadKey = remember(resolvedStyle?.sourceId, effectiveStyleUrl, effectiveStyleJson) {
         "${resolvedStyle?.sourceId.orEmpty()}|${effectiveStyleUrl.orEmpty()}|${effectiveStyleJson?.hashCode() ?: 0}"
@@ -523,6 +543,7 @@ fun KurveMapLibreView(
         loadedStyle = null
         vectorWasCustomStyled = false
         try {
+            syncMapLibreNetworkPolicy(context, resolvedStyle?.sourceId)
             val builder = if (!effectiveStyleUrl.isNullOrBlank()) {
                 Style.Builder().fromUri(effectiveStyleUrl)
             } else {
@@ -550,6 +571,14 @@ fun KurveMapLibreView(
                             isOfflineMode = currentIsOfflineMode
                         )
                         ensureInstantVectorPoiLayers(style, currentRenderOptions, currentIsPoiFilterActive)
+                    }
+                    if (!firstFrameFired.get()) {
+                        mapView.postDelayed({
+                            if (!isDisposed && !isMapViewDestroyed && firstFrameFired.compareAndSet(false, true)) {
+                                hasFirstFrameRendered = true
+                                currentOnFirstMapFrameRendered?.invoke()
+                            }
+                        }, 250L)
                     }
                 }
             }
@@ -728,6 +757,7 @@ fun KurveMapLibreView(
                 // Clear loadedStyle BEFORE setStyle so concurrent GPS recompositions never touch the superseded style!
                 loadedStyle = null
                 vectorWasCustomStyled = false
+                syncMapLibreNetworkPolicy(context, resolvedStyle?.sourceId)
                 val builder = if (!effectiveStyleUrl.isNullOrBlank()) {
                     Style.Builder().fromUri(effectiveStyleUrl)
                 } else {
@@ -784,6 +814,7 @@ fun KurveMapLibreView(
         is3dFollow,
         followUser,
         isNavigating,
+        isRiding,
         autoZoomBySpeed,
         speedKmh,
         distanceToNextManeuverMeters,
@@ -804,9 +835,13 @@ fun KurveMapLibreView(
         }
 
         val currentCamZoom = map.cameraPosition.zoom.takeIf { it.isFinite() && it > 2.0 } ?: zoomLevel
-        val useAutoZoom = isNavigating &&
-            autoZoomBySpeed &&
-            SystemClock.uptimeMillis() >= followTracker.manualZoomHoldUntilMs
+        val useAutoZoom = NavigationAutoZoomPolicy.shouldApplyAutoZoom(
+            isNavigating = isNavigating,
+            isRiding = isRiding,
+            speedKmh = speedKmh,
+            autoZoomBySpeed = autoZoomBySpeed,
+            isManualZoomHeld = SystemClock.uptimeMillis() < followTracker.manualZoomHoldUntilMs
+        )
         val targetZoom = if (useAutoZoom) {
             val desiredZoom = NavigationAutoZoomPolicy.computeTargetZoom(
                 speedKmh = speedKmh,
@@ -969,7 +1004,14 @@ fun KurveMapLibreView(
                     followTracker.manualZoomHoldUntilMs = 0L
                     val safeLat = centerLat.takeIf { it.isFinite() && it in -85.0..85.0 } ?: 48.1486
                     val safeLon = centerLon.takeIf { it.isFinite() && it in -180.0..180.0 } ?: 17.1077
-                    val recenterZoom = if (isNavigating && autoZoomBySpeed) {
+                    val recenterUseAutoZoom = NavigationAutoZoomPolicy.shouldApplyAutoZoom(
+                        isNavigating = isNavigating,
+                        isRiding = isRiding,
+                        speedKmh = speedKmh,
+                        autoZoomBySpeed = autoZoomBySpeed,
+                        isManualZoomHeld = false
+                    )
+                    val recenterZoom = if (recenterUseAutoZoom) {
                         NavigationAutoZoomPolicy.computeTargetZoom(
                             speedKmh = speedKmh,
                             distanceToNextManeuverMeters = distanceToNextManeuverMeters,
@@ -979,7 +1021,7 @@ fun KurveMapLibreView(
                     } else {
                         zoomLevel
                     }
-                    val recenterTilt = if (isNavigating && autoZoomBySpeed) {
+                    val recenterTilt = if (recenterUseAutoZoom) {
                         NavigationAutoZoomPolicy.computeTargetTilt(
                             speedKmh = speedKmh,
                             is3dFollow = is3dFollow,
@@ -1017,10 +1059,36 @@ fun KurveMapLibreView(
     }
 
     val chevronPath = remember { ComposePath() }
-    Box(modifier = modifier) {
+    Box(
+        modifier = modifier.background(ComposeColor(0xFF090B0E))
+    ) {
         AndroidView(
             factory = {
                 mapView.apply {
+                    if (frameListenerHolder[0] == null && !firstFrameFired.get()) {
+                        val notifyFirstFrameOnce = {
+                            if (!isDisposed && !isMapViewDestroyed && firstFrameFired.compareAndSet(false, true)) {
+                                hasFirstFrameRendered = true
+                                currentOnFirstMapFrameRendered?.invoke()
+                                post {
+                                    frameListenerHolder[0]?.let { runCatching { removeOnDidFinishRenderingFrameListener(it) } }
+                                    idleListenerHolder[0]?.let { runCatching { removeOnDidBecomeIdleListener(it) } }
+                                    frameListenerHolder[0] = null
+                                    idleListenerHolder[0] = null
+                                }
+                            }
+                        }
+                        val frameListener = MapView.OnDidFinishRenderingFrameListener { fully, _, _ ->
+                            if (fully) notifyFirstFrameOnce()
+                        }
+                        val idleListener = MapView.OnDidBecomeIdleListener {
+                            notifyFirstFrameOnce()
+                        }
+                        frameListenerHolder[0] = frameListener
+                        idleListenerHolder[0] = idleListener
+                        addOnDidFinishRenderingFrameListener(frameListener)
+                        addOnDidBecomeIdleListener(idleListener)
+                    }
                     getMapAsync { map ->
                         if (isDisposed || isMapViewDestroyed) return@getMapAsync
                         listenerRegistry.unregisterAll()
@@ -1053,11 +1121,12 @@ fun KurveMapLibreView(
                         }
                         val safeLat = centerLat.takeIf { it.isFinite() && it in -85.0..85.0 } ?: 48.1486
                         val safeLon = centerLon.takeIf { it.isFinite() && it in -180.0..180.0 } ?: 17.1077
+                        val safeZoom = zoomLevel.takeIf { it.isFinite() && it in 1.0..22.0 } ?: 14.0
                         map.moveCamera(
                             CameraUpdateFactory.newCameraPosition(
                                 CameraPosition.Builder()
                                     .target(LatLng(safeLat, safeLon))
-                                    .zoom(zoomLevel)
+                                    .zoom(safeZoom)
                                     .build()
                             )
                         )
@@ -1280,6 +1349,14 @@ fun KurveMapLibreView(
             },
             modifier = Modifier.fillMaxSize()
         )
+
+        if (!hasFirstFrameRendered) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(ComposeColor(0xFF090B0E))
+            )
+        }
 
         Canvas(modifier = Modifier.fillMaxSize().clipToBounds()) {
             val state = headingOverlayState.value ?: return@Canvas
@@ -2214,7 +2291,7 @@ private fun ensureKurveSourcesAndLayers(
                             Expression.stop(16.0f, 0.90f)
                         )
                     ),
-                    PropertyFactory.iconAllowOverlap(false),
+                    PropertyFactory.iconAllowOverlap(true),
                     PropertyFactory.iconIgnorePlacement(false),
                     PropertyFactory.iconPadding(2f),
                     PropertyFactory.textField(Expression.get("label")),
@@ -2231,8 +2308,8 @@ private fun ensureKurveSourcesAndLayers(
                         Expression.interpolate(
                             Expression.linear(),
                             Expression.zoom(),
-                            Expression.stop(13.8f, 0f),
-                            Expression.stop(14.2f, 1f)
+                            Expression.stop(12.6f, 0f),
+                            Expression.stop(13.2f, 1f)
                         )
                     )
                 )
@@ -2625,4 +2702,14 @@ private fun escapeJson(value: String): String {
         }
     }
     return sb.toString()
+}
+
+private fun syncMapLibreNetworkPolicy(context: Context, sourceId: String?) {
+    val allowNetwork = OfflineMapFirstPolicy.shouldAllowMapLibreNetwork(
+        sourceId = sourceId.orEmpty(),
+        isDvrLauncher = BuildConfig.IS_DVR_LAUNCHER,
+        isFullOfflineMode = NetworkPolicyGuard.isFullOfflineMode(context),
+        isConnectedToUnmeteredWifi = NetworkPolicyGuard.isConnectedToWifi(context)
+    )
+    runCatching { MapLibre.setConnected(allowNetwork) }
 }

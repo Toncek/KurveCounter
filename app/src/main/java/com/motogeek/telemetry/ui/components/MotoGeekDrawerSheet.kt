@@ -41,9 +41,24 @@ fun MotoGeekDrawerSheet(
     currentRoute: String?,
     onNavigate: (String) -> Unit
 ) {
+    val motoTheme = LocalMotoTheme.current
+    val themeType = motoTheme.type
+    val themeShortTag = remember(themeType) {
+        when (themeType) {
+            MotoThemeType.ADVENTURE -> "ADV"
+            MotoThemeType.ENDURO -> "ENDURO"
+            MotoThemeType.STREET -> "STREET"
+            MotoThemeType.SPORT -> "SPORT"
+            MotoThemeType.TOURING -> "TOURING"
+            MotoThemeType.CRUISER -> "CRUISER"
+            MotoThemeType.SCOOTER -> "SCOOTER"
+            MotoThemeType.UNIVERSAL -> "TFT"
+        }
+    }
+
     ModalDrawerSheet(
-        drawerContainerColor = CarbonObsidianBg,
-        drawerContentColor = Color.White,
+        drawerContainerColor = motoTheme.background,
+        drawerContentColor = motoTheme.textPrimary,
         modifier = Modifier.width(320.dp)
     ) {
         Column(
@@ -52,17 +67,17 @@ fun MotoGeekDrawerSheet(
                 .padding(16.dp)
                 .verticalScroll(rememberScrollState())
         ) {
-            // Adventure / Dual-Sport Topo Header Card + Language Switcher
+            // Dynamic Bike-Type Header Card + Language Switcher
             Surface(
                 shape = RoundedCornerShape(12.dp),
-                color = Color(0xFF0D151A),
-                border = BorderStroke(1.dp, Color(0xFF1E343D)),
+                color = motoTheme.cardHeaderBg,
+                border = BorderStroke(1.dp, motoTheme.accentBorder),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(bottom = 4.dp, top = 4.dp)
             ) {
                 Box(modifier = Modifier.fillMaxWidth()) {
-                    // Layered mountain peaks + topographic contour lines background (cached by size)
+                    // Adapted motif background per MotoThemeType (cached by size & theme)
                     Box(
                         modifier = Modifier
                             .matchParentSize()
@@ -70,54 +85,150 @@ fun MotoGeekDrawerSheet(
                                 val w = size.width
                                 val h = size.height
 
-                                val ridgeBack = Path().apply {
-                                    moveTo(0f, h)
-                                    lineTo(w * 0.14f, h * 0.42f)
-                                    lineTo(w * 0.30f, h * 0.68f)
-                                    lineTo(w * 0.50f, h * 0.24f)
-                                    lineTo(w * 0.68f, h * 0.58f)
-                                    lineTo(w * 0.85f, h * 0.34f)
-                                    lineTo(w, h * 0.62f)
-                                    lineTo(w, h)
-                                    close()
-                                }
-                                val ridgeFront = Path().apply {
-                                    moveTo(0f, h)
-                                    lineTo(w * 0.22f, h * 0.58f)
-                                    lineTo(w * 0.40f, h * 0.78f)
-                                    lineTo(w * 0.62f, h * 0.44f)
-                                    lineTo(w * 0.78f, h * 0.70f)
-                                    lineTo(w, h * 0.48f)
-                                    lineTo(w, h)
-                                    close()
-                                }
-                                val topo1 = Path().apply {
-                                    moveTo(0f, h * 0.28f)
-                                    cubicTo(w * 0.26f, h * 0.10f, w * 0.52f, h * 0.44f, w, h * 0.18f)
-                                }
-                                val topo2 = Path().apply {
-                                    moveTo(0f, h * 0.64f)
-                                    cubicTo(w * 0.30f, h * 0.46f, w * 0.64f, h * 0.82f, w, h * 0.54f)
-                                }
-                                val topo3 = Path().apply {
-                                    moveTo(0f, h * 0.86f)
-                                    cubicTo(w * 0.36f, h * 0.70f, w * 0.70f, h * 0.96f, w, h * 0.78f)
-                                }
-                                val ridgeBackColor = Color(0xFF162A30).copy(alpha = 0.72f)
-                                val ridgeFrontColor = Color(0xFF00BFA5).copy(alpha = 0.08f)
-                                val topo1Color = Color(0xFF00BFA5).copy(alpha = 0.16f)
-                                val topo2Color = Color(0xFF162A30).copy(alpha = 0.95f)
-                                val topo3Color = Color(0xFF00BFA5).copy(alpha = 0.14f)
-                                val topo1Stroke = Stroke(width = 1.2f)
-                                val topo2Stroke = Stroke(width = 1.4f)
-                                val topo3Stroke = Stroke(width = 1.1f)
+                                val layerBackColor = motoTheme.surfaceElevated.copy(alpha = 0.72f)
+                                val layerAccentColor = motoTheme.secondary.copy(alpha = 0.10f)
+                                val strokePrimaryColor = motoTheme.primary.copy(alpha = 0.22f)
+                                val strokeSecondaryColor = motoTheme.secondary.copy(alpha = 0.18f)
+                                val strokeThin = Stroke(width = 1.2f)
+                                val strokeMed = Stroke(width = 1.5f)
 
-                                onDrawBehind {
-                                    drawPath(ridgeBack, color = ridgeBackColor)
-                                    drawPath(ridgeFront, color = ridgeFrontColor)
-                                    drawPath(topo1, color = topo1Color, style = topo1Stroke)
-                                    drawPath(topo2, color = topo2Color, style = topo2Stroke)
-                                    drawPath(topo3, color = topo3Color, style = topo3Stroke)
+                                when (themeType) {
+                                    MotoThemeType.ADVENTURE, MotoThemeType.ENDURO -> {
+                                        val ridgeBack = Path().apply {
+                                            moveTo(0f, h)
+                                            lineTo(w * 0.14f, h * 0.42f)
+                                            lineTo(w * 0.30f, h * 0.68f)
+                                            lineTo(w * 0.50f, h * 0.24f)
+                                            lineTo(w * 0.68f, h * 0.58f)
+                                            lineTo(w * 0.85f, h * 0.34f)
+                                            lineTo(w, h * 0.62f)
+                                            lineTo(w, h)
+                                            close()
+                                        }
+                                        val ridgeFront = Path().apply {
+                                            moveTo(0f, h)
+                                            lineTo(w * 0.22f, h * 0.58f)
+                                            lineTo(w * 0.40f, h * 0.78f)
+                                            lineTo(w * 0.62f, h * 0.44f)
+                                            lineTo(w * 0.78f, h * 0.70f)
+                                            lineTo(w, h * 0.48f)
+                                            lineTo(w, h)
+                                            close()
+                                        }
+                                        val topo1 = Path().apply {
+                                            moveTo(0f, h * 0.28f)
+                                            cubicTo(w * 0.26f, h * 0.10f, w * 0.52f, h * 0.44f, w, h * 0.18f)
+                                        }
+                                        val topo2 = Path().apply {
+                                            moveTo(0f, h * 0.64f)
+                                            cubicTo(w * 0.30f, h * 0.46f, w * 0.64f, h * 0.82f, w, h * 0.54f)
+                                        }
+                                        onDrawBehind {
+                                            drawPath(ridgeBack, color = layerBackColor)
+                                            drawPath(ridgeFront, color = layerAccentColor)
+                                            drawPath(topo1, color = strokeSecondaryColor, style = strokeThin)
+                                            drawPath(topo2, color = strokePrimaryColor, style = strokeMed)
+                                        }
+                                    }
+                                    MotoThemeType.SPORT -> {
+                                        val stripe1 = Path().apply {
+                                            moveTo(w * 0.52f, h)
+                                            lineTo(w * 0.72f, 0f)
+                                            lineTo(w * 0.84f, 0f)
+                                            lineTo(w * 0.64f, h)
+                                            close()
+                                        }
+                                        val stripe2 = Path().apply {
+                                            moveTo(w * 0.68f, h)
+                                            lineTo(w * 0.88f, 0f)
+                                            lineTo(w * 0.96f, 0f)
+                                            lineTo(w * 0.76f, h)
+                                            close()
+                                        }
+                                        val apexCurve = Path().apply {
+                                            moveTo(0f, h * 0.82f)
+                                            cubicTo(w * 0.35f, h * 0.70f, w * 0.65f, h * 0.25f, w, h * 0.15f)
+                                        }
+                                        onDrawBehind {
+                                            drawPath(stripe1, color = layerBackColor)
+                                            drawPath(stripe2, color = layerAccentColor)
+                                            drawPath(apexCurve, color = strokePrimaryColor, style = strokeMed)
+                                        }
+                                    }
+                                    MotoThemeType.STREET -> {
+                                        val shard = Path().apply {
+                                            moveTo(w * 0.55f, 0f)
+                                            lineTo(w, 0f)
+                                            lineTo(w, h)
+                                            lineTo(w * 0.38f, h)
+                                            close()
+                                        }
+                                        val hud1 = Path().apply {
+                                            moveTo(0f, h * 0.25f)
+                                            lineTo(w * 0.45f, h * 0.25f)
+                                            lineTo(w * 0.58f, h * 0.52f)
+                                            lineTo(w, h * 0.52f)
+                                        }
+                                        val hud2 = Path().apply {
+                                            moveTo(0f, h * 0.76f)
+                                            lineTo(w * 0.62f, h * 0.76f)
+                                            lineTo(w * 0.76f, h * 0.90f)
+                                            lineTo(w, h * 0.90f)
+                                        }
+                                        onDrawBehind {
+                                            drawPath(shard, color = layerBackColor)
+                                            drawPath(hud1, color = strokePrimaryColor, style = strokeThin)
+                                            drawPath(hud2, color = strokeSecondaryColor, style = strokeMed)
+                                        }
+                                    }
+                                    MotoThemeType.TOURING, MotoThemeType.SCOOTER -> {
+                                        val horizon1 = Path().apply {
+                                            moveTo(0f, h * 0.72f)
+                                            cubicTo(w * 0.32f, h * 0.36f, w * 0.68f, h * 0.88f, w, h * 0.30f)
+                                        }
+                                        val horizon2 = Path().apply {
+                                            moveTo(0f, h * 0.45f)
+                                            cubicTo(w * 0.28f, h * 0.18f, w * 0.72f, h * 0.62f, w, h * 0.14f)
+                                        }
+                                        val hillFill = Path().apply {
+                                            moveTo(0f, h)
+                                            lineTo(0f, h * 0.72f)
+                                            cubicTo(w * 0.35f, h * 0.45f, w * 0.70f, h * 0.82f, w, h * 0.40f)
+                                            lineTo(w, h)
+                                            close()
+                                        }
+                                        onDrawBehind {
+                                            drawPath(hillFill, color = layerBackColor)
+                                            drawPath(horizon1, color = strokePrimaryColor, style = strokeMed)
+                                            drawPath(horizon2, color = strokeSecondaryColor, style = strokeThin)
+                                        }
+                                    }
+                                    MotoThemeType.CRUISER, MotoThemeType.UNIVERSAL -> {
+                                        val pinstripe1 = Path().apply {
+                                            moveTo(0f, h * 0.22f)
+                                            lineTo(w * 0.78f, h * 0.22f)
+                                            lineTo(w * 0.90f, h * 0.42f)
+                                            lineTo(w, h * 0.42f)
+                                        }
+                                        val pinstripe2 = Path().apply {
+                                            moveTo(0f, h * 0.78f)
+                                            lineTo(w * 0.64f, h * 0.78f)
+                                            lineTo(w * 0.78f, h * 0.58f)
+                                            lineTo(w, h * 0.58f)
+                                        }
+                                        val panel = Path().apply {
+                                            moveTo(w * 0.62f, 0f)
+                                            lineTo(w, 0f)
+                                            lineTo(w, h)
+                                            lineTo(w * 0.48f, h)
+                                            close()
+                                        }
+                                        onDrawBehind {
+                                            drawPath(panel, color = layerBackColor)
+                                            drawPath(pinstripe1, color = strokeSecondaryColor, style = strokeThin)
+                                            drawPath(pinstripe2, color = strokePrimaryColor, style = strokeMed)
+                                        }
+                                    }
                                 }
                             }
                     )
@@ -133,11 +244,11 @@ fun MotoGeekDrawerSheet(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.weight(1f)
                         ) {
-                            // Compact ADV emblem badge: mountain peaks + rally orange chevron
+                            // Compact emblem badge adapted per MotoThemeType
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
-                                color = Color(0xFF14242B),
-                                border = BorderStroke(1.dp, Color(0xFF00BFA5).copy(alpha = 0.45f)),
+                                color = motoTheme.surfaceElevated,
+                                border = BorderStroke(1.dp, motoTheme.primary.copy(alpha = 0.55f)),
                                 modifier = Modifier.size(36.dp)
                             ) {
                                 Box(
@@ -147,52 +258,121 @@ fun MotoGeekDrawerSheet(
                                         .drawWithCache {
                                             val bw = size.width
                                             val bh = size.height
-                                            val peaks = Path().apply {
-                                                moveTo(bw * 0.05f, bh * 0.74f)
-                                                lineTo(bw * 0.34f, bh * 0.20f)
-                                                lineTo(bw * 0.54f, bh * 0.50f)
-                                                lineTo(bw * 0.72f, bh * 0.28f)
-                                                lineTo(bw * 0.95f, bh * 0.74f)
-                                            }
-                                            val chevron = Path().apply {
-                                                moveTo(bw * 0.22f, bh * 0.88f)
-                                                lineTo(bw * 0.50f, bh * 0.62f)
-                                                lineTo(bw * 0.78f, bh * 0.88f)
-                                            }
-                                            val peaksColor = Color(0xFF00BFA5)
-                                            val peaksStroke = Stroke(width = 2.2f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-                                            val chevronStroke = Stroke(width = 2.5f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                                            val primaryColor = motoTheme.primary
+                                            val secondaryColor = motoTheme.secondary
+                                            val primaryStroke = Stroke(width = 2.4f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                                            val secondaryStroke = Stroke(width = 2.1f, cap = StrokeCap.Round, join = StrokeJoin.Round)
 
-                                            onDrawBehind {
-                                                drawPath(peaks, color = peaksColor, style = peaksStroke)
-                                                drawPath(chevron, color = RacingAmberPrimary, style = chevronStroke)
+                                            when (themeType) {
+                                                MotoThemeType.ADVENTURE, MotoThemeType.ENDURO -> {
+                                                    val peaks = Path().apply {
+                                                        moveTo(bw * 0.05f, bh * 0.74f)
+                                                        lineTo(bw * 0.34f, bh * 0.20f)
+                                                        lineTo(bw * 0.54f, bh * 0.50f)
+                                                        lineTo(bw * 0.72f, bh * 0.28f)
+                                                        lineTo(bw * 0.95f, bh * 0.74f)
+                                                    }
+                                                    val chevron = Path().apply {
+                                                        moveTo(bw * 0.22f, bh * 0.88f)
+                                                        lineTo(bw * 0.50f, bh * 0.62f)
+                                                        lineTo(bw * 0.78f, bh * 0.88f)
+                                                    }
+                                                    onDrawBehind {
+                                                        drawPath(peaks, color = secondaryColor, style = secondaryStroke)
+                                                        drawPath(chevron, color = primaryColor, style = primaryStroke)
+                                                    }
+                                                }
+                                                MotoThemeType.SPORT -> {
+                                                    val revArc = Path().apply {
+                                                        moveTo(bw * 0.12f, bh * 0.76f)
+                                                        cubicTo(bw * 0.14f, bh * 0.18f, bw * 0.78f, bh * 0.12f, bw * 0.90f, bh * 0.55f)
+                                                    }
+                                                    val needle = Path().apply {
+                                                        moveTo(bw * 0.45f, bh * 0.78f)
+                                                        lineTo(bw * 0.82f, bh * 0.24f)
+                                                    }
+                                                    onDrawBehind {
+                                                        drawPath(revArc, color = secondaryColor, style = secondaryStroke)
+                                                        drawPath(needle, color = primaryColor, style = primaryStroke)
+                                                    }
+                                                }
+                                                MotoThemeType.STREET -> {
+                                                    val bolt = Path().apply {
+                                                        moveTo(bw * 0.58f, bh * 0.10f)
+                                                        lineTo(bw * 0.24f, bh * 0.54f)
+                                                        lineTo(bw * 0.52f, bh * 0.54f)
+                                                        lineTo(bw * 0.40f, bh * 0.90f)
+                                                        lineTo(bw * 0.78f, bh * 0.44f)
+                                                        lineTo(bw * 0.50f, bh * 0.44f)
+                                                    }
+                                                    onDrawBehind {
+                                                        drawPath(bolt, color = primaryColor, style = primaryStroke)
+                                                    }
+                                                }
+                                                else -> {
+                                                    val outerChevron = Path().apply {
+                                                        moveTo(bw * 0.12f, bh * 0.65f)
+                                                        lineTo(bw * 0.50f, bh * 0.22f)
+                                                        lineTo(bw * 0.88f, bh * 0.65f)
+                                                    }
+                                                    val innerChevron = Path().apply {
+                                                        moveTo(bw * 0.26f, bh * 0.84f)
+                                                        lineTo(bw * 0.50f, bh * 0.54f)
+                                                        lineTo(bw * 0.74f, bh * 0.84f)
+                                                    }
+                                                    onDrawBehind {
+                                                        drawPath(outerChevron, color = secondaryColor, style = secondaryStroke)
+                                                        drawPath(innerChevron, color = primaryColor, style = primaryStroke)
+                                                    }
+                                                }
                                             }
                                         }
                                 )
                             }
                             Spacer(modifier = Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = "KURVE // $themeShortTag",
+                                        color = motoTheme.textPrimary,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Black,
+                                        fontFamily = FontFamily.Monospace,
+                                        letterSpacing = 1.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(4.dp),
+                                        color = motoTheme.primary.copy(alpha = 0.18f),
+                                        border = BorderStroke(1.dp, motoTheme.primary.copy(alpha = 0.55f))
+                                    ) {
+                                        Text(
+                                            text = themeType.label(currentLanguage).uppercase(),
+                                            color = motoTheme.primary,
+                                            fontSize = 8.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontFamily = FontFamily.Monospace,
+                                            maxLines = 1,
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                }
                                 Text(
-                                    text = "KURVE // ADV",
-                                    color = Color.White,
-                                    fontSize = 17.sp,
-                                    fontWeight = FontWeight.Black,
-                                    fontFamily = FontFamily.Monospace,
-                                    letterSpacing = 1.2.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = tr(
-                                        "DUAL-SPORT & ADVENTURE NAV",
-                                        "DUAL-SPORT A ADVENTURE NAV",
-                                        "เนวิเกเตอร์สายแอดเวนเจอร์"
+                                    text = currentLanguage.pick(
+                                        themeType.taglineEn,
+                                        themeType.taglineSk,
+                                        themeType.taglineEn
                                     ),
-                                    color = Color(0xFF00BFA5),
+                                    color = motoTheme.secondary,
                                     fontSize = 8.5.sp,
                                     lineHeight = 11.sp,
                                     fontWeight = FontWeight.Bold,
-                                    letterSpacing = 0.4.sp,
+                                    letterSpacing = 0.3.sp,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -203,13 +383,13 @@ fun MotoGeekDrawerSheet(
                             OutlinedButton(
                                 onClick = onLanguageToggle,
                                 shape = RoundedCornerShape(6.dp),
-                                border = BorderStroke(1.dp, Color(0xFF1E343D)),
+                                border = BorderStroke(1.dp, motoTheme.border),
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                                 modifier = Modifier.height(30.dp)
                             ) {
                                 Text(
                                     text = "${currentLanguage.flagEmoji} ${currentLanguage.shortLabel}",
-                                    color = TelemetryIceCyan,
+                                    color = motoTheme.secondary,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     fontFamily = FontFamily.Monospace
@@ -245,7 +425,7 @@ fun MotoGeekDrawerSheet(
             DrawerTftItem(trRes(R.string.nav_history), "history", Icons.Default.Route, currentRoute, onNavigate)
 
             Spacer(modifier = Modifier.height(10.dp))
-            HorizontalDivider(color = TitaniumBorder.copy(alpha = 0.6f))
+            HorizontalDivider(color = motoTheme.border.copy(alpha = 0.65f))
             Spacer(modifier = Modifier.height(10.dp))
 
             // SECTION 2: GARAGE & SERVICE
@@ -257,7 +437,7 @@ fun MotoGeekDrawerSheet(
             DrawerTftItem(trRes(R.string.nav_reminders), "reminders", Icons.Default.Notifications, currentRoute, onNavigate)
 
             Spacer(modifier = Modifier.height(10.dp))
-            HorizontalDivider(color = TitaniumBorder.copy(alpha = 0.6f))
+            HorizontalDivider(color = motoTheme.border.copy(alpha = 0.65f))
             Spacer(modifier = Modifier.height(10.dp))
 
             // SECTION 3: DATA & BACKUP
@@ -266,7 +446,7 @@ fun MotoGeekDrawerSheet(
             DrawerTftItem(trRes(R.string.nav_backup), "offline_backup", Icons.Default.CloudUpload, currentRoute, onNavigate)
 
             Spacer(modifier = Modifier.height(10.dp))
-            HorizontalDivider(color = TitaniumBorder.copy(alpha = 0.6f))
+            HorizontalDivider(color = motoTheme.border.copy(alpha = 0.65f))
             Spacer(modifier = Modifier.height(10.dp))
 
             // SECTION 4: SYSTEM
@@ -282,9 +462,10 @@ fun MotoGeekDrawerSheet(
 
 @Composable
 private fun DrawerSectionHeader(title: String) {
+    val motoTheme = LocalMotoTheme.current
     Text(
         text = title,
-        color = Color(0xFF6B7A99),
+        color = motoTheme.textMuted.copy(alpha = 0.72f),
         fontSize = 10.sp,
         fontWeight = FontWeight.ExtraBold,
         fontFamily = FontFamily.Monospace,
@@ -301,6 +482,7 @@ private fun DrawerTftItem(
     currentRoute: String?,
     onNavigate: (String) -> Unit
 ) {
+    val motoTheme = LocalMotoTheme.current
     val selected = remember(currentRoute, route) {
         val baseRoute = currentRoute?.substringBefore("?")
         val normalizedRoute = when (baseRoute) {
@@ -322,7 +504,7 @@ private fun DrawerTftItem(
             Icon(
                 imageVector = icon,
                 contentDescription = label,
-                tint = if (selected) RacingAmberPrimary else Color(0xFF8E9BB0),
+                tint = if (selected) motoTheme.primary else motoTheme.textMuted,
                 modifier = Modifier.size(20.dp)
             )
         },
@@ -330,10 +512,10 @@ private fun DrawerTftItem(
         onClick = { onNavigate(route) },
         shape = RoundedCornerShape(8.dp),
         colors = NavigationDrawerItemDefaults.colors(
-            selectedContainerColor = TftSurfaceElevated,
+            selectedContainerColor = motoTheme.surfaceElevated,
             unselectedContainerColor = Color.Transparent,
-            selectedTextColor = RacingAmberPrimary,
-            unselectedTextColor = Color(0xFFD6DBE5)
+            selectedTextColor = motoTheme.primary,
+            unselectedTextColor = motoTheme.textPrimary.copy(alpha = 0.85f)
         ),
         modifier = Modifier.padding(vertical = 1.dp)
     )

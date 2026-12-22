@@ -11,6 +11,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.wifi.WifiInfo
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.util.Log
 import com.google.android.gms.auth.GoogleAuthUtil
@@ -617,6 +618,11 @@ object DvrDriveVideoOffloader {
         }.apply()
     }
 
+    fun currentObservedWifiSsid(context: Context): String? {
+        ensureWifiCallbackRegistered(context.applicationContext ?: context)
+        return latestWifiSnapshot?.sanitizedSsid
+    }
+
     @SuppressLint("MissingPermission")
     fun isOnUnmeteredWifi(context: Context): Boolean {
         val appCtx = context.applicationContext
@@ -642,6 +648,7 @@ object DvrDriveVideoOffloader {
     }
 
     @SuppressLint("MissingPermission")
+    @Suppress("DEPRECATION")
     private fun resolveLiveWifiSsidAndGateway(context: Context): Pair<String?, String?> {
         val appCtx = context.applicationContext
         ensureWifiCallbackRegistered(appCtx)
@@ -651,8 +658,10 @@ object DvrDriveVideoOffloader {
             val active = cm.activeNetwork ?: return@runCatching null to null
             val caps = cm.getNetworkCapabilities(active)
             val callbackSnap = latestWifiSnapshot?.takeIf { it.networkHandle == active.networkHandle }
-            val liveSsid = DvrDriveVideoOffloadPolicy.sanitizeWifiSsid(extractWifiInfo(caps)?.ssid)
-                ?: callbackSnap?.sanitizedSsid
+            val wifiManager = appCtx.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            val liveSsid = DvrDriveVideoOffloadPolicy.sanitizeWifiSsid(callbackSnap?.sanitizedSsid)
+                ?: DvrDriveVideoOffloadPolicy.sanitizeWifiSsid(extractWifiInfo(caps)?.ssid)
+                ?: DvrDriveVideoOffloadPolicy.sanitizeWifiSsid(wifiManager?.connectionInfo?.ssid)
             val gateway = extractGatewayHost(runCatching { cm.getLinkProperties(active) }.getOrNull())
                 ?: callbackSnap?.gatewayHostAddress
             liveSsid to gateway

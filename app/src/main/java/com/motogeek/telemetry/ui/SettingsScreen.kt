@@ -8,9 +8,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -23,21 +25,26 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.car.app.connection.CarConnection
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.Observer
 import androidx.navigation.NavController
 import com.motogeek.telemetry.R
+import com.motogeek.telemetry.domain.maintenance.MaintenanceNotificationPolicy
 import com.motogeek.telemetry.domain.maps.PersistentStorageManager
 import com.motogeek.telemetry.domain.routing.RoutingProfile
 import com.motogeek.telemetry.domain.sync.DriveSyncPhase
 import com.motogeek.telemetry.domain.sync.DriveSyncScheduler
 import com.motogeek.telemetry.domain.toSafeDouble
 import com.motogeek.telemetry.domain.toSafeInt
+import com.motogeek.telemetry.launcher.LauncherModeManager
 import com.motogeek.telemetry.service.*
 import com.motogeek.telemetry.ui.theme.*
 import com.motogeek.telemetry.worker.AutoWifiOfflineSyncScheduler
@@ -45,16 +52,30 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(viewModel: MainViewModel, navController: NavController) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val settings by viewModel.settingsSnapshot.collectAsState()
+    val activeBike by viewModel.activeMotorcycle.collectAsState()
     val allVehicles by viewModel.allMotorcycles.collectAsState()
     val syncStatus by DriveSyncScheduler.status.collectAsState()
     val appLang = LocalAppLang.current
+    val motoTheme = LocalMotoTheme.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isDefaultHome by remember(context) { mutableStateOf(LauncherModeManager.isDefaultHomeApp(context)) }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                isDefaultHome = LauncherModeManager.isDefaultHomeApp(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     var pairedDevices by remember { mutableStateOf<List<PairedBtDeviceInfo>>(emptyList()) }
     var showBtBindDialog by remember { mutableStateOf(false) }
@@ -330,12 +351,32 @@ fun SettingsScreen(viewModel: MainViewModel, navController: NavController) {
                     checked = settings.autoStartAbove5Kmh,
                     onCheckedChange = { v ->
                         viewModel.updateSettings { it.autoStartAbove5Kmh = v }
+                        val serviceState = TelemetryForegroundService.state.value
                         try {
-                            context.startService(
-                                Intent(context, TelemetryForegroundService::class.java).apply {
-                                    action = TelemetryForegroundService.ACTION_SYNC_PREFS
+                            if (v) {
+                                val hasFine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                                val hasCoarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                                if (hasFine || hasCoarse) {
+                                    ContextCompat.startForegroundService(
+                                        context,
+                                        Intent(context, TelemetryForegroundService::class.java).apply {
+                                            action = TelemetryForegroundService.ACTION_START_MONITORING
+                                        }
+                                    )
                                 }
-                            )
+                            } else if (!serviceState.isRiding) {
+                                context.startService(
+                                    Intent(context, TelemetryForegroundService::class.java).apply {
+                                        action = TelemetryForegroundService.ACTION_STOP_MONITORING
+                                    }
+                                )
+                            } else {
+                                context.startService(
+                                    Intent(context, TelemetryForegroundService::class.java).apply {
+                                        action = TelemetryForegroundService.ACTION_SYNC_PREFS
+                                    }
+                                )
+                            }
                         } catch (_: Exception) {
                         }
                     }
@@ -438,6 +479,91 @@ fun SettingsScreen(viewModel: MainViewModel, navController: NavController) {
                         modifier = Modifier.weight(1f)
                     ) {
                         Text(tr("Companion Pair", "Companion BT", "จับคู่ Companion"), color = TelemetryIceCyan, fontSize = 12.sp)
+                    }
+                }
+            }
+
+            // NOTIFICATIONS
+            val snoozeMap = remember(settings.maintenanceTaskSnoozeUntilJson) {
+                MaintenanceNotificationPolicy.parseSnoozeMap(settings.maintenanceTaskSnoozeUntilJson)
+            }
+            val sleepingCount = remember(snoozeMap) {
+                MaintenanceNotificationPolicy.activeSnoozeCount(snoozeMap)
+            }
+            SettingsSectionCard(
+                title = tr("Notifications", "Upozornenia", "การแจ้งเตือน"),
+                icon = Icons.Default.Notifications,
+                accent = motoTheme.primary
+            ) {
+                SettingsSwitchRow(
+                    title = tr(
+                        "Quiet Service Reminders",
+                        "Tiché servisné pripomienky",
+                        "การแจ้งเตือนบริการแบบเงียบ"
+                    ),
+                    checked = settings.maintenanceNotificationsEnabled,
+                    onCheckedChange = { v -> viewModel.setMaintenanceNotificationsEnabled(v) }
+                )
+                SettingsSwitchRow(
+                    title = tr(
+                        "Allow notifications only when app is open",
+                        "Povoliť upozornenia len keď je aplikácia otvorená",
+                        "อนุญาตการแจ้งเตือนเฉพาะเมื่อเปิดแอปอยู่"
+                    ),
+                    checked = settings.notificationsOnlyWhenAppOpen,
+                    onCheckedChange = { v -> viewModel.setNotificationsOnlyWhenAppOpen(v) }
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = tr(
+                        "Sleeping reminders: $sleepingCount",
+                        "Uspané pripomienky: $sleepingCount",
+                        "รายการที่พักแจ้งเตือน: $sleepingCount"
+                    ),
+                    color = if (sleepingCount > 0) motoTheme.secondary else motoTheme.textMuted,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (sleepingCount > 0) {
+                        OutlinedButton(
+                            onClick = { viewModel.wakeAllMaintenanceTasks() },
+                            border = BorderStroke(1.dp, motoTheme.secondary),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 44.dp)
+                        ) {
+                            Text(
+                                text = tr("Wake All", "Prebudiť všetky", "ปลุกทั้งหมด"),
+                                color = motoTheme.secondary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                    Button(
+                        onClick = { navController.navigate("maintenance") },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = motoTheme.primary,
+                            contentColor = motoTheme.onPrimary
+                        ),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 44.dp)
+                    ) {
+                        Text(
+                            text = tr("Manage Tasks", "Spravovať úlohy", "จัดการรายการ"),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
                     }
                 }
             }
@@ -677,6 +803,295 @@ fun SettingsScreen(viewModel: MainViewModel, navController: NavController) {
                 }
             }
 
+            // APP THEME (BY BIKE TYPE)
+            val resolvedAutoTheme = remember(activeBike) {
+                BikeTypeThemeResolver.resolveForOverrideOrBike(overrideCode = null, bike = activeBike)
+            }
+            val currentOverride = remember(settings.appBikeThemeOverride) {
+                MotoThemeType.fromCode(settings.appBikeThemeOverride)
+            }
+            val activeThemeType = currentOverride ?: resolvedAutoTheme
+            val activeThemePalette = remember(activeThemeType) {
+                MotoThemePalette.forType(activeThemeType)
+            }
+            SettingsSectionCard(
+                title = tr("App Theme (By Bike Type)", "Téma aplikácie (podľa typu motorky)", "ธีมแอป (ตามประเภทรถ)"),
+                icon = Icons.Default.Palette,
+                accent = activeThemePalette.primary
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (currentOverride == null) {
+                                tr(
+                                    "Auto (Active Bike): ${activeThemeType.label(appLang)}",
+                                    "Auto (Aktívna motorka): ${activeThemeType.label(appLang)}",
+                                    "อัตโนมัติ (รถคันปัจจุบัน): ${activeThemeType.label(appLang)}"
+                                )
+                            } else {
+                                tr(
+                                    "Manual Override: ${activeThemeType.label(appLang)}",
+                                    "Manuálna téma: ${activeThemeType.label(appLang)}",
+                                    "กำหนดธีมเอง: ${activeThemeType.label(appLang)}"
+                                )
+                            },
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp
+                        )
+                        Text(
+                            text = appLang.pick(
+                                activeThemeType.taglineEn,
+                                activeThemeType.taglineSk,
+                                activeThemeType.taglineEn
+                            ),
+                            color = motoTheme.textMuted,
+                            fontSize = 11.sp
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        listOf(
+                            activeThemePalette.primary,
+                            activeThemePalette.secondary,
+                            activeThemePalette.tertiary
+                        ).forEach { swatch ->
+                            Box(
+                                modifier = Modifier
+                                    .size(14.dp)
+                                    .background(swatch, CircleShape)
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    val isAutoSelected = currentOverride == null
+                    val autoSwatchPalette = MotoThemePalette.forType(resolvedAutoTheme)
+                    FilterChip(
+                        selected = isAutoSelected,
+                        onClick = { viewModel.updateSettings { it.appBikeThemeOverride = "AUTO" } },
+                        leadingIcon = {
+                            Box(
+                                modifier = Modifier
+                                    .size(10.dp)
+                                    .background(autoSwatchPalette.primary, CircleShape)
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = tr("Auto (Active Bike)", "Auto (Aktívna motorka)", "อัตโนมัติ (รถปัจจุบัน)"),
+                                fontSize = 12.sp,
+                                fontWeight = if (isAutoSelected) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            containerColor = motoTheme.surfaceElevated,
+                            labelColor = Color.White,
+                            selectedContainerColor = autoSwatchPalette.primary.copy(alpha = 0.22f),
+                            selectedLabelColor = autoSwatchPalette.primary
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = isAutoSelected,
+                            borderColor = motoTheme.border,
+                            selectedBorderColor = autoSwatchPalette.primary
+                        )
+                    )
+
+                    MotoThemeType.entries.forEach { themeType ->
+                        val palette = MotoThemePalette.forType(themeType)
+                        val isSelected = currentOverride == themeType
+                        FilterChip(
+                            selected = isSelected,
+                            onClick = { viewModel.updateSettings { it.appBikeThemeOverride = themeType.code } },
+                            leadingIcon = {
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .background(palette.primary, CircleShape)
+                                )
+                            },
+                            label = {
+                                Text(
+                                    text = themeType.label(appLang),
+                                    fontSize = 12.sp,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = motoTheme.surfaceElevated,
+                                labelColor = Color.White,
+                                selectedContainerColor = palette.primary.copy(alpha = 0.22f),
+                                selectedLabelColor = palette.primary
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = isSelected,
+                                borderColor = motoTheme.border,
+                                selectedBorderColor = palette.primary
+                            )
+                        )
+                    }
+                }
+            }
+
+            // LAUNCHER & HOME APP
+            SettingsSectionCard(
+                title = tr("Launcher & Home App", "Launcher a domovská aplikácia", "ตัวเรียกใช้และแอปหน้าหลัก"),
+                icon = Icons.Default.Home,
+                accent = if (isDefaultHome) ApexEmeraldGreen else motoTheme.primary
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = tr("Default Launcher Status", "Stav predvoleného launchera", "สถานะตัวเรียกใช้เริ่มต้น"),
+                        color = Color.LightGray,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Surface(
+                        color = if (isDefaultHome) ApexEmeraldGreen.copy(alpha = 0.16f) else WarningGold.copy(alpha = 0.16f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (isDefaultHome) ApexEmeraldGreen.copy(alpha = 0.65f) else WarningGold.copy(alpha = 0.65f)
+                        ),
+                        shape = RoundedCornerShape(6.dp)
+                    ) {
+                        Text(
+                            text = if (isDefaultHome) {
+                                tr("ACTIVE DEFAULT HOME", "AKTÍVNY HLAVNÝ LAUNCHER", "ใช้งานเป็นหน้าหลักแล้ว")
+                            } else {
+                                tr("NOT DEFAULT", "NIE JE PREDVOLENÝ", "ยังไม่ได้ตั้งเป็นค่าเริ่มต้น")
+                            },
+                            color = if (isDefaultHome) ApexEmeraldGreen else WarningGold,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Black,
+                            fontFamily = FontFamily.Monospace,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = tr(
+                        "Set KurveCounter as your Android Home launcher for glove-first cockpit boot, media deck integration, and handlebar key navigation.",
+                        "Nastavte KurveCounter ako predvolený Android launcher pre kokpit po štarte, ovládanie médií a tlačidlá na riadidlách.",
+                        "ตั้ง KurveCounter เป็นตัวเรียกใช้หน้าหลักของ Android เพื่อเข้าหน้าปัดขับขี่ทันที ควบคุมสื่อ และใช้ปุ่มแฮนด์"
+                    ),
+                    color = motoTheme.textMuted,
+                    fontSize = 11.sp
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = { LauncherModeManager.openHomeAppSelector(context) },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = motoTheme.primary,
+                            contentColor = motoTheme.onPrimary
+                        ),
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 46.dp)
+                    ) {
+                        Text(
+                            text = tr("Select Default Launcher", "Vybrať predvolený launcher", "เลือกตัวเรียกใช้เริ่มต้น"),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { navController.navigate("launcher_home") },
+                        border = BorderStroke(1.dp, motoTheme.secondary),
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 46.dp)
+                    ) {
+                        Text(
+                            text = tr("Open Launcher Cockpit", "Otvoriť Launcher Kokpit", "เปิดหน้าปัด Launcher"),
+                            color = motoTheme.secondary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { LauncherModeManager.openNotificationListenerSettings(context) },
+                        border = BorderStroke(1.dp, motoTheme.border),
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 46.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.MusicNote,
+                            contentDescription = null,
+                            tint = motoTheme.secondary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = tr("Media Deck Access", "Prístup k médiám", "สิทธิ์ควบคุมสื่อ"),
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { LauncherModeManager.openAccessibilitySettings(context) },
+                        border = BorderStroke(1.dp, motoTheme.border),
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 46.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Gamepad,
+                            contentDescription = null,
+                            tint = motoTheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = tr("Handlebar Keys", "Tlačidlá na riadidlách", "ปุ่มบนแฮนด์"),
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+
             // 5. DISPLAY, ORIENTATION & INPUTS
             SettingsSectionCard(
                 title = trRes(R.string.settings_section_display),
@@ -799,11 +1214,12 @@ private fun SettingsSectionCard(
     accent: Color,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val motoTheme = LocalMotoTheme.current
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(10.dp),
-        colors = CardDefaults.cardColors(containerColor = TftSurfaceDark),
-        border = BorderStroke(1.dp, TitaniumBorder)
+        colors = CardDefaults.cardColors(containerColor = motoTheme.surface),
+        border = BorderStroke(1.dp, motoTheme.border)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {

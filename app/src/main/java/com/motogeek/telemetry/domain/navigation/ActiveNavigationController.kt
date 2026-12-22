@@ -25,6 +25,10 @@ import com.motogeek.telemetry.domain.routing.RouteTerrainSegment
 import com.motogeek.telemetry.domain.routing.RouteWaypoint
 import com.motogeek.telemetry.domain.routing.RoutingProfile
 import com.motogeek.telemetry.domain.routing.TerrainBreakdown
+import com.motogeek.telemetry.launcher.ActiveNavEngine
+import com.motogeek.telemetry.launcher.CompactLatLon
+import com.motogeek.telemetry.launcher.FastResumeStateStore
+import com.motogeek.telemetry.launcher.KurveNavSnapshot
 import com.motogeek.telemetry.service.TelemetryForegroundService
 import com.motogeek.telemetry.service.TelemetryPreferences
 import com.motogeek.telemetry.ui.theme.AppLang
@@ -127,11 +131,13 @@ class ActiveNavigationController(
     private var lastPersistAtMs: Long = 0L
     @Volatile
     private var lastPersistedProgressIndex: Int = 0
+    @Volatile
+    private var restoredOffTrackFloorMeters: Double = 0.0
     private var offRouteMutedUntilMs: Long = 0L
     private var offRouteDetectedAtMs: Long = 0L
     private var offRouteCountdownJob: Job? = null
 
-    suspend fun restoreFromDatabaseIfActive() = restoreMutex.withLock {
+    suspend fun restoreFromDatabaseIfActive(skipRerouteIfNearKm: Double? = null) = restoreMutex.withLock {
         if (_state.value.isNavigating) return@withLock
         val langCode = TelemetryPreferences(context).appLanguageCode
         val lang = AppLang.fromCode(langCode)
@@ -143,6 +149,7 @@ class ActiveNavigationController(
             offRouteDetectedAtMs = 0L
             offRouteCountdownJob?.cancel()
             offRouteCountdownJob = null
+            restoredOffTrackFloorMeters = 80.0
             originalPlannedPoints = restored.originalPlannedPoints
             originalPlannedTerrainSegments = restored.originalPlannedTerrainSegments
             lastRouteProgressIndex = restored.lastRouteProgressIndex
@@ -159,8 +166,56 @@ class ActiveNavigationController(
             return@withLock
         }
 
-        val saved = repository.getActiveNavigationState() ?: return@withLock
-        if (!saved.isNavigating) return@withLock
+        val saved = repository.getActiveNavigationState()
+        if (saved == null || !saved.isNavigating) {
+            val fastKurve = runCatching { FastResumeStateStore.getSnapshotSync(context) }.getOrNull()
+                ?.takeIf { it.activeNavEngine == ActiveNavEngine.KURVE_BROUTER }
+                ?.kurveNav
+                ?.takeIf { it.cachedPolyline.size >= 2 }
+                ?: return@withLock
+            val pts = fastKurve.cachedPolyline.map { RoutePoint(it.lat, it.lon) }
+            val profileCode = fastKurve.brouterProfile.ifBlank { RoutingProfile.MOTO_TWISTY.code }
+            val instructions = BrouterRoutingEngine.buildGeometryInstructions(pts, langCode)
+            val totalDist = computePolylineLengthMeters(pts)
+            val (segs, breakdown) = RouteTerrainClassifier.buildFallbackSegments(pts, RoutingProfile.fromCode(profileCode))
+            val wps = fastKurve.waypoints.mapIndexed { idx, wp ->
+                NavWaypointState(
+                    id = "fast_$idx",
+                    latitude = wp.lat,
+                    longitude = wp.lon,
+                    name = if (idx == fastKurve.waypoints.lastIndex) fastKurve.destLabel else "",
+                    isShapingPoint = false,
+                    isReached = idx == 0,
+                    legProfile = profileCode
+                )
+            }
+            originalPlannedPoints = pts
+            originalPlannedTerrainSegments = segs
+            lastRouteProgressIndex = fastKurve.lastRouteProgressIndex.coerceIn(0, pts.lastIndex)
+            lastPersistedProgressIndex = lastRouteProgressIndex
+            restoredOffTrackFloorMeters = 80.0
+            offRouteMutedUntilMs = 0L
+            offRouteDetectedAtMs = 0L
+            offRouteCountdownJob?.cancel()
+            offRouteCountdownJob = null
+            _state.value = ActiveNavigationUiState(
+                isNavigating = true,
+                routeName = fastKurve.destLabel,
+                activeProfileCode = profileCode,
+                waypoints = wps,
+                currentWaypointIndex = if (wps.size > 1) 1 else 0,
+                routePoints = pts,
+                currentRoutePointIndex = lastRouteProgressIndex,
+                terrainSegments = segs,
+                terrainBreakdown = breakdown,
+                instructions = instructions,
+                nextInstruction = instructions.firstOrNull(),
+                distanceToNextManeuverMeters = instructions.firstOrNull()?.distanceToNextMeters ?: totalDist,
+                remainingDistanceMeters = totalDist,
+                remainingDurationSeconds = (totalDist / 16.6).toLong().coerceAtLeast(1L)
+            )
+            return@withLock
+        }
         val waypoints = try {
             json.decodeFromString<List<NavWaypointState>>(saved.waypointsJson)
         } catch (_: Exception) {
@@ -178,6 +233,7 @@ class ActiveNavigationController(
         originalPlannedTerrainSegments = restoredTerrainSegments
         lastRouteProgressIndex = 0
         lastPersistedProgressIndex = 0
+        restoredOffTrackFloorMeters = 80.0
         offRouteMutedUntilMs = 0L
         offRouteDetectedAtMs = 0L
         offRouteCountdownJob?.cancel()
@@ -254,6 +310,7 @@ class ActiveNavigationController(
         originalPlannedPoints = route.points
         originalPlannedTerrainSegments = resolvedTerrainSegments
         lastRouteProgressIndex = 0
+        restoredOffTrackFloorMeters = 0.0
         offRouteMutedUntilMs = 0L
         offRouteDetectedAtMs = 0L
         offRouteCountdownJob?.cancel()
@@ -290,6 +347,7 @@ class ActiveNavigationController(
         originalPlannedTerrainSegments = emptyList()
         lastRouteProgressIndex = 0
         lastPersistedProgressIndex = 0
+        restoredOffTrackFloorMeters = 0.0
         sessionStore.clear()
         _state.update {
             ActiveNavigationUiState(
@@ -298,6 +356,7 @@ class ActiveNavigationController(
                 trip2Km = it.trip2Km
             )
         }
+        persistFastResumeNavSnapshot(ActiveNavigationUiState(isNavigating = false), 0)
         repository.upsertActiveNavigationState(
             ActiveNavigationStateEntity(
                 id = ActiveNavigationStateEntity.SINGLETON_ID,
@@ -444,11 +503,15 @@ class ActiveNavigationController(
             return
         }
 
+        val effectiveOffTrackThresholdMeters = maxOf(
+            prefs.offTrackAlertMeters.toDouble(),
+            restoredOffTrackFloorMeters
+        )
         val (offTrackM, nearestIdx) = findNearestPointMonotonic(
             lat = lat,
             lon = lon,
             routePoints = cur.routePoints,
-            offTrackThresholdMeters = prefs.offTrackAlertMeters.toDouble()
+            offTrackThresholdMeters = effectiveOffTrackThresholdMeters
         )
         val remainingPts = cur.routePoints.drop(nearestIdx)
         val remainingDistM = computePolylineLengthMeters(remainingPts)
@@ -549,7 +612,10 @@ class ActiveNavigationController(
             historicalCorners = historicalCorners
         )
 
-        val isOffRoute = offTrackM > prefs.offTrackAlertMeters.toDouble()
+        val isOffRoute = offTrackM > effectiveOffTrackThresholdMeters
+        if (!isOffRoute && offTrackM <= prefs.offTrackAlertMeters.toDouble()) {
+            restoredOffTrackFloorMeters = 0.0
+        }
         val now = System.currentTimeMillis()
         val canSkip = wpIdx < updatedWaypoints.lastIndex
         val showOffRoute: Boolean
@@ -1028,8 +1094,57 @@ class ActiveNavigationController(
             updatedAtEpochMs = now
         )
         repository.upsertActiveNavigationState(entity)
+        persistFastResumeNavSnapshot(cur, lastRouteProgressIndex)
         lastPersistAtMs = now
         lastPersistedProgressIndex = lastRouteProgressIndex
+    }
+
+    private fun persistFastResumeNavSnapshot(cur: ActiveNavigationUiState, progressIndex: Int) {
+        val nowMs = System.currentTimeMillis()
+        if (!cur.isNavigating) {
+            FastResumeStateStore.updateAndPersistAsync(context) { snap ->
+                if (snap.activeNavEngine == ActiveNavEngine.KURVE_BROUTER) {
+                    snap.copy(
+                        savedWallMs = nowMs,
+                        activeNavEngine = ActiveNavEngine.NONE,
+                        kurveNav = null
+                    )
+                } else {
+                    snap.copy(
+                        savedWallMs = nowMs,
+                        kurveNav = null
+                    )
+                }
+            }
+            return
+        }
+        val destWp = cur.waypoints.lastOrNull()
+        val lastPt = cur.routePoints.lastOrNull()
+        val destLat = destWp?.latitude ?: lastPt?.latitude
+        val destLon = destWp?.longitude ?: lastPt?.longitude
+        val compactWaypoints = cur.waypoints
+            .filter { !it.isShapingPoint }
+            .map { CompactLatLon(it.latitude, it.longitude) }
+        val downsampled = FastResumeStateStore.downsamplePolyline(
+            cur.routePoints.map { CompactLatLon(it.latitude, it.longitude) }
+        )
+        val navSnap = KurveNavSnapshot(
+            destLat = destLat,
+            destLon = destLon,
+            destLabel = cur.routeName,
+            waypoints = compactWaypoints,
+            brouterProfile = cur.activeProfileCode,
+            cachedPolyline = downsampled,
+            lastRouteProgressIndex = progressIndex,
+            savedAtMs = nowMs
+        )
+        FastResumeStateStore.updateAndPersistAsync(context) { snap ->
+            snap.copy(
+                savedWallMs = nowMs,
+                activeNavEngine = ActiveNavEngine.KURVE_BROUTER,
+                kurveNav = navSnap
+            )
+        }
     }
 
     private fun maybeStartGpxTelemetryService(vehicleId: String) {

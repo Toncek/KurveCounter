@@ -2,6 +2,7 @@ package com.motogeek.telemetry.ui
 
 import android.Manifest
 import android.app.Application
+import android.app.NotificationManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -25,6 +26,7 @@ import com.motogeek.telemetry.domain.offroad.DispatchedControllerEvent
 import com.motogeek.telemetry.domain.offroad.KeyEventMapper
 import com.motogeek.telemetry.domain.maintenance.ImportExportManager
 import com.motogeek.telemetry.domain.maintenance.MaintenanceEvaluator
+import com.motogeek.telemetry.domain.maintenance.MaintenanceNotificationPolicy
 import com.motogeek.telemetry.domain.maintenance.MaintenanceTaskDto
 import com.motogeek.telemetry.domain.maintenance.MotorcycleTemplateCatalog
 import com.motogeek.telemetry.domain.maintenance.ServiceTaskDeduplicator
@@ -39,12 +41,14 @@ import com.motogeek.telemetry.domain.poi.GooglePlacesAlongRouteClient
 import com.motogeek.telemetry.domain.poi.OpenTripMapPoiProvider
 import com.motogeek.telemetry.domain.poi.OsmCorridorPoiFinder
 import com.motogeek.telemetry.domain.poi.OsmFreeSearchClient
+import com.motogeek.telemetry.domain.poi.PoiResultItem
 import com.motogeek.telemetry.domain.routing.ComputedRoute
 import com.motogeek.telemetry.domain.routing.GeoUtils
 import com.motogeek.telemetry.domain.routing.MapRoutePreviewSession
 import com.motogeek.telemetry.domain.routing.PolylineCodec
 import com.motogeek.telemetry.domain.routing.PreferredRoadSegment
 import com.motogeek.telemetry.domain.routing.RoundtripPlannerEngine
+import com.motogeek.telemetry.domain.routing.RouteEnrichmentEngine
 import com.motogeek.telemetry.domain.routing.RoutePlannerEngine
 import com.motogeek.telemetry.domain.routing.RouteWaypoint
 import com.motogeek.telemetry.domain.routing.RoutingProfile
@@ -58,12 +62,15 @@ import com.motogeek.telemetry.domain.onboarding.NewBikeTutorialDraftStore
 import com.motogeek.telemetry.domain.onboarding.ServiceBookBaselineCalculator
 import com.motogeek.telemetry.domain.onboarding.SharedPreferencesTutorialDraftPersistence
 import com.motogeek.telemetry.domain.onboarding.TutorialStage
+import com.motogeek.telemetry.service.AppForegroundTracker
 import com.motogeek.telemetry.service.LiveTelemetryState
 import com.motogeek.telemetry.service.RideSimulatorEngine
 import com.motogeek.telemetry.service.SettingsSnapshot
 import com.motogeek.telemetry.service.TelemetryForegroundService
 import com.motogeek.telemetry.service.TelemetryPreferences
 import com.motogeek.telemetry.ui.theme.AppLang
+import com.motogeek.telemetry.worker.MaintenanceCheckWorker
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.*
@@ -536,6 +543,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val googlePlacesClient = coordinator.googlePlacesClient
 
     val passiveOverlays: StateFlow<List<PassiveGpxOverlay>> = coordinator.passiveOverlays
+    val activeRouteEnrichedPois: StateFlow<List<PoiResultItem>> = coordinator.activeRouteEnrichedPois
 
     private val _controllerEvents = MutableSharedFlow<DispatchedControllerEvent>(extraBufferCapacity = 16)
     val controllerEvents: SharedFlow<DispatchedControllerEvent> = _controllerEvents.asSharedFlow()
@@ -545,6 +553,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _mapRoutePreviewSession = MutableStateFlow(MapRoutePreviewSession())
     val mapRoutePreviewSession: StateFlow<MapRoutePreviewSession> = _mapRoutePreviewSession.asStateFlow()
+
+    private val _pendingSnoozeTaskTarget = MutableStateFlow<Pair<String, String>?>(null)
+    val pendingSnoozeTaskTarget: StateFlow<Pair<String, String>?> = _pendingSnoozeTaskTarget.asStateFlow()
+
+    fun setPendingSnoozeTaskTarget(bikeId: String, taskId: String) {
+        if (bikeId.isBlank() || taskId.isBlank()) return
+        _pendingSnoozeTaskTarget.value = bikeId to taskId
+    }
+
+    fun consumePendingSnoozeTaskTarget() {
+        _pendingSnoozeTaskTarget.value = null
+    }
 
     fun saveMapRoutePreviewSession(session: MapRoutePreviewSession) {
         _mapRoutePreviewSession.value = session
@@ -1199,6 +1219,62 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun snoozeMaintenanceTask(motorcycleId: String, taskId: String, days: Int) {
+        if (motorcycleId.isBlank() || taskId.isBlank()) return
+        val nowMs = System.currentTimeMillis()
+        val key = MaintenanceNotificationPolicy.taskKey(motorcycleId, taskId)
+        val currentMap = MaintenanceNotificationPolicy.parseSnoozeMap(telemetryPrefs.maintenanceTaskSnoozeUntilJson)
+        val updatedMap = MaintenanceNotificationPolicy.snoozeForDays(currentMap, key, days, nowMs)
+        updateSettings {
+            it.maintenanceTaskSnoozeUntilJson = MaintenanceNotificationPolicy.serializeSnoozeMap(updatedMap, nowMs)
+        }
+        val nm = getApplication<Application>().getSystemService(NotificationManager::class.java)
+        nm?.cancel((motorcycleId + "::" + taskId).hashCode())
+        DriveSyncScheduler.syncNow(getApplication())
+    }
+
+    fun wakeMaintenanceTask(motorcycleId: String, taskId: String) {
+        if (motorcycleId.isBlank() || taskId.isBlank()) return
+        val nowMs = System.currentTimeMillis()
+        val key = MaintenanceNotificationPolicy.taskKey(motorcycleId, taskId)
+        val currentMap = MaintenanceNotificationPolicy.parseSnoozeMap(telemetryPrefs.maintenanceTaskSnoozeUntilJson)
+        if (!currentMap.containsKey(key)) return
+        val updatedMap = MaintenanceNotificationPolicy.clearSnooze(currentMap, key)
+        updateSettings {
+            it.maintenanceTaskSnoozeUntilJson = MaintenanceNotificationPolicy.serializeSnoozeMap(updatedMap, nowMs)
+        }
+        DriveSyncScheduler.syncNow(getApplication())
+    }
+
+    fun wakeAllMaintenanceTasks() {
+        val currentMap = MaintenanceNotificationPolicy.parseSnoozeMap(telemetryPrefs.maintenanceTaskSnoozeUntilJson)
+        if (currentMap.isEmpty() && telemetryPrefs.maintenanceTaskSnoozeUntilJson == "{}") return
+        updateSettings {
+            it.maintenanceTaskSnoozeUntilJson = "{}"
+        }
+        DriveSyncScheduler.syncNow(getApplication())
+    }
+
+    fun setMaintenanceNotificationsEnabled(enabled: Boolean) {
+        updateSettings {
+            it.maintenanceNotificationsEnabled = enabled
+        }
+        if (!enabled) {
+            MaintenanceCheckWorker.cancelAllMaintenanceNotifications(getApplication())
+        }
+        DriveSyncScheduler.syncNow(getApplication())
+    }
+
+    fun setNotificationsOnlyWhenAppOpen(enabled: Boolean) {
+        updateSettings {
+            it.notificationsOnlyWhenAppOpen = enabled
+        }
+        if (enabled && !AppForegroundTracker.isAppInForeground) {
+            MaintenanceCheckWorker.cancelAllMaintenanceNotifications(getApplication())
+        }
+        DriveSyncScheduler.syncNow(getApplication())
+    }
+
     fun addReminder(reminder: ReminderEntity) {
         viewModelScope.launch { repository.insertReminder(reminder) }
     }
@@ -1558,16 +1634,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         DriveSyncScheduler.syncNow(getApplication())
     }
 
-    fun startNavigation(route: ComputedRoute) {
+    fun cacheEnrichedRoutePois(routeId: String?, pois: List<PoiResultItem>) {
+        viewModelScope.launch(Dispatchers.IO) {
+            coordinator.setActiveRouteEnrichedPois(routeId, pois)
+        }
+    }
+
+    fun startNavigation(route: ComputedRoute, enrichedPois: List<PoiResultItem> = emptyList()) {
         val bikeId = activeMotorcycle.value?.id.orEmpty()
         viewModelScope.launch {
             navigationController.startNavigation(route, bikeId)
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val merged = (enrichedPois + RouteEnrichmentEngine.loadCachedCorridorPois(route, osmFreeSearchClient).map { it.toMapPoiResultItem() })
+                .filter { it.canPlotOnOsmMap }
+                .distinctBy { it.id }
+                .take(40)
+            coordinator.setActiveRouteEnrichedPois(route.routeId, merged)
         }
     }
 
     fun stopNavigation() {
         viewModelScope.launch {
             navigationController.stopNavigation(stopTelemetryRecording = true)
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            coordinator.clearActiveRouteEnrichedPois()
         }
     }
 

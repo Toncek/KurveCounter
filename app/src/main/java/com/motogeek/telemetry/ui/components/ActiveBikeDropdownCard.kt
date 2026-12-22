@@ -43,6 +43,8 @@ fun ActiveBikeDropdownCard(
     showOdometer: Boolean = true,
     modifier: Modifier = Modifier
 ) {
+    val motoTheme = LocalMotoTheme.current
+    val appLang = LocalAppLang.current
     var expanded by remember { mutableStateOf(false) }
     var showSyncDialog by remember { mutableStateOf(false) }
     var syncInputKm by remember(activeBike) {
@@ -67,8 +69,9 @@ fun ActiveBikeDropdownCard(
         }
     }
 
-    val isAdventureOrOffRoad = remember(rawBikeMeta, categoryBadge) {
+    val isAdventureOrOffRoad = remember(rawBikeMeta, categoryBadge, motoTheme.type) {
         categoryBadge == "ADV" || categoryBadge == "OFFROAD" || categoryBadge == "DIRT" ||
+            motoTheme.type == MotoThemeType.ADVENTURE || motoTheme.type == MotoThemeType.ENDURO ||
             rawBikeMeta.contains("dual") || rawBikeMeta.contains("rally") || rawBikeMeta.contains("tenere") ||
             rawBikeMeta.contains("desert") || rawBikeMeta.contains("africa twin")
     }
@@ -77,9 +80,9 @@ fun ActiveBikeDropdownCard(
         modifier = modifier
             .fillMaxWidth()
             .clickable { expanded = true },
-        colors = CardDefaults.cardColors(containerColor = TftSurfaceDark),
+        colors = CardDefaults.cardColors(containerColor = motoTheme.surface),
         shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(1.dp, TitaniumBorder)
+        border = BorderStroke(1.dp, motoTheme.border)
     ) {
         Column(
             modifier = Modifier
@@ -99,10 +102,10 @@ fun ActiveBikeDropdownCard(
                     // Category pill (with mini Dual-Sport / ADV silhouette for Adventure & OffRoad bikes)
                     Surface(
                         shape = RoundedCornerShape(6.dp),
-                        color = if (isAdventureOrOffRoad) Color(0xFF14242B) else RacingAmberPrimary.copy(alpha = 0.18f),
+                        color = if (isAdventureOrOffRoad) motoTheme.cardHeaderBg else motoTheme.primary.copy(alpha = 0.16f),
                         border = BorderStroke(
                             1.dp,
-                            if (isAdventureOrOffRoad) Color(0xFF00BFA5).copy(alpha = 0.65f) else RacingAmberPrimary.copy(alpha = 0.6f)
+                            if (isAdventureOrOffRoad) motoTheme.secondary.copy(alpha = 0.65f) else motoTheme.primary.copy(alpha = 0.6f)
                         )
                     ) {
                         Row(
@@ -111,13 +114,14 @@ fun ActiveBikeDropdownCard(
                         ) {
                             if (isAdventureOrOffRoad) {
                                 MiniAdvBikeSilhouette(
+                                    palette = motoTheme,
                                     modifier = Modifier.size(width = 28.dp, height = 18.dp)
                                 )
                                 Spacer(modifier = Modifier.width(5.dp))
                             }
                             Text(
                                 text = categoryBadge,
-                                color = RacingAmberPrimary,
+                                color = motoTheme.primary,
                                 fontWeight = FontWeight.Black,
                                 fontSize = 11.sp,
                                 letterSpacing = 1.sp
@@ -144,19 +148,40 @@ fun ActiveBikeDropdownCard(
 
                         Text(
                             text = title,
-                            color = Color.White,
+                            color = motoTheme.textPrimary,
                             fontWeight = FontWeight.ExtraBold,
                             fontSize = 16.sp,
                             letterSpacing = 0.5.sp,
                             maxLines = 1
                         )
-                        Text(
-                            text = subtitle,
-                            color = Color.Gray,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = subtitle,
+                                color = motoTheme.textMuted,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(4.dp),
+                                color = motoTheme.secondary.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, motoTheme.secondary.copy(alpha = 0.45f))
+                            ) {
+                                Text(
+                                    text = motoTheme.type.label(appLang).uppercase(),
+                                    color = motoTheme.secondary,
+                                    fontSize = 8.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.Monospace,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -164,7 +189,7 @@ fun ActiveBikeDropdownCard(
                 Icon(
                     imageVector = Icons.Default.ArrowDropDown,
                     contentDescription = tr("Select Motorcycle", "Vybrať motocykel", "เลือกรถจักรยานยนต์"),
-                    tint = RacingAmberPrimary,
+                    tint = motoTheme.primary,
                     modifier = Modifier.size(28.dp)
                 )
             }
@@ -172,7 +197,7 @@ fun ActiveBikeDropdownCard(
             // Odometer pill row
             if (showOdometer && activeBike != null) {
                 Spacer(modifier = Modifier.height(12.dp))
-                HorizontalDivider(color = TitaniumBorder.copy(alpha = 0.7f), thickness = 1.dp)
+                HorizontalDivider(color = motoTheme.border.copy(alpha = 0.7f), thickness = 1.dp)
                 Spacer(modifier = Modifier.height(10.dp))
 
                 Row(
@@ -182,8 +207,8 @@ fun ActiveBikeDropdownCard(
                 ) {
                     Surface(
                         shape = RoundedCornerShape(6.dp),
-                        color = TftSurfaceElevated,
-                        border = BorderStroke(1.dp, TitaniumBorder)
+                        color = motoTheme.surfaceElevated,
+                        border = BorderStroke(1.dp, motoTheme.border)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -191,7 +216,7 @@ fun ActiveBikeDropdownCard(
                         ) {
                             Text(
                                 text = "ODO ",
-                                color = Color.Gray,
+                                color = motoTheme.textMuted,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 fontFamily = FontFamily.Monospace
@@ -199,7 +224,7 @@ fun ActiveBikeDropdownCard(
                             SegmentedDigitalText(
                                 text = String.format(java.util.Locale.US, "%,d", activeBike.totalOdometerKm.toInt()),
                                 unit = "KM",
-                                color = TelemetryIceCyan,
+                                color = motoTheme.secondary,
                                 fontSize = 16.sp
                             )
                         }
@@ -208,8 +233,8 @@ fun ActiveBikeDropdownCard(
                     // One-tap SYNC KM chip
                     Surface(
                         shape = RoundedCornerShape(6.dp),
-                        color = RacingAmberPrimary.copy(alpha = 0.15f),
-                        border = BorderStroke(1.dp, RacingAmberPrimary.copy(alpha = 0.5f)),
+                        color = motoTheme.primary.copy(alpha = 0.15f),
+                        border = BorderStroke(1.dp, motoTheme.primary.copy(alpha = 0.5f)),
                         modifier = Modifier.clickable {
                             syncInputKm = activeBike.totalOdometerKm.toInt().toString()
                             showSyncDialog = true
@@ -222,13 +247,13 @@ fun ActiveBikeDropdownCard(
                             Icon(
                                 imageVector = Icons.Default.Sync,
                                 contentDescription = tr("Sync Odometer", "Synchronizovať tachometer", "ซิงค์เลขไมล์"),
-                                tint = RacingAmberPrimary,
+                                tint = motoTheme.primary,
                                 modifier = Modifier.size(13.dp)
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
                                 text = tr("SYNC KM", "UPRAVIŤ KM", "ปรับเลขไมล์"),
-                                color = RacingAmberPrimary,
+                                color = motoTheme.primary,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 letterSpacing = 0.5.sp
@@ -242,7 +267,7 @@ fun ActiveBikeDropdownCard(
         DropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
-            modifier = Modifier.background(TftSurfaceDark)
+            modifier = Modifier.background(motoTheme.surface)
         ) {
             allBikes.forEach { bike ->
                 val isSelected = bike.id == activeBike?.id
@@ -261,7 +286,7 @@ fun ActiveBikeDropdownCard(
                             Column {
                                 Text(
                                     text = bike.displayName.uppercase(),
-                                    color = if (isSelected) RacingAmberPrimary else Color.White,
+                                    color = if (isSelected) motoTheme.primary else motoTheme.textPrimary,
                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
                                 )
                                 val itemMeta = buildList {
@@ -271,7 +296,7 @@ fun ActiveBikeDropdownCard(
                                 }.joinToString(" • ")
                                 Text(
                                     text = itemMeta,
-                                    color = Color.Gray,
+                                    color = motoTheme.textMuted,
                                     fontSize = 11.sp
                                 )
                             }
@@ -283,19 +308,19 @@ fun ActiveBikeDropdownCard(
                     }
                 )
             }
-            HorizontalDivider(color = TitaniumBorder)
+            HorizontalDivider(color = motoTheme.border)
             DropdownMenuItem(
                 leadingIcon = {
                     Icon(
                         Icons.Default.Add,
                         contentDescription = tr("Add New Motorcycle", "Pridať nový motocykel", "เพิ่มรถจักรยานยนต์ใหม่"),
-                        tint = RacingAmberPrimary
+                        tint = motoTheme.primary
                     )
                 },
                 text = {
                     Text(
                         tr("+ Add New Motorcycle", "+ Pridať nový motocykel", "+ เพิ่มรถจักรยานยนต์ใหม่"),
-                        color = RacingAmberPrimary,
+                        color = motoTheme.primary,
                         fontWeight = FontWeight.Bold
                     )
                 },
@@ -310,11 +335,11 @@ fun ActiveBikeDropdownCard(
     if (showSyncDialog && activeBike != null) {
         AlertDialog(
             onDismissRequest = { showSyncDialog = false },
-            containerColor = TftSurfaceDark,
+            containerColor = motoTheme.surface,
             title = {
                 Text(
                     text = tr("Sync Odometer Reading", "Úprava stavu tachometra", "ปรับเทียบเลขไมล์"),
-                    color = Color.White,
+                    color = motoTheme.textPrimary,
                     fontWeight = FontWeight.Bold
                 )
             },
@@ -326,7 +351,7 @@ fun ActiveBikeDropdownCard(
                             "Zadajte aktuálny stav na prístrojovke pre ${activeBike.displayName}:",
                             "กรอกเลขไมล์ปัจจุบันบนหน้าปัดสำหรับ ${activeBike.displayName}:"
                         ),
-                        color = Color.LightGray,
+                        color = motoTheme.textMuted,
                         fontSize = 14.sp
                     )
                     Spacer(modifier = Modifier.height(12.dp))
@@ -335,10 +360,10 @@ fun ActiveBikeDropdownCard(
                         onValueChange = { syncInputKm = it },
                         label = { Text(tr("Odometer (km)", "Tachometer (km)", "เลขไมล์ (กม.)")) },
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = RacingAmberPrimary,
-                            unfocusedBorderColor = TitaniumBorder,
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White
+                            focusedBorderColor = motoTheme.primary,
+                            unfocusedBorderColor = motoTheme.border,
+                            focusedTextColor = motoTheme.textPrimary,
+                            unfocusedTextColor = motoTheme.textPrimary
                         ),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
@@ -352,14 +377,17 @@ fun ActiveBikeDropdownCard(
                         onSyncOdometer?.invoke(newKm)
                         showSyncDialog = false
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = RacingAmberPrimary)
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = motoTheme.primary,
+                        contentColor = motoTheme.onPrimary
+                    )
                 ) {
-                    Text(tr("Save Odo", "Uložiť km", "บันทึกเลขไมล์"), color = Color.White, fontWeight = FontWeight.Bold)
+                    Text(tr("Save Odo", "Uložiť km", "บันทึกเลขไมล์"), color = motoTheme.onPrimary, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showSyncDialog = false }) {
-                    Text(tr("Cancel", "Zrušiť", "ยกเลิก"), color = Color.Gray)
+                    Text(tr("Cancel", "Zrušiť", "ยกเลิก"), color = motoTheme.textMuted)
                 }
             }
         )
@@ -368,10 +396,13 @@ fun ActiveBikeDropdownCard(
 
 /**
  * Crisp custom Canvas side-profile silhouette of a Dual-Sport / ADV motorcycle
- * featuring a high front beak, tall rally windscreen, spoked wheels, and rally orange/teal accents.
+ * featuring a high front beak, tall rally windscreen, spoked wheels, and theme-adapted accents.
  */
 @Composable
-private fun MiniAdvBikeSilhouette(modifier: Modifier = Modifier) {
+private fun MiniAdvBikeSilhouette(
+    palette: MotoThemePalette,
+    modifier: Modifier = Modifier
+) {
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
@@ -382,7 +413,7 @@ private fun MiniAdvBikeSilhouette(modifier: Modifier = Modifier) {
 
         val drawSpokedWheel = { center: Offset ->
             drawCircle(
-                color = Color(0xFFCFD8DC),
+                color = palette.textPrimary.copy(alpha = 0.82f),
                 radius = wheelR,
                 center = center,
                 style = Stroke(width = 1.8f)
@@ -392,13 +423,13 @@ private fun MiniAdvBikeSilhouette(modifier: Modifier = Modifier) {
                 val dx = (wheelR * 0.86f * cos(rad)).toFloat()
                 val dy = (wheelR * 0.86f * sin(rad)).toFloat()
                 drawLine(
-                    color = Color(0xFF00BFA5).copy(alpha = 0.75f),
+                    color = palette.secondary.copy(alpha = 0.75f),
                     start = Offset(center.x - dx, center.y - dy),
                     end = Offset(center.x + dx, center.y + dy),
                     strokeWidth = 0.8f
                 )
             }
-            drawCircle(color = RacingAmberPrimary, radius = 1.5f, center = center)
+            drawCircle(color = palette.primary, radius = 1.5f, center = center)
         }
 
         drawSpokedWheel(rearCenter)
@@ -415,20 +446,20 @@ private fun MiniAdvBikeSilhouette(modifier: Modifier = Modifier) {
         }
         drawPath(
             chassis,
-            color = Color(0xFF90A4AE),
+            color = palette.textMuted,
             style = Stroke(width = 1.7f, cap = StrokeCap.Round, join = StrokeJoin.Round)
         )
 
         // Long-travel front fork
         drawLine(
-            color = Color(0xFFECEFF1),
+            color = palette.textPrimary.copy(alpha = 0.9f),
             start = Offset(w * 0.66f, h * 0.24f),
             end = frontCenter,
             strokeWidth = 1.9f,
             cap = StrokeCap.Round
         )
 
-        // Rally tank & seat silhouette (orange accent)
+        // Rally tank & seat silhouette (theme primary accent)
         val tankSeat = Path().apply {
             moveTo(w * 0.14f, h * 0.35f)
             lineTo(w * 0.36f, h * 0.40f)
@@ -438,7 +469,7 @@ private fun MiniAdvBikeSilhouette(modifier: Modifier = Modifier) {
             lineTo(w * 0.36f, h * 0.46f)
             close()
         }
-        drawPath(tankSeat, color = RacingAmberPrimary)
+        drawPath(tankSeat, color = palette.primary)
 
         // High front ADV beak
         val beak = Path().apply {
@@ -447,7 +478,7 @@ private fun MiniAdvBikeSilhouette(modifier: Modifier = Modifier) {
             lineTo(w * 0.77f, h * 0.44f)
             close()
         }
-        drawPath(beak, color = RacingAmberPrimary)
+        drawPath(beak, color = palette.primary)
 
         // Tall rally windscreen
         val windscreen = Path().apply {
@@ -457,7 +488,7 @@ private fun MiniAdvBikeSilhouette(modifier: Modifier = Modifier) {
         }
         drawPath(
             windscreen,
-            color = Color(0xFF00E5FF),
+            color = palette.secondary,
             style = Stroke(width = 1.7f, cap = StrokeCap.Round, join = StrokeJoin.Round)
         )
     }

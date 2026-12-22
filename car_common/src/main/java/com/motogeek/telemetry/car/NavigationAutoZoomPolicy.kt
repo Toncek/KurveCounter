@@ -9,9 +9,22 @@ import kotlin.math.ceil
  */
 object NavigationAutoZoomPolicy {
     const val MANUAL_ZOOM_HOLD_MS = 12_000L
+    const val FREE_RIDE_MIN_SPEED_KMH = 5.0
     const val DEFAULT_DEADBAND = 0.08
     const val DEFAULT_ALPHA = 0.25
     const val DEFAULT_MAX_STEP = 0.35
+
+    fun shouldApplyAutoZoom(
+        isNavigating: Boolean,
+        isRiding: Boolean,
+        speedKmh: Double,
+        autoZoomBySpeed: Boolean,
+        isManualZoomHeld: Boolean
+    ): Boolean {
+        if (!autoZoomBySpeed || isManualZoomHeld) return false
+        val moving = speedKmh.isFinite() && speedKmh >= FREE_RIDE_MIN_SPEED_KMH
+        return isNavigating || isRiding || moving
+    }
 
     private val SPEED_KNOTS_KMH = doubleArrayOf(15.0, 30.0, 50.0, 70.0, 90.0, 110.0, 130.0)
     private val ZOOM_KNOTS = doubleArrayOf(17.2, 16.8, 16.2, 15.5, 14.8, 14.1, 13.4)

@@ -99,10 +99,10 @@ object PowerLossRecoveryManager {
         }
     }
 
-    fun recoverAfterColdBoot(context: Context) {
+    fun recoverAfterColdBoot(context: Context, preserveRideId: Long? = null) {
         val appCtx = context.applicationContext
         repairTruncatedGpxFiles(appCtx)
-        finalizeOrphanedRideSessions(appCtx)
+        finalizeOrphanedRideSessions(appCtx, preserveRideId)
     }
 
     private fun repairTruncatedGpxFiles(context: Context) {
@@ -129,7 +129,7 @@ object PowerLossRecoveryManager {
         }
     }
 
-    private fun finalizeOrphanedRideSessions(context: Context) {
+    fun finalizeOrphanedRideSessions(context: Context, preserveRideId: Long? = null) {
         runCatching {
             val database = MotoGeekDatabase.getDatabase(context)
             val db = database.openHelper.writableDatabase
@@ -140,8 +140,12 @@ object PowerLossRecoveryManager {
                     "FROM ride_sessions WHERE endTimeEpochMs <= 0 OR endTimeEpochMs < startTimeEpochMs"
             ).use { cursor ->
                 while (cursor.moveToNext()) {
+                    val rowRideId = cursor.getLong(0)
+                    if (preserveRideId != null && preserveRideId > 0L && rowRideId == preserveRideId) {
+                        continue
+                    }
                     orphans += OrphanRideRow(
-                        rideId = cursor.getLong(0),
+                        rideId = rowRideId,
                         startTimeEpochMs = cursor.getLong(1),
                         distanceKm = cursor.getDouble(2),
                         maxSpeedKmh = cursor.getDouble(3),

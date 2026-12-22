@@ -8,10 +8,12 @@ import android.net.Uri
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,10 +33,12 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -42,11 +46,13 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -65,8 +71,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.motogeek.telemetry.BuildConfig
 import com.motogeek.telemetry.data.local.PlannedRouteEntity
 import com.motogeek.telemetry.domain.backup.GoogleAuthManager
+import com.motogeek.telemetry.domain.routing.SavedRouteHelper
 import com.motogeek.telemetry.domain.sync.DriveSyncPhase
 import com.motogeek.telemetry.domain.sync.DriveSyncScheduler
 import com.motogeek.telemetry.launcher.DvrBrightnessPolicy
@@ -77,17 +85,21 @@ import com.motogeek.telemetry.launcher.DvrMapThemeMode
 import com.motogeek.telemetry.launcher.DvrSoundEffectManager
 import com.motogeek.telemetry.launcher.DvrStoragePolicy
 import com.motogeek.telemetry.launcher.DvrWifiPitStopScheduler
+import com.motogeek.telemetry.launcher.GoogleMapsNavLauncher
 import com.motogeek.telemetry.launcher.InstalledAppsRepository
 import com.motogeek.telemetry.launcher.LaunchableAppInfo
+import com.motogeek.telemetry.launcher.LauncherModeManager
 import com.motogeek.telemetry.launcher.OemDvrBridge
 import com.motogeek.telemetry.launcher.OemSystemBridge
 import com.motogeek.telemetry.launcher.OemTelemetryState
 import com.motogeek.telemetry.launcher.SdHealthLevel
 import com.motogeek.telemetry.launcher.ThermalTier
+import com.motogeek.telemetry.launcher.VStromSystemWallpaperHelper
 import com.motogeek.telemetry.service.DistanceUnit
 import com.motogeek.telemetry.service.NetworkPolicyGuard
 import com.motogeek.telemetry.service.TelemetryPreferences
 import com.motogeek.telemetry.service.UnitFormatter
+import com.motogeek.telemetry.ui.theme.LocalMotoTheme
 import com.motogeek.telemetry.worker.AutoWifiOfflineSyncScheduler
 import java.util.Locale
 
@@ -104,7 +116,11 @@ private data class KurveShortcut(
     val isTpmsSwap: Boolean = false,
     val isAutoSavePr: Boolean = false,
     val isHomeWifi: Boolean = false,
-    val isReplayIntro: Boolean = false
+    val isReplayIntro: Boolean = false,
+    val isGoogleMapsMode: Boolean = false,
+    val isStitchWindow: Boolean = false,
+    val isAutoResume: Boolean = false,
+    val isNextTheme: Boolean = false
 )
 
 /**
@@ -126,6 +142,8 @@ fun AppDrawerOverlay(
 ) {
     val context = LocalContext.current
     val mm = rememberMmScaler()
+    val motoTheme = LocalMotoTheme.current
+    val hasOemDvr = remember(context) { LauncherModeManager.hasOemDvrCamera(context) }
 
     var searchQuery by remember { mutableStateOf("") }
     var allApps by remember { mutableStateOf<List<LaunchableAppInfo>>(emptyList()) }
@@ -148,6 +166,17 @@ fun AppDrawerOverlay(
     var homeWifiSsid by remember {
         mutableStateOf(telemetryPrefs.dvrHomeWifiSsid)
     }
+    var showHomeWifiDialog by remember { mutableStateOf(false) }
+    var homeWifiDraft by remember { mutableStateOf("") }
+    var gMapsTravelMode by remember {
+        mutableStateOf(telemetryPrefs.dvrGoogleMapsTravelMode)
+    }
+    var stitchWindowMin by remember {
+        mutableIntStateOf(telemetryPrefs.dvrAutoStitchWindowMin)
+    }
+    var autoResumeEnabled by remember {
+        mutableStateOf(telemetryPrefs.dvrAutoResumeEnabled)
+    }
     val drawerBgRes = remember(context) {
         context.resources.getIdentifier("vstrom_drawer_bg", "drawable", context.packageName)
     }
@@ -163,6 +192,10 @@ fun AppDrawerOverlay(
         syncStatus.phase == DriveSyncPhase.SYNCING -> "Syncing…"
         syncStatus.phase == DriveSyncPhase.SYNCED -> "Synced ✓"
         else -> "Sync Now"
+    }
+
+    LaunchedEffect(Unit) {
+        DvrDriveVideoOffloader.ensureWifiCallbackRegistered(context)
     }
 
     LaunchedEffect(context) {
@@ -190,40 +223,63 @@ fun AppDrawerOverlay(
 
     val shortcuts = remember(
         isRiding,
+        hasOemDvr,
         cloudSyncLabel,
         brightnessPreset,
         mapThemeMode,
         layoutMode,
         tpmsSwapped,
         autoSavePr,
-        homeWifiSsid
+        homeWifiSsid,
+        gMapsTravelMode,
+        stitchWindowMin,
+        autoResumeEnabled
     ) {
-        listOf(
-            KurveShortcut("Map", route = "map"),
-            KurveShortcut("Cockpit", route = "cockpit"),
-            KurveShortcut("Routes", route = "planner"),
-            KurveShortcut("DVR Clips", isClipManager = true),
-            KurveShortcut("Auto-Save PR: ${if (autoSavePr) "ON" else "OFF"}", isAutoSavePr = true),
-            KurveShortcut(brightnessPreset.label, isBrightnessPreset = true),
-            KurveShortcut("Map: ${mapThemeMode.label}", isMapTheme = true),
-            KurveShortcut("Layout: ${layoutMode.shortLabel}", isHomeLayout = true),
-            KurveShortcut("TPMS: ${if (tpmsSwapped) "F4/R2" else "F2/R4"}", isTpmsSwap = true),
-            KurveShortcut(
-                if (homeWifiSsid.isNotBlank()) "Home Wi-Fi ✓" else "Home Wi-Fi",
-                isHomeWifi = true
-            ),
-            KurveShortcut("Replay Intro", isReplayIntro = true),
-            KurveShortcut("Offline Maps", route = "offline_maps"),
-            KurveShortcut("Garage", route = "bike_info"),
-            KurveShortcut("Service", route = "maintenance"),
-            KurveShortcut("Settings", route = "settings"),
-            KurveShortcut(cloudSyncLabel, isCloudSync = true),
-            KurveShortcut(if (isRiding) "Stop Ride" else "Start Ride", isRideToggle = true)
-        )
+        buildList {
+            add(KurveShortcut("Map", route = "map"))
+            add(KurveShortcut("Cockpit", route = "cockpit"))
+            add(KurveShortcut("Routes", route = "planner"))
+            add(
+                KurveShortcut(
+                    if (gMapsTravelMode == GoogleMapsNavLauncher.MODE_DRIVING) "Maps: Car" else "Maps: Moto",
+                    isGoogleMapsMode = true
+                )
+            )
+            if (hasOemDvr) {
+                add(KurveShortcut("Stitch ${stitchWindowMin}m", isStitchWindow = true))
+            }
+            add(KurveShortcut("Resume: ${if (autoResumeEnabled) "ON" else "OFF"}", isAutoResume = true))
+            if (hasOemDvr) {
+                add(KurveShortcut("DVR Clips", isClipManager = true))
+                add(KurveShortcut("Auto-Save PR: ${if (autoSavePr) "ON" else "OFF"}", isAutoSavePr = true))
+            }
+            add(KurveShortcut(brightnessPreset.label, isBrightnessPreset = true))
+            add(KurveShortcut("Map: ${mapThemeMode.label}", isMapTheme = true))
+            add(KurveShortcut("Layout: ${layoutMode.shortLabel}", isHomeLayout = true))
+            if (BuildConfig.IS_DVR_LAUNCHER) {
+                add(KurveShortcut("Next Theme", isNextTheme = true))
+            }
+            if (hasOemDvr) {
+                add(KurveShortcut("TPMS: ${if (tpmsSwapped) "F4/R2" else "F2/R4"}", isTpmsSwap = true))
+            }
+            add(
+                KurveShortcut(
+                    if (homeWifiSsid.isNotBlank()) "Home Wi-Fi ✓" else "Home Wi-Fi",
+                    isHomeWifi = true
+                )
+            )
+            add(KurveShortcut("Replay Intro", isReplayIntro = true))
+            add(KurveShortcut("Offline Maps", route = "offline_maps"))
+            add(KurveShortcut("Garage", route = "bike_info"))
+            add(KurveShortcut("Service", route = "maintenance"))
+            add(KurveShortcut("Settings", route = "settings"))
+            add(KurveShortcut(cloudSyncLabel, isCloudSync = true))
+            add(KurveShortcut(if (isRiding) "Stop Ride" else "Start Ride", isRideToggle = true))
+        }
     }
 
-    val bg = Color(0xFF090B0E)
-    val cardBg = Color(0xFF13171E)
+    val bg = motoTheme.background
+    val cardBg = motoTheme.surface
 
     Box(
         modifier = Modifier
@@ -246,7 +302,7 @@ fun AppDrawerOverlay(
                 .padding(horizontal = mm.h(2.0f), vertical = mm.v(1.2f)),
             verticalArrangement = Arrangement.spacedBy(mm.v(1.0f))
         ) {
-        // Top action bar: Search + [SNAP] + [OBD] + [WI-FI SYNC] + [SECURITY] + [CLOSE]
+        // Top action bar: Search + [SNAP?] + [OBD] + [WI-FI SYNC] + [Home App] + [CLOSE]
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(mm.h(1.0f)),
@@ -255,101 +311,105 @@ fun AppDrawerOverlay(
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).widthIn(min = 140.dp),
                 singleLine = true,
-                placeholder = { Text("Search apps...", color = Color(0xFFC2CCD9), fontSize = 14.sp) },
+                placeholder = { Text("Search apps...", color = motoTheme.textMuted, fontSize = 14.sp) },
                 leadingIcon = {
-                    Icon(Icons.Default.Search, contentDescription = null, tint = Color(0xFF12B5CB))
+                    Icon(Icons.Default.Search, contentDescription = null, tint = motoTheme.secondary)
                 },
                 trailingIcon = {
                     if (searchQuery.isNotEmpty()) {
                         IconButton(onClick = { searchQuery = "" }) {
-                            Icon(Icons.Default.Close, contentDescription = "Clear", tint = Color.White)
+                            Icon(Icons.Default.Close, contentDescription = "Clear", tint = motoTheme.textPrimary)
                         }
                     }
                 },
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedTextColor = Color.White,
-                    unfocusedTextColor = Color.White,
+                    focusedTextColor = motoTheme.textPrimary,
+                    unfocusedTextColor = motoTheme.textPrimary,
                     focusedContainerColor = cardBg,
                     unfocusedContainerColor = cardBg,
-                    focusedBorderColor = Color(0xFF12B5CB),
-                    unfocusedBorderColor = Color(0xFF3E4B5E)
+                    focusedBorderColor = motoTheme.secondary,
+                    unfocusedBorderColor = motoTheme.border
                 ),
                 shape = RoundedCornerShape(mm.v(1.5f))
             )
 
-            OverlayActionButton(
-                label = "SNAP",
-                container = Color(0xFF1A202B),
-                borderColor = Color(0xFFFFD100),
-                textColor = Color(0xFFFFD100),
-                modifier = Modifier.widthIn(min = 96.dp).height(92.dp),
-                onClick = {
-                    OemDvrBridge.takeSnapshot(context)
-                    Toast.makeText(context, "Photo snapped ✓", Toast.LENGTH_SHORT).show()
-                }
-            )
-
-            OverlayActionButton(
-                label = "OBD",
-                container = Color(0xFF1A202B),
-                borderColor = Color(0xFF12B5CB),
-                textColor = Color(0xFF12B5CB),
-                modifier = Modifier.widthIn(min = 96.dp).height(92.dp),
-                onClick = {
-                    if (onOpenObd != null) {
-                        onOpenObd()
-                    } else {
-                        onDismiss()
-                        onNavigateRoute("cockpit")
-                    }
-                }
-            )
-
-            OverlayActionButton(
-                label = if (pitStopStatus.running) "SYNCING..." else "WI-FI SYNC",
-                container = Color(0xFFFFD100),
-                modifier = Modifier.widthIn(min = 108.dp).height(92.dp),
-                onClick = {
-                    DvrWifiPitStopScheduler.enqueueNow(context, force = true)
-                    AutoWifiOfflineSyncScheduler.enqueueImmediateIfOnWifi(context, force = true)
-                    if (signedInAccount != null) {
-                        DriveSyncScheduler.syncNow(context)
-                    }
-                    val msg = if (NetworkPolicyGuard.isConnectedToWifi(context)) {
-                        if (signedInAccount != null) {
-                            "Wi-Fi & cloud sync queued"
-                        } else {
-                            "Wi-Fi offline sync queued"
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(mm.h(1.0f)),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (hasOemDvr) {
+                    OverlayActionButton(
+                        label = "SNAP",
+                        container = motoTheme.surfaceElevated,
+                        borderColor = motoTheme.primary,
+                        textColor = motoTheme.primary,
+                        modifier = Modifier.widthIn(min = 96.dp).height(92.dp),
+                        onClick = {
+                            OemDvrBridge.takeSnapshot(context)
+                            Toast.makeText(context, "Photo snapped ✓", Toast.LENGTH_SHORT).show()
                         }
-                    } else {
-                        "Connect to Wi-Fi to sync maps & POIs"
-                    }
-                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    )
                 }
-            )
 
-            OverlayActionButton(
-                label = "SECURITY",
-                container = Color(0xFF2B3442),
-                borderColor = Color(0xFF536278),
-                modifier = Modifier.widthIn(min = 102.dp).height(92.dp),
-                onClick = {
-                    runCatching {
-                        context.startActivity(
-                            Intent(Settings.ACTION_SECURITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        )
+                OverlayActionButton(
+                    label = "OBD",
+                    container = motoTheme.surfaceElevated,
+                    borderColor = motoTheme.secondary,
+                    textColor = motoTheme.secondary,
+                    modifier = Modifier.widthIn(min = 96.dp).height(92.dp),
+                    onClick = {
+                        if (onOpenObd != null) {
+                            onOpenObd()
+                        } else {
+                            onDismiss()
+                            onNavigateRoute("cockpit")
+                        }
                     }
-                }
-            )
+                )
 
-            OverlayActionButton(
-                label = "CLOSE",
-                container = Color(0xFFD93025),
-                modifier = Modifier.widthIn(min = 96.dp).height(92.dp),
-                onClick = onDismiss
-            )
+                OverlayActionButton(
+                    label = if (pitStopStatus.running) "SYNCING..." else "WI-FI SYNC",
+                    container = motoTheme.primary,
+                    textColor = motoTheme.onPrimary,
+                    modifier = Modifier.widthIn(min = 108.dp).height(92.dp),
+                    onClick = {
+                        DvrWifiPitStopScheduler.enqueueNow(context, force = true)
+                        AutoWifiOfflineSyncScheduler.enqueueImmediateIfOnWifi(context, force = true)
+                        if (signedInAccount != null) {
+                            DriveSyncScheduler.syncNow(context)
+                        }
+                        val msg = if (NetworkPolicyGuard.isConnectedToWifi(context)) {
+                            if (signedInAccount != null) {
+                                "Wi-Fi & cloud sync queued"
+                            } else {
+                                "Wi-Fi offline sync queued"
+                            }
+                        } else {
+                            "Connect to Wi-Fi to sync maps & POIs"
+                        }
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    }
+                )
+
+                OverlayActionButton(
+                    label = "Home App",
+                    container = motoTheme.surfaceElevated,
+                    borderColor = motoTheme.accentBorder,
+                    textColor = motoTheme.primary,
+                    modifier = Modifier.widthIn(min = 104.dp).height(92.dp),
+                    onClick = { LauncherModeManager.openHomeAppSelector(context) }
+                )
+
+                OverlayActionButton(
+                    label = "CLOSE",
+                    container = motoTheme.danger,
+                    modifier = Modifier.widthIn(min = 96.dp).height(92.dp),
+                    onClick = onDismiss
+                )
+            }
         }
 
         if (driveStatus.storageQuotaExceeded) {
@@ -358,7 +418,7 @@ fun AppDrawerOverlay(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(mm.v(1.4f)))
                     .background(Color(0xFF2B0E0E))
-                    .border(2.dp, Color(0xFFD93025), RoundedCornerShape(mm.v(1.4f)))
+                    .border(2.dp, motoTheme.danger, RoundedCornerShape(mm.v(1.4f)))
                     .then(
                         if (onOpenClipManager != null) Modifier.clickable(onClick = onOpenClipManager)
                         else Modifier
@@ -369,13 +429,13 @@ fun AppDrawerOverlay(
             ) {
                 Text(
                     text = "DRIVE QUOTA FULL",
-                    color = Color.Black,
+                    color = motoTheme.onPrimary,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Black,
                     maxLines = 1,
                     modifier = Modifier
                         .clip(RoundedCornerShape(5.dp))
-                        .background(Color(0xFFFFD100))
+                        .background(motoTheme.primary)
                         .padding(horizontal = 8.dp, vertical = 3.dp)
                 )
                 Text(
@@ -398,33 +458,37 @@ fun AppDrawerOverlay(
         ) {
             items(shortcuts) { shortcut ->
                 val chipColor = when {
-                    shortcut.isRideToggle && isRiding -> Color(0xFFD93025)
+                    shortcut.isRideToggle && isRiding -> motoTheme.danger
                     shortcut.isRideToggle -> Color(0xFF1E8E3E)
                     else -> cardBg
                 }
                 val borderColor = when {
                     shortcut.isRideToggle -> Color.Transparent
-                    shortcut.isClipManager -> Color(0xFF12B5CB)
+                    shortcut.isClipManager -> motoTheme.secondary
                     shortcut.isBrightnessPreset -> when (brightnessPreset) {
-                        DvrBrightnessPreset.SUN -> Color(0xFFFFD100)
-                        DvrBrightnessPreset.NIGHT -> Color(0xFF12B5CB)
-                        DvrBrightnessPreset.AUTO -> Color(0xFF7B8799)
+                        DvrBrightnessPreset.SUN -> motoTheme.primary
+                        DvrBrightnessPreset.NIGHT -> motoTheme.secondary
+                        DvrBrightnessPreset.AUTO -> motoTheme.border
                     }
                     shortcut.isMapTheme -> when (mapThemeMode) {
-                        DvrMapThemeMode.DAY -> Color(0xFFFFD100)
-                        DvrMapThemeMode.NIGHT -> Color(0xFF12B5CB)
+                        DvrMapThemeMode.DAY -> motoTheme.primary
+                        DvrMapThemeMode.NIGHT -> motoTheme.secondary
                         DvrMapThemeMode.AUTO -> Color(0xFF34A853)
                     }
-                    shortcut.isHomeLayout -> Color(0xFFFFD100)
-                    shortcut.isTpmsSwap -> if (tpmsSwapped) Color(0xFFFFD100) else Color(0xFF12B5CB)
-                    shortcut.isAutoSavePr -> if (autoSavePr) Color(0xFFFFD100) else Color(0xFF3E4B5E)
-                    shortcut.isHomeWifi -> if (homeWifiSsid.isNotBlank()) Color(0xFF1E8E3E) else Color(0xFF3E4B5E)
-                    shortcut.isReplayIntro -> Color(0xFFFFD100)
+                    shortcut.isHomeLayout -> motoTheme.primary
+                    shortcut.isNextTheme -> motoTheme.primary
+                    shortcut.isTpmsSwap -> if (tpmsSwapped) motoTheme.primary else motoTheme.secondary
+                    shortcut.isAutoSavePr -> if (autoSavePr) motoTheme.primary else motoTheme.border
+                    shortcut.isHomeWifi -> if (homeWifiSsid.isNotBlank()) Color(0xFF1E8E3E) else motoTheme.border
+                    shortcut.isReplayIntro -> motoTheme.primary
+                    shortcut.isGoogleMapsMode -> if (gMapsTravelMode == GoogleMapsNavLauncher.MODE_DRIVING) motoTheme.secondary else Color(0xFF34A853)
+                    shortcut.isStitchWindow -> motoTheme.secondary
+                    shortcut.isAutoResume -> if (autoResumeEnabled) Color(0xFF1E8E3E) else motoTheme.border
                     shortcut.isCloudSync && syncStatus.phase == DriveSyncPhase.SYNCED -> Color(0xFF1E8E3E)
                     shortcut.isCloudSync && (syncStatus.phase == DriveSyncPhase.NEEDS_PERMISSION ||
-                        syncStatus.phase == DriveSyncPhase.ACCOUNT_MISMATCH) -> Color(0xFFFCC934)
+                        syncStatus.phase == DriveSyncPhase.ACCOUNT_MISMATCH) -> motoTheme.warning
                     shortcut.isCloudSync -> Color(0xFF1A73E8)
-                    else -> Color(0xFF3E4B5E)
+                    else -> motoTheme.border
                 }
                 Box(
                     modifier = Modifier
@@ -466,6 +530,19 @@ fun AppDrawerOverlay(
                                     layoutMode = next
                                     Toast.makeText(context, "Layout: ${next.displayName}", Toast.LENGTH_SHORT).show()
                                 }
+                                shortcut.isNextTheme -> {
+                                    val appliedTheme = VStromSystemWallpaperHelper.rotateWallpaperSafely(
+                                        context = context,
+                                        socTempC = oemState?.socTempC,
+                                        force = true
+                                    )
+                                    val toastText = if (!appliedTheme.isNullOrBlank()) {
+                                        "Theme: $appliedTheme"
+                                    } else {
+                                        "Theme unchanged"
+                                    }
+                                    Toast.makeText(context, toastText, Toast.LENGTH_SHORT).show()
+                                }
                                 shortcut.isTpmsSwap -> {
                                     val next = !tpmsSwapped
                                     telemetryPrefs.dvrTpmsSwapped = next
@@ -492,13 +569,47 @@ fun AppDrawerOverlay(
                                         telemetryPrefs.dvrHomeWifiSsid = ssid
                                         homeWifiSsid = ssid
                                         Toast.makeText(context, "Home Wi-Fi saved: $ssid", Toast.LENGTH_SHORT).show()
-                                    } else {
+                                    } else if (!NetworkPolicyGuard.isConnectedToWifi(context)) {
                                         Toast.makeText(context, "Connect to Wi-Fi first", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        homeWifiDraft = homeWifiSsid
+                                        showHomeWifiDialog = true
                                     }
                                 }
                                 shortcut.isReplayIntro -> {
                                     DvrSoundEffectManager.playTestBootSound(context)
                                     onReplayIntro?.invoke()
+                                }
+                                shortcut.isGoogleMapsMode -> {
+                                    val next = if (gMapsTravelMode == GoogleMapsNavLauncher.MODE_DRIVING) {
+                                        GoogleMapsNavLauncher.MODE_TWO_WHEELER
+                                    } else {
+                                        GoogleMapsNavLauncher.MODE_DRIVING
+                                    }
+                                    telemetryPrefs.dvrGoogleMapsTravelMode = next
+                                    gMapsTravelMode = next
+                                    Toast.makeText(
+                                        context,
+                                        if (next == GoogleMapsNavLauncher.MODE_DRIVING) "Maps: Car" else "Maps: Moto",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                                shortcut.isStitchWindow -> {
+                                    val windows = listOf(30, 60, 120, 240)
+                                    val next = windows.firstOrNull { it > stitchWindowMin } ?: windows.first()
+                                    telemetryPrefs.dvrAutoStitchWindowMin = next
+                                    stitchWindowMin = next
+                                    Toast.makeText(context, "Stitch ${next}m", Toast.LENGTH_SHORT).show()
+                                }
+                                shortcut.isAutoResume -> {
+                                    val next = !autoResumeEnabled
+                                    telemetryPrefs.dvrAutoResumeEnabled = next
+                                    autoResumeEnabled = next
+                                    Toast.makeText(
+                                        context,
+                                        "Resume: ${if (next) "ON" else "OFF"}",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
                                 }
                                 shortcut.isCloudSync -> {
                                     val account = signedInAccount
@@ -558,15 +669,26 @@ fun AppDrawerOverlay(
             horizontalArrangement = Arrangement.spacedBy(mm.h(1.0f)),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            HealthStripPill(
-                label = if (dvrRecording) "DVR REC" else "DVR OFF",
-                bgColor = if (dvrRecording) Color(0xFF1E8E3E) else Color(0xFF474E59),
-                textColor = Color.White
-            )
+            if (hasOemDvr) {
+                HealthStripPill(
+                    label = if (dvrRecording) "DVR REC" else "DVR OFF",
+                    bgColor = if (dvrRecording) Color(0xFF1E8E3E) else motoTheme.surfaceElevated,
+                    textColor = Color.White,
+                    borderColor = motoTheme.accentBorder
+                )
+            } else {
+                HealthStripPill(
+                    label = if (isRiding) "RIDE REC" else "RIDE IDLE",
+                    bgColor = if (isRiding) Color(0xFF1E8E3E) else motoTheme.surfaceElevated,
+                    textColor = Color.White,
+                    borderColor = motoTheme.accentBorder
+                )
+            }
             HealthStripPill(
                 label = if (keysOk) "KEYS OK" else "KEYS OFF",
-                bgColor = if (keysOk) Color(0xFF1E8E3E) else Color(0xFFF59E0B),
+                bgColor = if (keysOk) Color(0xFF1E8E3E) else motoTheme.warning,
                 textColor = if (keysOk) Color.White else Color.Black,
+                borderColor = motoTheme.accentBorder,
                 onClick = {
                     runCatching {
                         context.startActivity(
@@ -578,8 +700,9 @@ fun AppDrawerOverlay(
             )
             HealthStripPill(
                 label = if (isMediaListenerConnected) "BT MEDIA" else "MEDIA SYNC",
-                bgColor = if (isMediaListenerConnected) Color(0xFF1E8E3E) else Color(0xFFFFD100),
-                textColor = if (isMediaListenerConnected) Color.White else Color.Black,
+                bgColor = if (isMediaListenerConnected) Color(0xFF1E8E3E) else motoTheme.primary,
+                textColor = if (isMediaListenerConnected) Color.White else motoTheme.onPrimary,
+                borderColor = motoTheme.accentBorder,
                 onClick = {
                     runCatching {
                         context.startActivity(
@@ -590,32 +713,36 @@ fun AppDrawerOverlay(
                 }
             )
             val (socBg, socText) = when {
-                thermalTier == ThermalTier.HOT || cpuHot -> Color(0xFFD93025) to Color.White
-                thermalTier == ThermalTier.WARM -> Color(0xFFFFD100) to Color.Black
-                else -> Color(0xFF2B3442) to Color.White
+                thermalTier == ThermalTier.HOT || cpuHot -> motoTheme.danger to Color.White
+                thermalTier == ThermalTier.WARM -> motoTheme.warning to Color.Black
+                else -> motoTheme.surfaceElevated to Color.White
             }
             HealthStripPill(
                 label = if (socTempC != null) "SoC ${socTempC}°C" else "SoC --°C",
                 bgColor = socBg,
-                textColor = socText
+                textColor = socText,
+                borderColor = motoTheme.accentBorder
             )
             val (sdBg, sdText) = when (sdHealth) {
-                SdHealthLevel.CRITICAL -> Color(0xFFD93025) to Color.White
-                SdHealthLevel.LOW -> Color(0xFFF59E0B) to Color.Black
-                SdHealthLevel.OK -> Color(0xFF2B3442) to Color.White
+                SdHealthLevel.CRITICAL -> motoTheme.danger to Color.White
+                SdHealthLevel.LOW -> motoTheme.warning to Color.Black
+                SdHealthLevel.OK -> motoTheme.surfaceElevated to Color.White
             }
             HealthStripPill(
                 label = if (sdFreeGb != null) String.format(Locale.US, "SD %.1fG", sdFreeGb) else "SD --",
                 bgColor = sdBg,
                 textColor = sdText,
-                onClick = {
-                    if (onOpenClipManager != null) {
-                        onOpenClipManager()
-                    } else {
-                        onDismiss()
-                        OemDvrBridge.openVideoBrowser(context)
+                borderColor = motoTheme.accentBorder,
+                onClick = if (hasOemDvr) {
+                    {
+                        if (onOpenClipManager != null) {
+                            onOpenClipManager()
+                        } else {
+                            onDismiss()
+                            OemDvrBridge.openVideoBrowser(context)
+                        }
                     }
-                }
+                } else null
             )
         }
 
@@ -628,7 +755,7 @@ fun AppDrawerOverlay(
             ) {
                 Text(
                     text = "Saved Routes",
-                    color = Color(0xFF9AA4B2),
+                    color = motoTheme.textMuted,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1
@@ -643,38 +770,82 @@ fun AppDrawerOverlay(
                             DistanceUnit.KM
                         )
                         Row(
-                            modifier = Modifier
-                                .height(mm.v(8.5f))
-                                .clip(RoundedCornerShape(mm.v(1.4f)))
-                                .background(cardBg)
-                                .border(1.dp, Color(0xFF12B5CB).copy(alpha = 0.6f), RoundedCornerShape(mm.v(1.4f)))
-                                .clickable {
-                                    if (onStartSavedRoute != null) {
-                                        onStartSavedRoute(route)
-                                    } else {
-                                        onDismiss()
-                                        onNavigateRoute("planner?routeId=${Uri.encode(route.routeId)}")
-                                    }
-                                }
-                                .padding(horizontal = mm.h(1.6f)),
+                            modifier = Modifier.height(92.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(mm.h(0.8f))
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Text(
-                                text = route.name.ifBlank { "Route" },
-                                color = Color.White,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = distLabel,
-                                color = Color(0xFF12B5CB),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1
-                            )
+                            Row(
+                                modifier = Modifier
+                                    .height(92.dp)
+                                    .clip(RoundedCornerShape(mm.v(1.4f)))
+                                    .background(cardBg)
+                                    .border(1.dp, motoTheme.secondary.copy(alpha = 0.6f), RoundedCornerShape(mm.v(1.4f)))
+                                    .clickable {
+                                        if (onStartSavedRoute != null) {
+                                            onStartSavedRoute(route)
+                                        } else {
+                                            onDismiss()
+                                            onNavigateRoute("planner?routeId=${Uri.encode(route.routeId)}")
+                                        }
+                                    }
+                                    .padding(horizontal = mm.h(1.6f)),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(mm.h(0.8f))
+                            ) {
+                                Text(
+                                    text = route.name.ifBlank { "Route" },
+                                    color = Color.White,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = distLabel,
+                                    color = motoTheme.secondary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                            }
+                            Button(
+                                onClick = {
+                                    val decoded = SavedRouteHelper.decodeSavedRoute(route)
+                                    val lastPt = decoded.route.points.lastOrNull()
+                                    val lastWp = decoded.route.waypoints.lastOrNull()
+                                    val destLat = lastPt?.latitude ?: lastWp?.latitude
+                                    val destLon = lastPt?.longitude ?: lastWp?.longitude
+                                    val destQuery = lastWp?.name?.takeIf { it.isNotBlank() }
+                                        ?: route.name.ifBlank { "Destination" }
+                                    if (GoogleMapsNavLauncher.launchTurnByTurn(
+                                            context = context,
+                                            destLat = destLat,
+                                            destLon = destLon,
+                                            destQuery = destQuery,
+                                            travelMode = gMapsTravelMode
+                                        )
+                                    ) {
+                                        onDismiss()
+                                    } else {
+                                        Toast.makeText(context, "Google Maps not installed", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                modifier = Modifier
+                                    .width(96.dp)
+                                    .height(92.dp),
+                                shape = RoundedCornerShape(mm.v(1.4f)),
+                                border = BorderStroke(1.5.dp, Color(0xFF34A853)),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF14261C)),
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                            ) {
+                                Text(
+                                    text = "MAPS",
+                                    color = Color(0xFF34A853),
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Black,
+                                    maxLines = 1
+                                )
+                            }
                         }
                     }
                 }
@@ -724,6 +895,83 @@ fun AppDrawerOverlay(
             }
         }
         }
+
+        if (showHomeWifiDialog) {
+            AlertDialog(
+                onDismissRequest = { showHomeWifiDialog = false },
+                containerColor = motoTheme.surface,
+                title = {
+                    Text(
+                        text = "Home Wi-Fi SSID",
+                        color = motoTheme.textPrimary,
+                        fontWeight = FontWeight.Bold
+                    )
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Android hid the current Wi-Fi name. Enter your home Wi-Fi SSID manually or clear the saved network.",
+                            color = motoTheme.textMuted,
+                            fontSize = 13.sp
+                        )
+                        OutlinedTextField(
+                            value = homeWifiDraft,
+                            onValueChange = { homeWifiDraft = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            placeholder = {
+                                Text(
+                                    text = "e.g. HomeWifi_5G",
+                                    color = motoTheme.textMuted
+                                )
+                            },
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = motoTheme.textPrimary,
+                                unfocusedTextColor = motoTheme.textPrimary,
+                                focusedContainerColor = motoTheme.background,
+                                unfocusedContainerColor = motoTheme.background,
+                                focusedBorderColor = motoTheme.secondary,
+                                unfocusedBorderColor = motoTheme.border
+                            )
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            val trimmed = homeWifiDraft.trim()
+                            if (trimmed.isNotEmpty()) {
+                                telemetryPrefs.dvrHomeWifiSsid = trimmed
+                                homeWifiSsid = trimmed
+                                showHomeWifiDialog = false
+                                Toast.makeText(context, "Home Wi-Fi saved: $trimmed", Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(context, "Enter a Wi-Fi SSID or tap Clear", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    ) {
+                        Text("Save", color = motoTheme.primary, fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(
+                            onClick = {
+                                telemetryPrefs.dvrHomeWifiSsid = ""
+                                homeWifiSsid = ""
+                                showHomeWifiDialog = false
+                                Toast.makeText(context, "Home Wi-Fi cleared", Toast.LENGTH_SHORT).show()
+                            }
+                        ) {
+                            Text("Clear", color = motoTheme.danger, fontWeight = FontWeight.Bold)
+                        }
+                        TextButton(onClick = { showHomeWifiDialog = false }) {
+                            Text("Cancel", color = motoTheme.textMuted)
+                        }
+                    }
+                }
+            )
+        }
     }
 }
 
@@ -732,6 +980,7 @@ private fun HealthStripPill(
     label: String,
     bgColor: Color,
     textColor: Color,
+    borderColor: Color,
     onClick: (() -> Unit)? = null
 ) {
     Text(
@@ -743,7 +992,7 @@ private fun HealthStripPill(
         modifier = Modifier
             .clip(RoundedCornerShape(6.dp))
             .background(bgColor)
-            .border(1.dp, Color(0x38FFD100), RoundedCornerShape(6.dp))
+            .border(1.dp, borderColor, RoundedCornerShape(6.dp))
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(horizontal = 8.dp, vertical = 4.dp)
     )
@@ -759,7 +1008,7 @@ private fun OverlayActionButton(
     onClick: () -> Unit
 ) {
     val mm = rememberMmScaler()
-    val resolvedTextColor = textColor ?: if (container == Color(0xFFFFD100)) Color.Black else Color.White
+    val resolvedTextColor = textColor ?: Color.White
     Button(
         onClick = onClick,
         modifier = modifier,
@@ -785,6 +1034,7 @@ private fun PinnedAppChip(
     onClick: () -> Unit
 ) {
     val mm = rememberMmScaler()
+    val motoTheme = LocalMotoTheme.current
     val iconBitmap = remember(app.packageName, app.icon) {
         app.icon?.toSafeImageBitmap(72)
     }
@@ -793,7 +1043,7 @@ private fun PinnedAppChip(
             .height(mm.v(10.0f))
             .clip(RoundedCornerShape(mm.v(1.5f)))
             .background(cardBg)
-            .border(1.dp, Color(0xFFFCC934).copy(alpha = 0.45f), RoundedCornerShape(mm.v(1.5f)))
+            .border(1.dp, motoTheme.primary.copy(alpha = 0.45f), RoundedCornerShape(mm.v(1.5f)))
             .clickable(onClick = onClick)
             .padding(horizontal = mm.h(1.8f)),
         verticalAlignment = Alignment.CenterVertically

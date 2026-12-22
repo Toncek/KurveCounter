@@ -32,6 +32,7 @@ import androidx.navigation.NavController
 import com.motogeek.telemetry.data.local.*
 import com.motogeek.telemetry.domain.maintenance.GeneralWorkshopCheckTemplate
 import com.motogeek.telemetry.domain.maintenance.MaintenanceEvaluator
+import com.motogeek.telemetry.domain.maintenance.MaintenanceNotificationPolicy
 import com.motogeek.telemetry.domain.maintenance.MaintenanceTaskStatus
 import com.motogeek.telemetry.domain.maintenance.MotorcycleTemplateCatalog
 import com.motogeek.telemetry.domain.maintenance.ServiceChecklistCatalog
@@ -51,6 +52,11 @@ import java.util.UUID
 fun MaintenanceServiceScreen(viewModel: MainViewModel, navController: NavController) {
     val activeBike by viewModel.activeMotorcycle.collectAsState()
     val serviceLogs by viewModel.currentServiceLogs.collectAsState()
+    val settings by viewModel.settingsSnapshot.collectAsState()
+    val pendingSnoozeTarget by viewModel.pendingSnoozeTaskTarget.collectAsState()
+    val snoozeMap = remember(settings.maintenanceTaskSnoozeUntilJson) {
+        MaintenanceNotificationPolicy.parseSnoozeMap(settings.maintenanceTaskSnoozeUntilJson)
+    }
     val allTasks by produceState(initialValue = emptyList<MaintenanceTaskEntity>(), activeBike) {
         activeBike?.let {
             viewModel.repository.getMaintenanceTasksForMotorcycleFlow(it.id).collect { t ->
@@ -90,6 +96,22 @@ fun MaintenanceServiceScreen(viewModel: MainViewModel, navController: NavControl
     var prefilledLimitKm by remember { mutableStateOf(5000.0) }
     var prefilledNotes by remember { mutableStateOf("") }
     var isLaunchedFromCompleteTask by remember { mutableStateOf(false) }
+    var sleepDialogTask by remember { mutableStateOf<MaintenanceTaskEntity?>(null) }
+
+    LaunchedEffect(pendingSnoozeTarget, activeBike?.id, allTasks) {
+        val target = pendingSnoozeTarget ?: return@LaunchedEffect
+        val (targetBikeId, targetTaskId) = target
+        if (activeBike?.id != targetBikeId) {
+            viewModel.selectActiveMotorcycle(targetBikeId)
+            return@LaunchedEffect
+        }
+        val matchedTask = allTasks.firstOrNull { it.taskId == targetTaskId }
+        if (matchedTask != null) {
+            selectedTabIndex = 1
+            sleepDialogTask = matchedTask
+            viewModel.consumePendingSnoozeTaskTarget()
+        }
+    }
 
     val activeSpecs = remember(activeBike?.technicalSpecsJson) {
         try {
@@ -239,6 +261,10 @@ fun MaintenanceServiceScreen(viewModel: MainViewModel, navController: NavControl
                     activeBike = activeBike!!,
                     specs = activeSpecs,
                     evaluatedTasks = evaluatedTasks,
+                    snoozeMap = snoozeMap,
+                    onSleepTask = { task ->
+                        sleepDialogTask = task
+                    },
                     onCompleteTask = { task ->
                         editingServiceLog = null
                         prefilledTaskName = task.taskName
@@ -342,9 +368,153 @@ fun MaintenanceServiceScreen(viewModel: MainViewModel, navController: NavControl
                     viewModel.addServiceLog(entity)
                     scope.launch { snackbarHostState.showSnackbar(appLang.pick("Service recorded successfully", "Servis úspešne zaznamenaný", "บันทึกการบริการสำเร็จแล้ว")) }
                 }
+                val completedTaskIds = entity.parseChecklistOrEmpty()
+                    .filter { it.completesTask }
+                    .mapNotNull { it.taskId }
+                    .ifEmpty {
+                        listOf(entity.taskId).filter {
+                            it.isNotBlank() && it != "GENERAL_SERVICE" && it != "MULTI_TASK_SERVICE" && it != "INSPECTION_16_POINT"
+                        }
+                    }
+                completedTaskIds.forEach { completedId ->
+                    viewModel.wakeMaintenanceTask(activeBike!!.id, completedId)
+                }
                 showServiceDialog = false
                 editingServiceLog = null
                 isLaunchedFromCompleteTask = false
+            }
+        )
+    }
+
+    if (sleepDialogTask != null && activeBike != null) {
+        val targetTask = sleepDialogTask!!
+        val motoTheme = LocalMotoTheme.current
+        val sleepKey = MaintenanceNotificationPolicy.taskKey(activeBike!!.id, targetTask.taskId)
+        val isAsleep = MaintenanceNotificationPolicy.isSnoozed(snoozeMap, sleepKey)
+        val remainingDays = MaintenanceNotificationPolicy.remainingSleepDays(snoozeMap, sleepKey)
+
+        AlertDialog(
+            onDismissRequest = { sleepDialogTask = null },
+            containerColor = motoTheme.surface,
+            titleContentColor = motoTheme.textPrimary,
+            textContentColor = motoTheme.textPrimary,
+            title = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = tr("Sleep Reminder", "Uspať pripomienku", "พักการแจ้งเตือน"),
+                        color = motoTheme.primary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp
+                    )
+                    Text(
+                        text = targetTask.taskName,
+                        color = motoTheme.textPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.sp
+                    )
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = if (isAsleep) {
+                            tr(
+                                "Currently sleeping ($remainingDays day${if (remainingDays == 1) "" else "s"} left). Choose a new duration or wake now:",
+                                "Aktuálne spí (zostáva $remainingDays d). Vyberte nové trvanie alebo prebuďte teraz:",
+                                "กำลังพักการแจ้งเตือน (เหลืออีก $remainingDays วัน) เลือกระยะเวลาใหม่หรือปลุกทันที:"
+                            )
+                        } else {
+                            tr(
+                                "Silence OS reminders for this task for:",
+                                "Stíšiť systémové upozornenia pre túto úlohu na:",
+                                "ปิดเสียงแจ้งเตือนสำหรับรายการนี้เป็นเวลา:"
+                            )
+                        },
+                        color = motoTheme.textMuted,
+                        fontSize = 13.sp
+                    )
+
+                    MaintenanceNotificationPolicy.SLEEP_DAY_OPTIONS.chunked(2).forEach { rowDays ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            rowDays.forEach { days ->
+                                Button(
+                                    onClick = {
+                                        viewModel.snoozeMaintenanceTask(activeBike!!.id, targetTask.taskId, days)
+                                        sleepDialogTask = null
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar(
+                                                appLang.pick(
+                                                    "${targetTask.taskName} sleeping for $days day${if (days == 1) "" else "s"}",
+                                                    "${targetTask.taskName} spí na $days d.",
+                                                    "พักแจ้งเตือน ${targetTask.taskName} เป็นเวลา $days วัน"
+                                                )
+                                            )
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = motoTheme.surfaceElevated,
+                                        contentColor = motoTheme.textPrimary
+                                    ),
+                                    border = BorderStroke(1.dp, motoTheme.primary.copy(alpha = 0.7f)),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .defaultMinSize(minHeight = 52.dp)
+                                ) {
+                                    Text(
+                                        text = tr(
+                                            "$days ${if (days == 1) "day" else "days"}",
+                                            "$days ${if (days == 1) "deň" else if (days in 2..4) "dni" else "dní"}",
+                                            "$days วัน"
+                                        ),
+                                        color = motoTheme.primary,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 15.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (isAsleep) {
+                        OutlinedButton(
+                            onClick = {
+                                viewModel.wakeMaintenanceTask(activeBike!!.id, targetTask.taskId)
+                                sleepDialogTask = null
+                                scope.launch {
+                                    snackbarHostState.showSnackbar(
+                                        appLang.pick(
+                                            "${targetTask.taskName} woken up",
+                                            "${targetTask.taskName} prebudená",
+                                            "ปลุกการแจ้งเตือน ${targetTask.taskName} แล้ว"
+                                        )
+                                    )
+                                }
+                            },
+                            border = BorderStroke(1.dp, motoTheme.secondary),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp)
+                        ) {
+                            Text(
+                                text = tr("Wake Now", "Prebudiť teraz", "ปลุกทันที"),
+                                color = motoTheme.secondary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { sleepDialogTask = null }) {
+                    Text(tr("Cancel", "Zrušiť", "ยกเลิก"), color = motoTheme.textMuted)
+                }
             }
         )
     }
@@ -606,6 +776,8 @@ private fun ScheduledIntervalsTab(
     activeBike: MotorcycleEntity,
     specs: com.motogeek.telemetry.domain.maintenance.TechnicalSpecsDto?,
     evaluatedTasks: List<MaintenanceTaskStatus>,
+    snoozeMap: Map<String, Long>,
+    onSleepTask: (MaintenanceTaskEntity) -> Unit,
     onCompleteTask: (MaintenanceTaskEntity) -> Unit,
     onAddTask: (MaintenanceTaskEntity) -> Unit,
     onLoadStandardTasks: (List<MaintenanceTaskEntity>) -> Unit,
@@ -725,9 +897,13 @@ private fun ScheduledIntervalsTab(
                 contentPadding = PaddingValues(bottom = 32.dp)
             ) {
                 items(filtered) { status ->
+                    val sleepKey = MaintenanceNotificationPolicy.taskKey(activeBike.id, status.task.taskId)
+                    val remainingSleepDays = MaintenanceNotificationPolicy.remainingSleepDays(snoozeMap, sleepKey)
                     ScheduledTaskCard(
                         status = status,
                         specs = specs,
+                        remainingSleepDays = remainingSleepDays,
+                        onSleep = { onSleepTask(status.task) },
                         onComplete = { onCompleteTask(status.task) },
                         onEdit = {
                             editingTask = status.task
@@ -761,10 +937,13 @@ private fun ScheduledIntervalsTab(
 private fun ScheduledTaskCard(
     status: MaintenanceTaskStatus,
     specs: com.motogeek.telemetry.domain.maintenance.TechnicalSpecsDto?,
+    remainingSleepDays: Int,
+    onSleep: () -> Unit,
     onComplete: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val motoTheme = LocalMotoTheme.current
     val statusColor = when (status.status) {
         TaskStatus.OVERDUE -> RedlineCrimson
         TaskStatus.DUE_SOON -> WarningGold
@@ -800,23 +979,44 @@ private fun ScheduledTaskCard(
                     )
                 }
 
-                Surface(
-                    shape = RoundedCornerShape(4.dp),
-                    color = statusColor.copy(alpha = 0.15f),
-                    border = BorderStroke(1.dp, statusColor.copy(alpha = 0.5f))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val statusText = when (status.status) {
-                        TaskStatus.OVERDUE -> tr("OVERDUE", "PO TERMÍNE", "เกินกำหนด")
-                        TaskStatus.DUE_SOON -> tr("DUE SOON", "ČOSKORO", "ใกล้ครบกำหนด")
-                        TaskStatus.OK -> tr("OK", "V PORIADKU", "ปกติ")
+                    if (remainingSleepDays > 0) {
+                        Surface(
+                            shape = RoundedCornerShape(4.dp),
+                            color = motoTheme.secondary.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, motoTheme.secondary.copy(alpha = 0.6f))
+                        ) {
+                            Text(
+                                text = tr("Sleeping • ${remainingSleepDays}d", "Spí • ${remainingSleepDays}d", "พัก • ${remainingSleepDays} วัน"),
+                                color = motoTheme.secondary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 10.sp,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
                     }
-                    Text(
-                        text = statusText,
-                        color = statusColor,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 10.sp,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
+
+                    Surface(
+                        shape = RoundedCornerShape(4.dp),
+                        color = statusColor.copy(alpha = 0.15f),
+                        border = BorderStroke(1.dp, statusColor.copy(alpha = 0.5f))
+                    ) {
+                        val statusText = when (status.status) {
+                            TaskStatus.OVERDUE -> tr("OVERDUE", "PO TERMÍNE", "เกินกำหนด")
+                            TaskStatus.DUE_SOON -> tr("DUE SOON", "ČOSKORO", "ใกล้ครบกำหนด")
+                            TaskStatus.OK -> tr("OK", "V PORIADKU", "ปกติ")
+                        }
+                        Text(
+                            text = statusText,
+                            color = statusColor,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 10.sp,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
                 }
             }
 
@@ -864,7 +1064,7 @@ private fun ScheduledTaskCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.weight(1f)) {
                     if (finalNotes.isNotBlank()) {
                         TextButton(
                             onClick = { showGuideExpanded = !showGuideExpanded },
@@ -885,24 +1085,65 @@ private fun ScheduledTaskCard(
                             )
                         }
                     }
-                    IconButton(onClick = onEdit, modifier = Modifier.size(28.dp)) {
-                        Icon(Icons.Default.Edit, contentDescription = tr("Edit task", "Upraviť úkon", "แก้ไขรายการ"), tint = Color.Gray, modifier = Modifier.size(15.dp))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    IconButton(onClick = onEdit, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Default.Edit, contentDescription = tr("Edit task", "Upraviť úkon", "แก้ไขรายการ"), tint = Color.Gray, modifier = Modifier.size(16.dp))
                     }
-                    IconButton(onClick = onDelete, modifier = Modifier.size(28.dp)) {
-                        Icon(Icons.Default.Delete, contentDescription = tr("Delete task", "Zmazať úkon", "ลบรายการ"), tint = RedlineCrimson.copy(alpha = 0.8f), modifier = Modifier.size(15.dp))
+                    IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Default.Delete, contentDescription = tr("Delete task", "Zmazať úkon", "ลบรายการ"), tint = RedlineCrimson.copy(alpha = 0.8f), modifier = Modifier.size(16.dp))
                     }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = onSleep,
+                    border = BorderStroke(1.dp, if (remainingSleepDays > 0) motoTheme.secondary else TitaniumBorder),
+                    shape = RoundedCornerShape(8.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = 44.dp)
+                ) {
+                    Icon(
+                        Icons.Default.Snooze,
+                        contentDescription = null,
+                        tint = if (remainingSleepDays > 0) motoTheme.secondary else motoTheme.textMuted,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (remainingSleepDays > 0) {
+                            tr("Sleep (${remainingSleepDays}d)", "Spí (${remainingSleepDays}d)", "พัก (${remainingSleepDays} วัน)")
+                        } else {
+                            tr("Sleep", "Uspať", "พักแจ้งเตือน")
+                        },
+                        color = if (remainingSleepDays > 0) motoTheme.secondary else motoTheme.textPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
                 }
 
                 Button(
                     onClick = onComplete,
                     colors = ButtonDefaults.buttonColors(containerColor = RacingAmberPrimary),
-                    shape = RoundedCornerShape(6.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                    modifier = Modifier.height(34.dp)
+                    shape = RoundedCornerShape(8.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .weight(1.3f)
+                        .defaultMinSize(minHeight = 44.dp)
                 ) {
-                    Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(14.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(tr("Complete Task", "Hotovo", "เสร็จสิ้น"), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(tr("Complete Task", "Hotovo", "เสร็จสิ้น"), fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                 }
             }
 

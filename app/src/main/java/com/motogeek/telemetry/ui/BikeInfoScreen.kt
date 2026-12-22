@@ -11,6 +11,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -50,7 +51,18 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
-@OptIn(ExperimentalMaterial3Api::class)
+private val BIKE_CATEGORY_CHIPS = listOf(
+    "Adventure" to MotoThemeType.ADVENTURE,
+    "Enduro" to MotoThemeType.ENDURO,
+    "Street" to MotoThemeType.STREET,
+    "Sport" to MotoThemeType.SPORT,
+    "Touring" to MotoThemeType.TOURING,
+    "Cruiser" to MotoThemeType.CRUISER,
+    "Scooter" to MotoThemeType.SCOOTER,
+    "Universal" to MotoThemeType.UNIVERSAL
+)
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
     val activeBike by viewModel.activeMotorcycle.collectAsState()
@@ -60,6 +72,7 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val appLang = LocalAppLang.current
+    val motoTheme = LocalMotoTheme.current
 
     var pendingGuidedPlan by remember { mutableStateOf<ImportPreviewPlan?>(null) }
     var isImportingGuidedPlan by remember { mutableStateOf(false) }
@@ -111,6 +124,23 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
     }
 
     val hasUnfinishedDraft by viewModel.hasUnfinishedTutorialDraft.collectAsState()
+
+    val draftResolvedTheme = remember(type, make, model, name, vehicleProfileType) {
+        BikeTypeThemeResolver.resolveFromBikeMetadata(
+            type = type,
+            make = make,
+            model = model,
+            name = name,
+            vehicleProfileType = vehicleProfileType.code
+        )
+    }
+    val overrideThemeType = remember(settings.appBikeThemeOverride) {
+        MotoThemeType.fromCode(settings.appBikeThemeOverride)
+    }
+    val effectivePreviewTheme = overrideThemeType ?: draftResolvedTheme
+    val previewPalette = remember(effectivePreviewTheme) {
+        MotoThemePalette.forType(effectivePreviewTheme)
+    }
 
     var showPasteDialog by remember { mutableStateOf(false) }
     var pasteJsonText by remember { mutableStateOf("") }
@@ -170,7 +200,7 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                         Icon(
                             Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = tr("Back", "Späť", "กลับ"),
-                            tint = RacingAmberPrimary
+                            tint = motoTheme.primary
                         )
                     }
                 },
@@ -181,7 +211,7 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                     ) {
                         Text(
                             text = "${appLang.flagEmoji} ${appLang.shortLabel}",
-                            color = TelemetryIceCyan,
+                            color = motoTheme.secondary,
                             fontWeight = FontWeight.Bold,
                             fontSize = 11.sp
                         )
@@ -233,7 +263,10 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                                 }
                             }
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = RacingAmberPrimary),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = motoTheme.primary,
+                            contentColor = motoTheme.onPrimary
+                        ),
                         shape = RoundedCornerShape(6.dp),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                         modifier = Modifier.padding(end = 8.dp)
@@ -241,10 +274,10 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                         Text(tr("SAVE", "ULOŽIŤ", "บันทึก"), fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = CarbonObsidianBg)
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = motoTheme.background)
             )
         },
-        containerColor = CarbonObsidianBg
+        containerColor = motoTheme.background
     ) { innerPadding ->
         Column(
             modifier = Modifier
@@ -270,8 +303,8 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(10.dp),
-                    colors = CardDefaults.cardColors(containerColor = TftSurfaceElevated),
-                    border = BorderStroke(1.dp, RacingAmberPrimary)
+                    colors = CardDefaults.cardColors(containerColor = motoTheme.surfaceElevated),
+                    border = BorderStroke(1.dp, motoTheme.primary)
                 ) {
                     Row(
                         modifier = Modifier
@@ -302,12 +335,160 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                             }
                             Button(
                                 onClick = { viewModel.resumeNewBikeTutorial() },
-                                colors = ButtonDefaults.buttonColors(containerColor = RacingAmberPrimary),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = motoTheme.primary,
+                                    contentColor = motoTheme.onPrimary
+                                ),
                                 shape = RoundedCornerShape(6.dp),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                             ) {
-                                Text(tr("Resume", "Pokračovať", "ทำต่อ"), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Text(tr("Resume", "Pokračovať", "ทำต่อ"), fontSize = 12.sp, fontWeight = FontWeight.Bold)
                             }
+                        }
+                    }
+                }
+            }
+
+            // Live Active Bike Theme Preview Card
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp),
+                colors = CardDefaults.cardColors(containerColor = previewPalette.surface),
+                border = BorderStroke(1.5.dp, previewPalette.primary.copy(alpha = 0.75f))
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Palette,
+                                contentDescription = null,
+                                tint = previewPalette.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = tr("ACTIVE BIKE THEME", "AKTÍVNA TÉMA MOTORKY", "ธีมของรถที่ใช้งาน"),
+                                color = previewPalette.primary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Black,
+                                fontFamily = FontFamily.Monospace,
+                                letterSpacing = 0.9.sp
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = previewPalette.primary.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, previewPalette.primary.copy(alpha = 0.6f))
+                        ) {
+                            Text(
+                                text = if (overrideThemeType != null) {
+                                    tr("OVERRIDE", "MANUÁLNE", "กำหนดเอง")
+                                } else {
+                                    tr("AUTO", "AUTO", "อัตโนมัติ")
+                                },
+                                color = previewPalette.primary,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Black,
+                                fontFamily = FontFamily.Monospace,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = effectivePreviewTheme.label(appLang),
+                                color = previewPalette.textPrimary,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = appLang.pick(
+                                    effectivePreviewTheme.taglineEn,
+                                    effectivePreviewTheme.taglineSk,
+                                    effectivePreviewTheme.taglineEn
+                                ),
+                                color = previewPalette.textMuted,
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp
+                            )
+                            if (overrideThemeType != null) {
+                                Text(
+                                    text = tr(
+                                        "Detected from bike: ${draftResolvedTheme.label(appLang)}",
+                                        "Detekovaná podľa motorky: ${draftResolvedTheme.label(appLang)}",
+                                        "ตรวจพบจากข้อมูลรถ: ${draftResolvedTheme.label(appLang)}"
+                                    ),
+                                    color = previewPalette.secondary,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(top = 2.dp)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            listOf(previewPalette.primary, previewPalette.secondary, previewPalette.tertiary).forEach { swatchColor ->
+                                Box(
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .background(swatchColor, CircleShape)
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (overrideThemeType != null) {
+                            OutlinedButton(
+                                onClick = { viewModel.updateSettings { it.appBikeThemeOverride = "AUTO" } },
+                                border = BorderStroke(1.dp, previewPalette.primary),
+                                shape = RoundedCornerShape(8.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(
+                                    text = tr("Use Bike Auto", "Použiť Auto", "ใช้อัตโนมัติ"),
+                                    color = previewPalette.primary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = { navController.navigate("settings") },
+                            border = BorderStroke(1.dp, previewPalette.border),
+                            shape = RoundedCornerShape(8.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                text = tr("App Theme Settings", "Nastavenie témy", "ตั้งค่าธีมแอป"),
+                                color = previewPalette.secondary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                     }
                 }
@@ -317,8 +498,8 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(10.dp),
-                colors = CardDefaults.cardColors(containerColor = TftSurfaceDark),
-                border = BorderStroke(1.dp, TitaniumBorder)
+                colors = CardDefaults.cardColors(containerColor = motoTheme.surface),
+                border = BorderStroke(1.dp, motoTheme.border)
             ) {
                 Row(
                     modifier = Modifier
@@ -330,7 +511,7 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = tr("CURRENT TOTAL ODOMETER", "AKTUÁLNE CELKOVÉ KILOMETRE", "เลขไมล์รวมปัจจุบัน"),
-                            color = Color(0xFF6B7A99),
+                            color = motoTheme.primary,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace
@@ -338,7 +519,7 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                         SegmentedDigitalText(
                             text = String.format(Locale.US, "%,d", activeBike?.totalOdometerKm?.toInt() ?: 0),
                             unit = "KM",
-                            color = TelemetryIceCyan,
+                            color = motoTheme.secondary,
                             fontSize = 22.sp
                         )
                         Text(
@@ -364,11 +545,11 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                             }
                         },
                         enabled = activeBike != null,
-                        colors = ButtonDefaults.buttonColors(containerColor = TftSurfaceElevated),
+                        colors = ButtonDefaults.buttonColors(containerColor = motoTheme.surfaceElevated),
                         shape = RoundedCornerShape(6.dp),
-                        border = BorderStroke(1.dp, TitaniumBorder)
+                        border = BorderStroke(1.dp, motoTheme.accentBorder)
                     ) {
-                        Text(tr("CALIBRATE", "KALIBROVAŤ", "ปรับเทียบ"), color = RacingAmberPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text(tr("CALIBRATE", "KALIBROVAŤ", "ปรับเทียบ"), color = motoTheme.primary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -377,13 +558,13 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(10.dp),
-                colors = CardDefaults.cardColors(containerColor = TftSurfaceDark),
-                border = BorderStroke(1.dp, TitaniumBorder)
+                colors = CardDefaults.cardColors(containerColor = motoTheme.surface),
+                border = BorderStroke(1.dp, motoTheme.border)
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         text = tr("MOTORCYCLE SPECIFICATIONS", "ŠPECIFIKÁCIE MOTOCYKLA", "ข้อมูลจำเพาะของรถ"),
-                        color = Color(0xFF6B7A99),
+                        color = motoTheme.primary,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.Monospace,
@@ -396,8 +577,8 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                         label = { Text(tr("Display Name / Nickname", "Zobrazovaný názov / Prezývka", "ชื่อแสดง / ชื่อเล่น"), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         singleLine = true,
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = RacingAmberPrimary,
-                            unfocusedBorderColor = TitaniumBorder,
+                            focusedBorderColor = motoTheme.primary,
+                            unfocusedBorderColor = motoTheme.border,
                             focusedTextColor = Color.White,
                             unfocusedTextColor = Color.White
                         ),
@@ -411,8 +592,8 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                             label = { Text(tr("Make (e.g., Yamaha)", "Značka (napr. Yamaha)", "ยี่ห้อ (เช่น Yamaha)"), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             singleLine = true,
                             colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = RacingAmberPrimary,
-                                unfocusedBorderColor = TitaniumBorder,
+                                focusedBorderColor = motoTheme.primary,
+                                unfocusedBorderColor = motoTheme.border,
                                 focusedTextColor = Color.White,
                                 unfocusedTextColor = Color.White
                             ),
@@ -424,8 +605,8 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                             label = { Text(tr("Model (e.g., MT-09)", "Model (napr. MT-09)", "รุ่น (เช่น MT-09)"), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             singleLine = true,
                             colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = RacingAmberPrimary,
-                                unfocusedBorderColor = TitaniumBorder,
+                                focusedBorderColor = motoTheme.primary,
+                                unfocusedBorderColor = motoTheme.border,
                                 focusedTextColor = Color.White,
                                 unfocusedTextColor = Color.White
                             ),
@@ -440,8 +621,8 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                             label = { Text(tr("Year", "Rok", "ปี"), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             singleLine = true,
                             colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = RacingAmberPrimary,
-                                unfocusedBorderColor = TitaniumBorder,
+                                focusedBorderColor = motoTheme.primary,
+                                unfocusedBorderColor = motoTheme.border,
                                 focusedTextColor = Color.White,
                                 unfocusedTextColor = Color.White
                             ),
@@ -453,8 +634,8 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                             label = { Text(tr("Engine (cc)", "Objem (cm³)", "ความจุ (cc)"), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             singleLine = true,
                             colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = RacingAmberPrimary,
-                                unfocusedBorderColor = TitaniumBorder,
+                                focusedBorderColor = motoTheme.primary,
+                                unfocusedBorderColor = motoTheme.border,
                                 focusedTextColor = Color.White,
                                 unfocusedTextColor = Color.White
                             ),
@@ -469,8 +650,8 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                             label = { Text(tr("Category", "Kategória", "ประเภท"), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             singleLine = true,
                             colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = RacingAmberPrimary,
-                                unfocusedBorderColor = TitaniumBorder,
+                                focusedBorderColor = motoTheme.primary,
+                                unfocusedBorderColor = motoTheme.border,
                                 focusedTextColor = Color.White,
                                 unfocusedTextColor = Color.White
                             ),
@@ -482,13 +663,63 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                             label = { Text(tr("Start Odo (km)", "Počiatočný stav km", "ไมล์เริ่มต้น (km)"), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             singleLine = true,
                             colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = RacingAmberPrimary,
-                                unfocusedBorderColor = TitaniumBorder,
+                                focusedBorderColor = motoTheme.primary,
+                                unfocusedBorderColor = motoTheme.border,
                                 focusedTextColor = Color.White,
                                 unfocusedTextColor = Color.White
                             ),
                             modifier = Modifier.weight(1f)
                         )
+                    }
+
+                    // 1-Tap Category Chips (updates Category `type` & live Bike Theme preview)
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = tr("1-Tap Category & Cockpit Theme", "Kategória jedným klepnutím", "เลือกประเภทและธีมด้วยการแตะครั้งเดียว"),
+                            color = motoTheme.textMuted,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            BIKE_CATEGORY_CHIPS.forEach { (chipLabel, chipThemeType) ->
+                                val chipPalette = MotoThemePalette.forType(chipThemeType)
+                                val isSelected = draftResolvedTheme == chipThemeType
+                                FilterChip(
+                                    selected = isSelected,
+                                    onClick = { type = chipLabel },
+                                    leadingIcon = {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(10.dp)
+                                                .background(chipPalette.primary, CircleShape)
+                                        )
+                                    },
+                                    label = {
+                                        Text(
+                                            text = chipLabel,
+                                            fontSize = 11.sp,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                            maxLines = 1
+                                        )
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        containerColor = motoTheme.surfaceElevated,
+                                        labelColor = motoTheme.textPrimary,
+                                        selectedContainerColor = chipPalette.primary.copy(alpha = 0.22f),
+                                        selectedLabelColor = chipPalette.primary
+                                    ),
+                                    border = FilterChipDefaults.filterChipBorder(
+                                        enabled = true,
+                                        selected = isSelected,
+                                        borderColor = motoTheme.border,
+                                        selectedBorderColor = chipPalette.primary
+                                    )
+                                )
+                            }
+                        }
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -498,8 +729,8 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                             label = { Text(tr("Purchase Price", "Kúpna cena", "ราคาซื้อ"), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             singleLine = true,
                             colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = RacingAmberPrimary,
-                                unfocusedBorderColor = TitaniumBorder,
+                                focusedBorderColor = motoTheme.primary,
+                                unfocusedBorderColor = motoTheme.border,
                                 focusedTextColor = Color.White,
                                 unfocusedTextColor = Color.White
                             ),
@@ -511,8 +742,8 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                             label = { Text(tr("Currency", "Mena", "สกุลเงิน"), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             singleLine = true,
                             colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = RacingAmberPrimary,
-                                unfocusedBorderColor = TitaniumBorder,
+                                focusedBorderColor = motoTheme.primary,
+                                unfocusedBorderColor = motoTheme.border,
                                 focusedTextColor = Color.White,
                                 unfocusedTextColor = Color.White
                             ),
@@ -600,8 +831,8 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                         onValueChange = { tankCapacityText = it },
                         label = { Text(trRes(R.string.label_tank_capacity)) },
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = RacingAmberPrimary,
-                            unfocusedBorderColor = TitaniumBorder,
+                            focusedBorderColor = motoTheme.primary,
+                            unfocusedBorderColor = motoTheme.border,
                             focusedTextColor = Color.White,
                             unfocusedTextColor = Color.White
                         ),
@@ -615,8 +846,8 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(10.dp),
-                colors = CardDefaults.cardColors(containerColor = TftSurfaceDark),
-                border = BorderStroke(1.dp, TitaniumBorder)
+                colors = CardDefaults.cardColors(containerColor = motoTheme.surface),
+                border = BorderStroke(1.dp, motoTheme.border)
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
                     Row(
@@ -626,7 +857,7 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                     ) {
                         Text(
                             text = tr("FACTORY SPECS & BOLT TORQUES", "TOVÁRENSKÉ ÚDAJE A MOMENTY", "สเปคโรงงานและแรงขันน็อต"),
-                            color = Color(0xFF6B7A99),
+                            color = motoTheme.primary,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace,
@@ -640,7 +871,7 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                             ) {
                                 Text(
                                     text = if (useBarUnits) tr("UNIT: BAR", "JEDN: BAR", "หน่วย: BAR") else tr("UNIT: PSI", "JEDN: PSI", "หน่วย: PSI"),
-                                    color = TelemetryIceCyan,
+                                    color = motoTheme.secondary,
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -651,7 +882,7 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                             ) {
                                 Text(
                                     text = tr("EDIT SPECS", "UPRAVIŤ", "แก้ไขสเปค"),
-                                    color = ApexEmeraldGreen,
+                                    color = motoTheme.success,
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -662,7 +893,7 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                             ) {
                                 Text(
                                     text = tr("+ TORQUE", "+ MOMENT", "+ แรงขัน"),
-                                    color = RacingAmberPrimary,
+                                    color = motoTheme.primary,
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -682,10 +913,10 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        SpecPill(tr("Oil Cap", "Objem oleja", "น้ำมันเครื่อง"), specs.oilCapacityLiters?.let { "$it L" } ?: "—", TelemetryIceCyan, Modifier.weight(1f))
-                        SpecPill(tr("Front Tire", "Predná pneu", "ลมยางหน้า"), frontPressureStr, ApexEmeraldGreen, Modifier.weight(1f))
-                        SpecPill(tr("Rear Tire", "Zadná pneu", "ลมยางหลัง"), rearPressureStr, ApexEmeraldGreen, Modifier.weight(1f))
-                        SpecPill(tr("Chain Slack", "Vôľa reťaze", "ระยะหย่อนโซ่"), specs.chainSlackMm?.trim()?.ifBlank { null } ?: "—", WarningGold, Modifier.weight(1f))
+                        SpecPill(tr("Oil Cap", "Objem oleja", "น้ำมันเครื่อง"), specs.oilCapacityLiters?.let { "$it L" } ?: "—", motoTheme.secondary, Modifier.weight(1f))
+                        SpecPill(tr("Front Tire", "Predná pneu", "ลมยางหน้า"), frontPressureStr, motoTheme.success, Modifier.weight(1f))
+                        SpecPill(tr("Rear Tire", "Zadná pneu", "ลมยางหลัง"), rearPressureStr, motoTheme.success, Modifier.weight(1f))
+                        SpecPill(tr("Chain Slack", "Vôľa reťaze", "ระยะหย่อนโซ่"), specs.chainSlackMm?.trim()?.ifBlank { null } ?: "—", motoTheme.warning, Modifier.weight(1f))
                     }
 
                     Spacer(modifier = Modifier.height(6.dp))
@@ -694,10 +925,10 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        SpecPill(tr("Oil Grade", "Typ oleja", "เบอร์น้ำมัน"), specs.oilViscosityAndSpec.trim().ifBlank { "—" }.take(10), TelemetryIceCyan, Modifier.weight(1f))
-                        SpecPill(tr("Coolant", "Chladiaca", "น้ำยาหล่อเย็น"), specs.coolantCapacityLiters?.let { "$it L" } ?: "—", TelemetryIceCyan, Modifier.weight(1f))
-                        SpecPill(tr("Brake Fluid", "Brzdovka", "น้ำมันเบรก"), specs.brakeFluidType.trim().ifBlank { "—" }, WarningGold, Modifier.weight(1f))
-                        SpecPill(tr("Spark Plug", "Sviečka", "หัวเทียน"), specs.sparkPlugModel.trim().ifBlank { "—" }.take(10), RacingAmberPrimary, Modifier.weight(1f))
+                        SpecPill(tr("Oil Grade", "Typ oleja", "เบอร์น้ำมัน"), specs.oilViscosityAndSpec.trim().ifBlank { "—" }.take(10), motoTheme.secondary, Modifier.weight(1f))
+                        SpecPill(tr("Coolant", "Chladiaca", "น้ำยาหล่อเย็น"), specs.coolantCapacityLiters?.let { "$it L" } ?: "—", motoTheme.secondary, Modifier.weight(1f))
+                        SpecPill(tr("Brake Fluid", "Brzdovka", "น้ำมันเบรก"), specs.brakeFluidType.trim().ifBlank { "—" }, motoTheme.warning, Modifier.weight(1f))
+                        SpecPill(tr("Spark Plug", "Sviečka", "หัวเทียน"), specs.sparkPlugModel.trim().ifBlank { "—" }.take(10), motoTheme.primary, Modifier.weight(1f))
                     }
 
                     Spacer(modifier = Modifier.height(12.dp))
@@ -714,8 +945,8 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                         },
                         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = Color.Gray, modifier = Modifier.size(18.dp)) },
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = RacingAmberPrimary,
-                            unfocusedBorderColor = TitaniumBorder,
+                            focusedBorderColor = motoTheme.primary,
+                            unfocusedBorderColor = motoTheme.border,
                             focusedTextColor = Color.White,
                             unfocusedTextColor = Color.White
                         ),
@@ -762,7 +993,7 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
                                         text = "${torqueNm.toInt()} Nm",
-                                        color = RacingAmberPrimary,
+                                        color = motoTheme.primary,
                                         fontSize = 14.sp,
                                         fontWeight = FontWeight.Bold,
                                         fontFamily = FontFamily.Monospace
@@ -798,7 +1029,7 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                                     }
                                 }
                             }
-                            HorizontalDivider(color = TitaniumBorder.copy(alpha = 0.4f), thickness = 0.5.dp)
+                            HorizontalDivider(color = motoTheme.border.copy(alpha = 0.4f), thickness = 0.5.dp)
                         }
                     }
                 }
@@ -808,8 +1039,8 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(10.dp),
-                colors = CardDefaults.cardColors(containerColor = TftSurfaceDark),
-                border = BorderStroke(1.dp, TitaniumBorder)
+                colors = CardDefaults.cardColors(containerColor = motoTheme.surface),
+                border = BorderStroke(1.dp, motoTheme.border)
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Row(
@@ -819,13 +1050,13 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                     ) {
                         Text(
                             text = tr("AI SERVICE MANUAL EXTRACTOR", "AI EXTRAKTOR SERVISNÉHO MANUÁLU", "ดึงข้อมูลคู่มือซ่อมด้วย AI"),
-                            color = Color(0xFF6B7A99),
+                            color = motoTheme.primary,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace,
                             letterSpacing = 1.sp
                         )
-                        Icon(Icons.Default.Psychology, contentDescription = null, tint = RacingAmberPrimary)
+                        Icon(Icons.Default.Psychology, contentDescription = null, tint = motoTheme.primary)
                     }
 
                     Spacer(modifier = Modifier.height(8.dp))
@@ -847,8 +1078,8 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
 
                     Surface(
                         shape = RoundedCornerShape(6.dp),
-                        color = TelemetryIceCyan.copy(alpha = 0.10f),
-                        border = BorderStroke(1.dp, TelemetryIceCyan.copy(alpha = 0.35f))
+                        color = motoTheme.secondary.copy(alpha = 0.10f),
+                        border = BorderStroke(1.dp, motoTheme.secondary.copy(alpha = 0.35f))
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
@@ -858,12 +1089,12 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                             Icon(
                                 imageVector = Icons.Default.Language,
                                 contentDescription = null,
-                                tint = TelemetryIceCyan,
+                                tint = motoTheme.secondary,
                                 modifier = Modifier.size(14.dp)
                             )
                             Text(
                                 text = trRes(R.string.lang_prompt_language_badge, appLang.displayName),
-                                color = TelemetryIceCyan,
+                                color = motoTheme.secondary,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -890,16 +1121,16 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                                 )
                             }
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = TftSurfaceElevated),
-                        border = BorderStroke(1.dp, RacingAmberPrimary),
+                        colors = ButtonDefaults.buttonColors(containerColor = motoTheme.surfaceElevated),
+                        border = BorderStroke(1.dp, motoTheme.primary),
                         shape = RoundedCornerShape(8.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Icon(Icons.Default.ContentCopy, contentDescription = null, tint = RacingAmberPrimary, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Default.ContentCopy, contentDescription = null, tint = motoTheme.primary, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = tr("Copy AI Master Mechanic Prompt", "Kopírovať AI Master Mechanic Prompt", "คัดลอกคำสั่ง AI ช่างผู้เชี่ยวชาญ"),
-                            color = RacingAmberPrimary,
+                            color = motoTheme.primary,
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -917,10 +1148,10 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                             showPasteDialog = true
                         },
                         shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(1.dp, TitaniumBorder),
+                        border = BorderStroke(1.dp, motoTheme.border),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Icon(Icons.Default.ContentPaste, contentDescription = null, tint = ApexEmeraldGreen, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Default.ContentPaste, contentDescription = null, tint = motoTheme.success, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = tr("Paste AI JSON / Clipboard Import", "Vložiť AI JSON zo schránky", "วาง AI JSON จากคลิปบอร์ด"),
@@ -935,10 +1166,10 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                     OutlinedButton(
                         onClick = { jsonFileImportLauncher.launch(arrayOf("application/json", "text/*", "*/*")) },
                         shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(1.dp, TitaniumBorder),
+                        border = BorderStroke(1.dp, motoTheme.border),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Icon(Icons.Default.FileOpen, contentDescription = null, tint = TelemetryIceCyan, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Default.FileOpen, contentDescription = null, tint = motoTheme.secondary, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = tr("Import JSON File (MyBikes / Backup / AI)", "Importovať JSON súbor (MyBikes / Záloha / AI)", "นำเข้าไฟล์ JSON (MyBikes / สำรอง / AI)"),
@@ -953,13 +1184,13 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(10.dp),
-                colors = CardDefaults.cardColors(containerColor = TftSurfaceDark),
-                border = BorderStroke(1.dp, TitaniumBorder)
+                colors = CardDefaults.cardColors(containerColor = motoTheme.surface),
+                border = BorderStroke(1.dp, motoTheme.border)
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
                         text = tr("BUILT-IN MOTORCYCLE TEMPLATES", "VSTAVANÉ ŠABLÓNY MOTOCYKLOV", "เทมเพลตรถจักรยานยนต์ในตัว"),
-                        color = Color(0xFF6B7A99),
+                        color = motoTheme.primary,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.Monospace,
@@ -1036,7 +1267,7 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
         val parsedKm = calibrateOdoInput.trim().replace(',', '.').toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 }
         AlertDialog(
             onDismissRequest = { showCalibrateOdoDialog = false },
-            containerColor = TftSurfaceDark,
+            containerColor = motoTheme.surface,
             title = {
                 Text(
                     text = tr("Calibrate Odometer", "Kalibrovať počítadlo km", "ปรับเทียบเลขไมล์"),
@@ -1062,8 +1293,8 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                         label = { Text(tr("Dashboard Odometer (km)", "Stav počítadla (km)", "เลขไมล์หน้าปัด (km)")) },
                         isError = calibrateOdoInput.isNotBlank() && parsedKm == null,
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = RacingAmberPrimary,
-                            unfocusedBorderColor = TitaniumBorder,
+                            focusedBorderColor = motoTheme.primary,
+                            unfocusedBorderColor = motoTheme.border,
                             focusedTextColor = Color.White,
                             unfocusedTextColor = Color.White
                         ),
@@ -1090,7 +1321,10 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                         }
                     },
                     enabled = parsedKm != null,
-                    colors = ButtonDefaults.buttonColors(containerColor = RacingAmberPrimary)
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = motoTheme.primary,
+                        contentColor = motoTheme.onPrimary
+                    )
                 ) {
                     Text(tr("Calibrate", "Kalibrovať", "ปรับเทียบ"), fontWeight = FontWeight.Bold)
                 }
@@ -1106,7 +1340,7 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
     pendingTemplate?.let { (label, templateDto) ->
         AlertDialog(
             onDismissRequest = { pendingTemplate = null },
-            containerColor = TftSurfaceDark,
+            containerColor = motoTheme.surface,
             title = { Text(tr("Apply $label Template?", "Použiť šablónu $label?", "ใช้เทมเพลต $label หรือไม่?"), color = Color.White, fontWeight = FontWeight.Bold) },
             text = {
                 Text(
@@ -1144,7 +1378,10 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                                     )
                                 }
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = RacingAmberPrimary),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = motoTheme.primary,
+                                contentColor = motoTheme.onPrimary
+                            ),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(tr("Update Active Bike (${activeBike?.displayName})", "Aktualizovať aktívnu (${activeBike?.displayName})", "อัปเดตรถปัจจุบัน (${activeBike?.displayName})"), fontWeight = FontWeight.Bold)
@@ -1164,10 +1401,10 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                                 )
                             }
                         },
-                        border = BorderStroke(1.dp, TelemetryIceCyan),
+                        border = BorderStroke(1.dp, motoTheme.secondary),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(tr("Add as New Motorcycle", "Pridať ako novú motorku", "เพิ่มเป็นรถคันใหม่"), color = TelemetryIceCyan, fontWeight = FontWeight.Bold)
+                        Text(tr("Add as New Motorcycle", "Pridať ako novú motorku", "เพิ่มเป็นรถคันใหม่"), color = motoTheme.secondary, fontWeight = FontWeight.Bold)
                     }
                 }
             },
@@ -1182,7 +1419,7 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
     if (showPasteDialog) {
         AlertDialog(
             onDismissRequest = { showPasteDialog = false },
-            containerColor = TftSurfaceDark,
+            containerColor = motoTheme.surface,
             title = { Text(tr("Paste AI JSON / Schedule", "Vložiť AI JSON / Plán", "วาง AI JSON / ตารางซ่อม"), color = Color.White, fontWeight = FontWeight.Bold) },
             text = {
                 Column {
@@ -1201,8 +1438,8 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                         onValueChange = { pasteJsonText = it },
                         placeholder = { Text("{\n  \"technicalSpecs\": {...},\n  \"maintenanceSchedule\": [...]\n}", color = Color.DarkGray) },
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = RacingAmberPrimary,
-                            unfocusedBorderColor = TitaniumBorder,
+                            focusedBorderColor = motoTheme.primary,
+                            unfocusedBorderColor = motoTheme.border,
                             focusedTextColor = Color.White,
                             unfocusedTextColor = Color.White
                         ),
@@ -1249,7 +1486,10 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
                             }
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = RacingAmberPrimary)
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = motoTheme.primary,
+                        contentColor = motoTheme.onPrimary
+                    )
                 ) {
                     Text(tr("Import JSON", "Importovať JSON", "นำเข้า JSON"), fontWeight = FontWeight.Bold)
                 }
@@ -1384,11 +1624,12 @@ fun BikeInfoScreen(viewModel: MainViewModel, navController: NavController) {
 
 @Composable
 private fun SpecPill(label: String, value: String, color: Color, modifier: Modifier = Modifier) {
+    val motoTheme = LocalMotoTheme.current
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(6.dp),
-        color = TftSurfaceElevated,
-        border = BorderStroke(1.dp, TitaniumBorder)
+        color = motoTheme.surfaceElevated,
+        border = BorderStroke(1.dp, motoTheme.border)
     ) {
         Column(
             modifier = Modifier.padding(6.dp),
@@ -1437,9 +1678,17 @@ private fun EditTechnicalSpecsDialog(
         return parsed.takeIf { it.isFinite() && it > 0.0 }
     }
 
+    val motoTheme = LocalMotoTheme.current
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = motoTheme.primary,
+        unfocusedBorderColor = motoTheme.border,
+        focusedTextColor = Color.White,
+        unfocusedTextColor = Color.White
+    )
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = TftSurfaceDark,
+        containerColor = motoTheme.surface,
         title = { Text(tr("Edit Fluid & Workshop Specs", "Upraviť náplne a dielenské údaje", "แก้ไขสเปคของเหลวและข้อมูลซ่อม"), color = Color.White, fontWeight = FontWeight.Bold) },
         text = {
             Column(
@@ -1451,24 +1700,14 @@ private fun EditTechnicalSpecsDialog(
                         value = oilCap,
                         onValueChange = { oilCap = it },
                         label = { Text(tr("Oil w/ Filter (L)", "Olej s filtrom (L)", "น้ำมันเครื่องพร้อมกรอง (L)")) },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = RacingAmberPrimary,
-                            unfocusedBorderColor = TitaniumBorder,
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White
-                        ),
+                        colors = fieldColors,
                         modifier = Modifier.weight(1f)
                     )
                     OutlinedTextField(
                         value = oilVisc,
                         onValueChange = { oilVisc = it },
                         label = { Text(tr("Oil Viscosity", "Viskozita oleja", "ความหนืดน้ำมันเครื่อง")) },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = RacingAmberPrimary,
-                            unfocusedBorderColor = TitaniumBorder,
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White
-                        ),
+                        colors = fieldColors,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -1477,24 +1716,14 @@ private fun EditTechnicalSpecsDialog(
                         value = coolantCap,
                         onValueChange = { coolantCap = it },
                         label = { Text(tr("Coolant (L)", "Chladiaca (L)", "น้ำยาหล่อเย็น (L)")) },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = RacingAmberPrimary,
-                            unfocusedBorderColor = TitaniumBorder,
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White
-                        ),
+                        colors = fieldColors,
                         modifier = Modifier.weight(1f)
                     )
                     OutlinedTextField(
                         value = brakeFluid,
                         onValueChange = { brakeFluid = it },
                         label = { Text(tr("Brake Fluid", "Brzdová kvapalina", "น้ำมันเบรก")) },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = RacingAmberPrimary,
-                            unfocusedBorderColor = TitaniumBorder,
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White
-                        ),
+                        colors = fieldColors,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -1508,12 +1737,7 @@ private fun EditTechnicalSpecsDialog(
                                 else tr("Front Tire (PSI)", "Predná pneu (PSI)", "ลมยางหน้า (PSI)")
                             )
                         },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = RacingAmberPrimary,
-                            unfocusedBorderColor = TitaniumBorder,
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White
-                        ),
+                        colors = fieldColors,
                         modifier = Modifier.weight(1f)
                     )
                     OutlinedTextField(
@@ -1525,12 +1749,7 @@ private fun EditTechnicalSpecsDialog(
                                 else tr("Rear Tire (PSI)", "Zadná pneu (PSI)", "ลมยางหลัง (PSI)")
                             )
                         },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = RacingAmberPrimary,
-                            unfocusedBorderColor = TitaniumBorder,
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White
-                        ),
+                        colors = fieldColors,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -1539,24 +1758,14 @@ private fun EditTechnicalSpecsDialog(
                         value = chainSlack,
                         onValueChange = { chainSlack = it },
                         label = { Text(tr("Chain Slack (mm)", "Vôľa reťaze (mm)", "ระยะหย่อนโซ่ (mm)")) },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = RacingAmberPrimary,
-                            unfocusedBorderColor = TitaniumBorder,
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White
-                        ),
+                        colors = fieldColors,
                         modifier = Modifier.weight(1f)
                     )
                     OutlinedTextField(
                         value = sparkPlug,
                         onValueChange = { sparkPlug = it },
                         label = { Text(tr("Spark Plug Model", "Model sviečky", "รุ่นหัวเทียน")) },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = RacingAmberPrimary,
-                            unfocusedBorderColor = TitaniumBorder,
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White
-                        ),
+                        colors = fieldColors,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -1565,24 +1774,14 @@ private fun EditTechnicalSpecsDialog(
                         value = valveIntake,
                         onValueChange = { valveIntake = it },
                         label = { Text(tr("Intake Valve (mm)", "Sací ventil (mm)", "วาล์วไอดี (mm)")) },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = RacingAmberPrimary,
-                            unfocusedBorderColor = TitaniumBorder,
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White
-                        ),
+                        colors = fieldColors,
                         modifier = Modifier.weight(1f)
                     )
                     OutlinedTextField(
                         value = valveExhaust,
                         onValueChange = { valveExhaust = it },
                         label = { Text(tr("Exhaust Valve (mm)", "Výfukový ventil (mm)", "วาล์วไอเสีย (mm)")) },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = RacingAmberPrimary,
-                            unfocusedBorderColor = TitaniumBorder,
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White
-                        ),
+                        colors = fieldColors,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -1612,7 +1811,10 @@ private fun EditTechnicalSpecsDialog(
                         )
                     )
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = RacingAmberPrimary)
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = motoTheme.primary,
+                    contentColor = motoTheme.onPrimary
+                )
             ) {
                 Text(tr("Save Specs", "Uložiť údaje", "บันทึกสเปค"), fontWeight = FontWeight.Bold)
             }
@@ -1628,12 +1830,13 @@ private fun QuickAddTorqueDialog(
     onDismiss: () -> Unit,
     onSave: (String, Double) -> Unit
 ) {
+    val motoTheme = LocalMotoTheme.current
     var boltName by remember { mutableStateOf("") }
     var torqueNmText by remember { mutableStateOf("") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = TftSurfaceDark,
+        containerColor = motoTheme.surface,
         title = { Text(tr("Quick Add Torque Spec", "Rýchle pridanie momentu", "เพิ่มค่าแรงขันด่วน"), color = Color.White, fontWeight = FontWeight.Bold) },
         text = {
             Column {
@@ -1642,8 +1845,8 @@ private fun QuickAddTorqueDialog(
                     onValueChange = { boltName = it },
                     label = { Text(tr("Bolt / Fastener Name (e.g. Front Axle Pinch)", "Názov skrutky / matice (napr. Predná os)", "ชื่อน็อต / จุดยึด (เช่น น็อตยึดแกนล้อหน้า)")) },
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = RacingAmberPrimary,
-                        unfocusedBorderColor = TitaniumBorder,
+                        focusedBorderColor = motoTheme.primary,
+                        unfocusedBorderColor = motoTheme.border,
                         focusedTextColor = Color.White,
                         unfocusedTextColor = Color.White
                     ),
@@ -1655,8 +1858,8 @@ private fun QuickAddTorqueDialog(
                     onValueChange = { torqueNmText = it },
                     label = { Text(tr("Torque in Nm (e.g. 23)", "Moment v Nm (napr. 23)", "ค่าแรงขัน Nm (เช่น 23)")) },
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = RacingAmberPrimary,
-                        unfocusedBorderColor = TitaniumBorder,
+                        focusedBorderColor = motoTheme.primary,
+                        unfocusedBorderColor = motoTheme.border,
                         focusedTextColor = Color.White,
                         unfocusedTextColor = Color.White
                     ),
@@ -1672,7 +1875,10 @@ private fun QuickAddTorqueDialog(
                         onSave(boltName.trim(), nm)
                     }
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = RacingAmberPrimary)
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = motoTheme.primary,
+                    contentColor = motoTheme.onPrimary
+                )
             ) {
                 Text(tr("Add Torque", "Pridať moment", "เพิ่มแรงขัน"), fontWeight = FontWeight.Bold)
             }
@@ -1685,13 +1891,14 @@ private fun QuickAddTorqueDialog(
 
 @Composable
 private fun TemplateTile(title: String, subtitle: String, onApply: () -> Unit) {
+    val motoTheme = LocalMotoTheme.current
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 4.dp),
         shape = RoundedCornerShape(8.dp),
-        color = TftSurfaceElevated,
-        border = BorderStroke(1.dp, TitaniumBorder)
+        color = motoTheme.surfaceElevated,
+        border = BorderStroke(1.dp, motoTheme.border)
     ) {
         Row(
             modifier = Modifier
@@ -1706,13 +1913,13 @@ private fun TemplateTile(title: String, subtitle: String, onApply: () -> Unit) {
             }
             Button(
                 onClick = onApply,
-                colors = ButtonDefaults.buttonColors(containerColor = RacingAmberPrimary.copy(alpha = 0.2f)),
-                border = BorderStroke(1.dp, RacingAmberPrimary),
+                colors = ButtonDefaults.buttonColors(containerColor = motoTheme.primary.copy(alpha = 0.2f)),
+                border = BorderStroke(1.dp, motoTheme.primary),
                 shape = RoundedCornerShape(6.dp),
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                 modifier = Modifier.height(32.dp)
             ) {
-                Text(tr("Apply", "Použiť", "ใช้งาน"), color = RacingAmberPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Text(tr("Apply", "Použiť", "ใช้งาน"), color = motoTheme.primary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
             }
         }
     }

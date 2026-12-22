@@ -46,9 +46,14 @@ import com.motogeek.telemetry.domain.dsp.MotorcycleSensorFusionEngine
 import com.motogeek.telemetry.domain.dsp.RideQualityFilter
 import com.motogeek.telemetry.domain.dsp.SustainedPeakLeanTracker
 import com.motogeek.telemetry.domain.telemetry.GpxTelemetryCodec
+import com.motogeek.telemetry.launcher.ActiveUiSurface
 import com.motogeek.telemetry.launcher.DvrRecordHighlightManager
+import com.motogeek.telemetry.launcher.FastResumeStateStore
+import com.motogeek.telemetry.launcher.MotoKeyAccessibilityService
 import com.motogeek.telemetry.launcher.PowerLossRecoveryManager
 import com.motogeek.telemetry.launcher.RecordHighlightDetector
+import com.motogeek.telemetry.launcher.RideRecordingSnapshot
+import com.motogeek.telemetry.launcher.ShutdownFlushCoordinator
 import com.motogeek.telemetry.ui.theme.AppLang
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -61,6 +66,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
@@ -118,6 +124,10 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
     private val sosLock = Any()
     private val flushMutex = Mutex()
     private var lastActiveGpxSnapshotMs: Long = 0L
+    @Volatile
+    private var lastTrackPointMs: Long = 0L
+    @Volatile
+    private var crashLoopClearedForRide: Boolean = false
     private var accStatusObserver: ContentObserver? = null
     private var powerLossReceiver: BroadcastReceiver? = null
     private var powerLossReceiverRegistered: Boolean = false
@@ -210,10 +220,29 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
         super.onStartCommand(intent, flags, startId)
         when (intent?.action) {
             ACTION_START_MONITORING -> startMonitoringStandby()
-            ACTION_STOP_MONITORING -> stopMonitoringStandby()
+            ACTION_STOP_MONITORING -> {
+                if (!_state.value.isRiding) {
+                    stopMonitoringStandby()
+                }
+            }
             ACTION_START_RIDE -> {
                 val bikeId = intent.getStringExtra(EXTRA_MOTORCYCLE_ID) ?: ""
                 startRide(bikeId)
+            }
+            ACTION_STITCH_OR_RESUME_RIDE -> {
+                val resumeRideId = intent.getLongExtra(EXTRA_RESUME_RIDE_ID, 0L)
+                val bikeId = intent.getStringExtra(EXTRA_MOTORCYCLE_ID).orEmpty()
+                val autoStart = intent.getBooleanExtra(EXTRA_AUTO_START_IF_NONE, true)
+                if (resumeRideId > 0L && !_state.value.isRiding) {
+                    resumeExistingRide(resumeRideId, bikeId, autoStart)
+                } else if (!_state.value.isRiding && autoStart) {
+                    startMonitoringStandby()
+                } else if (!_state.value.isRiding && !isMonitoringStandby) {
+                    if (startForegroundServiceWithNotification(isStandby = true)) {
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                    }
+                    stopSelf()
+                }
             }
             ACTION_PAUSE_RIDE -> pauseRide()
             ACTION_RESUME_RIDE -> resumeRide()
@@ -249,6 +278,10 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
         ) {
             startSosCountdownJob(cachedSosContactNumber)
         }
+        if (!cachedAutoStartAbove5Kmh && !_state.value.isRiding && isMonitoringStandby) {
+            stopMonitoringStandby()
+            return
+        }
         if (!_state.value.isRiding && !isMonitoringStandby) {
             stopSelf()
         }
@@ -272,6 +305,17 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
     }
 
     private fun startMonitoringStandby() {
+        val autoStartEnabled = TelemetryPreferences(this).autoStartAbove5Kmh
+        cachedAutoStartAbove5Kmh = autoStartEnabled
+        _state.update { it.copy(autoStartAbove5Kmh = autoStartEnabled) }
+        if (!autoStartEnabled) {
+            if (isMonitoringStandby && !_state.value.isRiding) {
+                stopMonitoringStandby()
+            } else if (!_state.value.isRiding) {
+                stopSelf()
+            }
+            return
+        }
         if (_state.value.isRiding || isMonitoringStandby) return
         if (!startForegroundServiceWithNotification(isStandby = true)) return
         isMonitoringStandby = true
@@ -294,16 +338,19 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
     }
 
     private fun stopMonitoringStandby() {
-        if (_state.value.isRiding || !isMonitoringStandby) return
-        isMonitoringStandby = false
-        _state.update { it.copy(isMonitoringStandby = false) }
+        if (_state.value.isRiding) return
+        refreshCachedPrefs()
+        if (isMonitoringStandby) {
+            isMonitoringStandby = false
+            _state.update { it.copy(isMonitoringStandby = false) }
 
-        unregisterSensors()
-        removeLocationUpdates()
+            unregisterSensors()
+            removeLocationUpdates()
 
-        uiUpdateJob?.cancel()
-        uiUpdateJob = null
-        releaseWakeLockSafely()
+            uiUpdateJob?.cancel()
+            uiUpdateJob = null
+            releaseWakeLockSafely()
+        }
 
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -321,6 +368,8 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
         lastSpeedAbove5KmhMs = startTimeMs
         activeRideId = 0L
         lastActiveGpxSnapshotMs = 0L
+        lastTrackPointMs = 0L
+        crashLoopClearedForRide = false
 
         refreshCachedPrefs()
         if (!isMonitoringStandby) {
@@ -449,6 +498,7 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
                     }
                 }
             }
+            persistRollingFastResumeSnapshot()
         }
 
         acquireWakeLock()
@@ -459,6 +509,137 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
         startPeriodicFlush()
 
         if (uiUpdateJob?.isActive != true) startUiUpdateLoop()
+    }
+
+    private fun resumeExistingRide(resumeRideId: Long, bikeId: String, autoStart: Boolean = true) {
+        if (_state.value.isRiding) return
+        if (!startForegroundServiceWithNotification(isStandby = false)) {
+            _state.update { it.copy(isRiding = false, isMonitoringStandby = false) }
+            return
+        }
+
+        refreshCachedPrefs()
+        val prefs = TelemetryPreferences(this)
+        val windowMs = prefs.dvrAutoStitchWindowMin.coerceIn(5, 720).toLong() * 60_000L
+        if (!isMonitoringStandby) {
+            manualLeanOffsetDeg = prefs.manualLeanOffsetDeg
+        }
+
+        lifecycleScope.launch(Dispatchers.IO) {
+            val session = runCatching { repository.getRideSessionById(resumeRideId) }.getOrNull()
+            val existingPoints = if (session != null) {
+                runCatching { repository.getTelemetryTrackPointsListForRide(resumeRideId) }.getOrDefault(emptyList())
+            } else {
+                emptyList()
+            }
+            val lastPointMs = existingPoints.maxOfOrNull { it.timestampMs } ?: 0L
+            val lastPointOrStartMs = lastPointMs.takeIf { it > 0L } ?: session?.startTimeEpochMs ?: 0L
+            val nowMs = System.currentTimeMillis()
+
+            if (session != null && (nowMs - lastPointOrStartMs) <= windowMs) {
+                val resolvedBikeId = session.motorcycleId.ifBlank { bikeId }
+                val resolvedBike = if (resolvedBikeId.isNotBlank()) repository.getMotorcycleById(resolvedBikeId) else null
+                val resolvedProfile = resolvedBike?.resolvedProfileType()?.code ?: "MOTORCYCLE"
+                val fastSnap = FastResumeStateStore.getSnapshotSync(applicationContext)
+                val fastRide = fastSnap.rideRecording.takeIf { it.activeRideId == resumeRideId }
+                val existingCorners = runCatching {
+                    repository.getCornerEventsForRide(resumeRideId).firstOrNull().orEmpty()
+                }.getOrDefault(emptyList())
+
+                val history = if (resolvedBikeId.isNotBlank()) {
+                    runCatching { repository.getRideSessionsForMotorcycleList(resolvedBikeId) }.getOrDefault(emptyList())
+                } else {
+                    emptyList()
+                }
+                val careerTopSpeed = history.maxOfOrNull { it.maxSpeedKmh } ?: 0.0
+                val careerPeakLeft = LeanAngleFilterPolicy.selectPlausibleHistoricalPeak(
+                    history.map { it.maxLeanLeftDeg },
+                    resolvedProfile
+                )
+                val careerPeakRight = LeanAngleFilterPolicy.selectPlausibleHistoricalPeak(
+                    history.map { it.maxLeanRightDeg },
+                    resolvedProfile
+                )
+
+                synchronized(bufferLock) {
+                    activeRideId = session.rideId
+                    motorcycleId = resolvedBikeId
+                    startTimeMs = session.startTimeEpochMs
+                    accumulatedDistanceKm = session.distanceKm.takeIf { it.isFinite() } ?: 0.0
+                    maxSpeedKmh = session.maxSpeedKmh.takeIf { it.isFinite() } ?: 0.0
+                    maxLeanLeft = session.maxLeanLeftDeg.takeIf { it.isFinite() } ?: 0.0
+                    maxLeanRight = session.maxLeanRightDeg.takeIf { it.isFinite() } ?: 0.0
+                    maxLateralG = session.maxLateralG.takeIf { it.isFinite() } ?: 0.0
+                    maxBrakingG = session.maxBrakingG.takeIf { it.isFinite() } ?: 0.0
+                    maxAccelG = session.maxAccelG.takeIf { it.isFinite() } ?: 0.0
+                    accumulatedElevationGainMeters = maxOf(
+                        session.elevationGainMeters.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0,
+                        fastRide?.elevationGainMeters ?: 0.0
+                    )
+                    val accOffGapMs = (nowMs - lastPointOrStartMs).coerceAtLeast(0L)
+                    timePausedMs = (fastRide?.timePausedMs ?: 0L) + accOffGapMs
+                    isPaused = false
+                    isMonitoringStandby = false
+                    lastLocation = null
+                    lastSpeedAbove5KmhMs = nowMs
+                    lastTrackPointMs = lastPointMs
+                    lastActiveGpxSnapshotMs = 0L
+                    crashLoopClearedForRide = false
+
+                    trackPointBuffer.clear()
+                    cornerEventBuffer.clear()
+                    sessionCorners.clear()
+                    sessionCorners.addAll(existingCorners)
+                }
+
+                fusionEngine.reset()
+                dismissCrashAlert()
+                fusionEngine.setManualLeanOffset(manualLeanOffsetDeg)
+                if (resolvedBike != null) {
+                    fusionEngine.setVehicleProfile(resolvedBike.vehicleProfileType, resolvedBike.type)
+                }
+                peakLeanTracker.reset()
+                recordDetector.reset(careerTopSpeed, careerPeakLeft, careerPeakRight, resolvedProfile)
+                recordDetectorSeeded = true
+
+                _state.update {
+                    it.copy(
+                        isRiding = true,
+                        isMonitoringStandby = false,
+                        vehicleProfileType = resolvedProfile,
+                        peakLeanLeftDeg = maxLeanLeft,
+                        peakLeanRightDeg = maxLeanRight,
+                        distanceKm = accumulatedDistanceKm,
+                        calibrationStatus = if (manualLeanOffsetDeg != 0.0) "MANUAL 0° LOCKED" else "CALIBRATING POCKET MODE"
+                    )
+                }
+                persistRollingFastResumeSnapshot()
+
+                withContext(Dispatchers.Main) {
+                    acquireWakeLock()
+                    if (sensorThread?.isAlive != true) registerSensors()
+                    if (locationCallback == null) requestLocationUpdates()
+                    dbFlushJob?.cancel()
+                    startPeriodicFlush()
+                    if (uiUpdateJob?.isActive != true) startUiUpdateLoop()
+                }
+            } else {
+                FastResumeStateStore.updateAndPersistAsync(applicationContext) { snap ->
+                    snap.copy(
+                        savedWallMs = nowMs,
+                        rideRecording = RideRecordingSnapshot()
+                    )
+                }
+                withContext(Dispatchers.Main) {
+                    if (autoStart) {
+                        startMonitoringStandby()
+                    } else {
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelf()
+                    }
+                }
+            }
+        }
     }
 
     private fun startForegroundServiceWithNotification(isStandby: Boolean = false): Boolean {
@@ -728,6 +909,7 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
             synchronized(bufferLock) {
                 trackPointBuffer.add(tp)
             }
+            lastTrackPointMs = nowMs
         }
     }
 
@@ -796,6 +978,7 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
             while (true) {
                 delay(15_000)
                 flushBuffersToDatabase()
+                persistRollingFastResumeSnapshot()
             }
         }
     }
@@ -842,8 +1025,8 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
                 absLateralG = abs(fusionEngine.currentLateralG),
                 profileCode = fusionEngine.profileType.code
             )
-            maxLeanLeft = peakLeft
-            maxLeanRight = peakRight
+            maxLeanLeft = max(maxLeanLeft, peakLeft)
+            maxLeanRight = max(maxLeanRight, peakRight)
             if (BuildConfig.IS_DVR_LAUNCHER && recordDetectorSeeded) {
                 recordDetector.evaluate(nowMs, fusionEngine.currentSpeedKmh, maxLeanLeft, maxLeanRight)?.let {
                     DvrRecordHighlightManager.onNewRecordAchieved(applicationContext, it)
@@ -895,12 +1078,12 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
         }
     }
 
-    private suspend fun flushBuffersToDatabaseLocked(forceGpxSnapshot: Boolean = false) {
+    private suspend fun drainAndInsertBuffersLocked(): Boolean {
         val pointsToInsert: List<TelemetryTrackPointEntity>
         val eventsToInsert: List<CornerEventEntity>
 
         synchronized(bufferLock) {
-            if (activeRideId == 0L) return
+            if (activeRideId == 0L) return false
             pointsToInsert = trackPointBuffer.map {
                 if (it.rideId == 0L) it.copy(rideId = activeRideId) else it
             }
@@ -918,56 +1101,161 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
         if (eventsToInsert.isNotEmpty()) {
             repository.insertCornerEvents(eventsToInsert)
         }
+        return true
+    }
+
+    private fun buildActiveRideSessionEntity(
+        endTimeEpochMs: Long,
+        nowMs: Long,
+        recordedCorners: List<CornerEventEntity>
+    ): RideSessionEntity {
+        val durationSec = ((nowMs - startTimeMs - timePausedMs) / 1000L).coerceAtLeast(0L)
+        val avgSpeed = if (durationSec > 0) {
+            (accumulatedDistanceKm / (durationSec / 3600.0)).takeIf { it.isFinite() } ?: 0.0
+        } else 0.0
+
+        val maxTurnInRate = recordedCorners.maxOfOrNull { it.maxRollRateDegPerSec }?.takeIf { it.isFinite() } ?: 0.0
+        val avgScore = if (recordedCorners.isNotEmpty()) {
+            recordedCorners.map { it.cornerScore }.average().takeIf { it.isFinite() } ?: 0.0
+        } else 0.0
+        val trailBrakingPct = if (recordedCorners.isNotEmpty()) {
+            val countWithTrailBrake = recordedCorners.count {
+                it.peakBrakingG < MotorcycleSensorFusionEngine.TRAIL_BRAKING_MAX_LONG_G &&
+                    it.apexLeanDeg > MotorcycleSensorFusionEngine.TRAIL_BRAKING_MIN_LEAN_DEG
+            }
+            ((countWithTrailBrake.toDouble() / recordedCorners.size) * 100.0).takeIf { it.isFinite() } ?: 0.0
+        } else 0.0
+        val finiteElevationGain = accumulatedElevationGainMeters.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+
+        val badge = fusionEngine.classifyRidingStyle(
+            avgG = ((maxBrakingG + maxAccelG + maxLateralG) / 3.0).takeIf { it.isFinite() } ?: 0.0,
+            maxLean = max(maxLeanLeft, maxLeanRight)
+        )
+
+        return RideSessionEntity(
+            rideId = activeRideId,
+            motorcycleId = motorcycleId,
+            startTimeEpochMs = startTimeMs,
+            endTimeEpochMs = endTimeEpochMs,
+            distanceKm = accumulatedDistanceKm.takeIf { it.isFinite() } ?: 0.0,
+            avgSpeedKmh = avgSpeed.takeIf { it.isFinite() } ?: 0.0,
+            maxSpeedKmh = maxSpeedKmh.takeIf { it.isFinite() } ?: 0.0,
+            maxLeanLeftDeg = maxLeanLeft.takeIf { it.isFinite() } ?: 0.0,
+            maxLeanRightDeg = maxLeanRight.takeIf { it.isFinite() } ?: 0.0,
+            maxLateralG = maxLateralG.takeIf { it.isFinite() } ?: 0.0,
+            maxBrakingG = maxBrakingG.takeIf { it.isFinite() } ?: 0.0,
+            maxAccelG = maxAccelG.takeIf { it.isFinite() } ?: 0.0,
+            totalCornersCount = fusionEngine.totalCorners,
+            leftCornersCount = fusionEngine.leftCorners,
+            rightCornersCount = fusionEngine.rightCorners,
+            maxTurnInRateDegPerSec = maxTurnInRate,
+            trailBrakingScorePct = trailBrakingPct,
+            avgCornerScore = avgScore,
+            elevationGainMeters = finiteElevationGain,
+            ridingStyleBadge = badge
+        )
+    }
+
+    fun buildCurrentRideRecordingSnapshot(pausedForAcc: Boolean = false): RideRecordingSnapshot {
+        val rideId = synchronized(bufferLock) { activeRideId }
+        val isRec = _state.value.isRiding && rideId != 0L
+        val gpxPath = if (rideId != 0L) {
+            java.io.File(java.io.File(filesDir, "gpx"), "ride_${rideId}.gpx").absolutePath
+        } else {
+            ""
+        }
+        val effectivePausedMs = if (isPaused && pauseStartTimeMs > 0L) {
+            timePausedMs + (System.currentTimeMillis() - pauseStartTimeMs).coerceAtLeast(0L)
+        } else {
+            timePausedMs
+        }
+        return RideRecordingSnapshot(
+            activeRideId = rideId,
+            motorcycleId = motorcycleId,
+            activeGpxPath = gpxPath,
+            isRecording = isRec,
+            pausedForAcc = pausedForAcc && isRec,
+            lastTrackPointMs = lastTrackPointMs,
+            startTimeMs = startTimeMs,
+            distanceKm = accumulatedDistanceKm.takeIf { it.isFinite() } ?: 0.0,
+            maxSpeedKmh = maxSpeedKmh.takeIf { it.isFinite() } ?: 0.0,
+            maxLeanLeftDeg = maxLeanLeft.takeIf { it.isFinite() } ?: 0.0,
+            maxLeanRightDeg = maxLeanRight.takeIf { it.isFinite() } ?: 0.0,
+            maxLateralG = maxLateralG.takeIf { it.isFinite() } ?: 0.0,
+            maxBrakingG = maxBrakingG.takeIf { it.isFinite() } ?: 0.0,
+            maxAccelG = maxAccelG.takeIf { it.isFinite() } ?: 0.0,
+            elevationGainMeters = accumulatedElevationGainMeters.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0,
+            timePausedMs = effectivePausedMs.coerceAtLeast(0L)
+        )
+    }
+
+    suspend fun flushBuffersForAccShutdown(): RideRecordingSnapshot? {
+        return flushMutex.withLock {
+            val db = MotoGeekDatabase.getDatabase(applicationContext)
+            runCatching {
+                db.openHelper.writableDatabase.query("PRAGMA synchronous = FULL").use { it.moveToFirst() }
+            }
+            if (activeRideId == 0L || !_state.value.isRiding) {
+                db.checkpointForPowerLoss()
+                return@withLock null
+            }
+            drainAndInsertBuffersLocked()
+            val nowMs = System.currentTimeMillis()
+            val recordedCorners = synchronized(bufferLock) { sessionCorners.toList() }
+            // Keep endTimeEpochMs = 0L on disk so cold boot can stitch within autoStitchWindowMin.
+            repository.updateRideSession(
+                buildActiveRideSessionEntity(
+                    endTimeEpochMs = 0L,
+                    nowMs = nowMs,
+                    recordedCorners = recordedCorners
+                )
+            )
+            lastActiveGpxSnapshotMs = nowMs
+            runCatching { writeDurableRideGpxSnapshot(activeRideId, recordedCorners) }
+            db.checkpointForPowerLoss()
+            buildCurrentRideRecordingSnapshot(pausedForAcc = true)
+        }
+    }
+
+    private fun persistRollingFastResumeSnapshot() {
+        if (!_state.value.isRiding || activeRideId == 0L) return
+        val nowMs = System.currentTimeMillis()
+        if (!crashLoopClearedForRide && startTimeMs > 0L && (nowMs - startTimeMs) > 60_000L) {
+            crashLoopClearedForRide = true
+            FastResumeStateStore.clearCrashLoopHistory(applicationContext)
+        }
+        val currentState = _state.value
+        val loc = lastLocation
+        val lat = loc?.latitude?.takeIf { GpxTelemetryCodec.isValidCoordinate(it, loc.longitude) }
+            ?: currentState.latitude.takeIf { GpxTelemetryCodec.isValidCoordinate(it, currentState.longitude) }
+        val lon = loc?.longitude?.takeIf { GpxTelemetryCodec.isValidCoordinate(loc.latitude, it) }
+            ?: currentState.longitude.takeIf { GpxTelemetryCodec.isValidCoordinate(currentState.latitude, it) }
+        val bearing = currentState.bearingDeg.takeIf { it.isFinite() } ?: 0.0
+        val rideSnapshot = buildCurrentRideRecordingSnapshot(pausedForAcc = false)
+        FastResumeStateStore.updateAndPersistAsync(applicationContext) { snap ->
+            snap.copy(
+                savedWallMs = nowMs,
+                cleanShutdown = false,
+                lastLat = lat ?: snap.lastLat,
+                lastLon = lon ?: snap.lastLon,
+                lastBearing = bearing,
+                rideRecording = rideSnapshot
+            )
+        }
+    }
+
+    private suspend fun flushBuffersToDatabaseLocked(forceGpxSnapshot: Boolean = false) {
+        if (!drainAndInsertBuffersLocked()) return
 
         // Periodically persist the active RideSessionEntity summary so forced process kills never leave ghost rides
         if (activeRideId != 0L && _state.value.isRiding) {
             val now = System.currentTimeMillis()
-            val durationSec = ((now - startTimeMs - timePausedMs) / 1000L).coerceAtLeast(0L)
-            val avgSpeed = if (durationSec > 0) {
-                (accumulatedDistanceKm / (durationSec / 3600.0)).takeIf { it.isFinite() } ?: 0.0
-            } else 0.0
-
             val recordedCorners = synchronized(bufferLock) { sessionCorners.toList() }
-            val maxTurnInRate = recordedCorners.maxOfOrNull { it.maxRollRateDegPerSec }?.takeIf { it.isFinite() } ?: 0.0
-            val avgScore = if (recordedCorners.isNotEmpty()) {
-                recordedCorners.map { it.cornerScore }.average().takeIf { it.isFinite() } ?: 0.0
-            } else 0.0
-            val trailBrakingPct = if (recordedCorners.isNotEmpty()) {
-                val countWithTrailBrake = recordedCorners.count {
-                    it.peakBrakingG < MotorcycleSensorFusionEngine.TRAIL_BRAKING_MAX_LONG_G &&
-                        it.apexLeanDeg > MotorcycleSensorFusionEngine.TRAIL_BRAKING_MIN_LEAN_DEG
-                }
-                ((countWithTrailBrake.toDouble() / recordedCorners.size) * 100.0).takeIf { it.isFinite() } ?: 0.0
-            } else 0.0
-            val finiteElevationGain = accumulatedElevationGainMeters.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
-
-            val badge = fusionEngine.classifyRidingStyle(
-                avgG = ((maxBrakingG + maxAccelG + maxLateralG) / 3.0).takeIf { it.isFinite() } ?: 0.0,
-                maxLean = max(maxLeanLeft, maxLeanRight)
-            )
-
             repository.updateRideSession(
-                RideSessionEntity(
-                    rideId = activeRideId,
-                    motorcycleId = motorcycleId,
-                    startTimeEpochMs = startTimeMs,
+                buildActiveRideSessionEntity(
                     endTimeEpochMs = now,
-                    distanceKm = accumulatedDistanceKm.takeIf { it.isFinite() } ?: 0.0,
-                    avgSpeedKmh = avgSpeed.takeIf { it.isFinite() } ?: 0.0,
-                    maxSpeedKmh = maxSpeedKmh.takeIf { it.isFinite() } ?: 0.0,
-                    maxLeanLeftDeg = maxLeanLeft.takeIf { it.isFinite() } ?: 0.0,
-                    maxLeanRightDeg = maxLeanRight.takeIf { it.isFinite() } ?: 0.0,
-                    maxLateralG = maxLateralG.takeIf { it.isFinite() } ?: 0.0,
-                    maxBrakingG = maxBrakingG.takeIf { it.isFinite() } ?: 0.0,
-                    maxAccelG = maxAccelG.takeIf { it.isFinite() } ?: 0.0,
-                    totalCornersCount = fusionEngine.totalCorners,
-                    leftCornersCount = fusionEngine.leftCorners,
-                    rightCornersCount = fusionEngine.rightCorners,
-                    maxTurnInRateDegPerSec = maxTurnInRate,
-                    trailBrakingScorePct = trailBrakingPct,
-                    avgCornerScore = avgScore,
-                    elevationGainMeters = finiteElevationGain,
-                    ridingStyleBadge = badge
+                    nowMs = now,
+                    recordedCorners = recordedCorners
                 )
             )
 
@@ -1085,6 +1373,8 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
                     "com.zqc.action.acc_disconnect",
                     "acc_disconnect",
                     "com.zqc.action.system_sleep",
+                    "zqc.action.prepare.shutdown",
+                    "zqc.action.prepare.system.sleep",
                     Intent.ACTION_SHUTDOWN -> {
                         handleEmergencyFlush(goAsync())
                     }
@@ -1096,6 +1386,8 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
             addAction("com.zqc.action.acc_disconnect")
             addAction("acc_disconnect")
             addAction("com.zqc.action.system_sleep")
+            addAction("zqc.action.prepare.shutdown")
+            addAction("zqc.action.prepare.system.sleep")
             addAction(Intent.ACTION_SHUTDOWN)
         }
         ContextCompat.registerReceiver(
@@ -1124,10 +1416,10 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
     private fun handleEmergencyFlush(pendingResult: BroadcastReceiver.PendingResult? = null) {
         lifecycleScope.launch(Dispatchers.IO) {
             try {
-                flushMutex.withLock {
-                    flushBuffersToDatabaseLocked(forceGpxSnapshot = true)
-                    MotoGeekDatabase.getDatabase(applicationContext).checkpointForPowerLoss()
-                }
+                ShutdownFlushCoordinator.executeUrgentFlush(
+                    context = applicationContext,
+                    onFlushDatabaseAndGpx = { flushBuffersForAccShutdown() }
+                )
             } catch (_: Exception) {
             } finally {
                 pendingResult?.finish()
@@ -1231,7 +1523,15 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
                 accumulatedDistanceKm = 0.0
                 timePausedMs = 0L
                 isPaused = false
+                lastTrackPointMs = 0L
+                crashLoopClearedForRide = false
                 _state.update { it.copy(isRiding = false) }
+                FastResumeStateStore.updateAndPersistAsync(applicationContext) { snap ->
+                    snap.copy(
+                        savedWallMs = System.currentTimeMillis(),
+                        rideRecording = RideRecordingSnapshot()
+                    )
+                }
                 releaseWakeLockSafely()
                 if (autoStopped && cachedAutoStartAbove5Kmh) {
                     kotlinx.coroutines.withContext(Dispatchers.Main) {
@@ -1326,7 +1626,15 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
                 )
             )
 
+            lastTrackPointMs = 0L
+            crashLoopClearedForRide = false
             _state.update { it.copy(isRiding = false) }
+            FastResumeStateStore.updateAndPersistAsync(applicationContext) { snap ->
+                snap.copy(
+                    savedWallMs = System.currentTimeMillis(),
+                    rideRecording = RideRecordingSnapshot()
+                )
+            }
 
             releaseWakeLockSafely()
 
@@ -1521,18 +1829,37 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
             _state.update { it.copy(peakLeanLeftDeg = 0.0, peakLeanRightDeg = 0.0, peakRollRateDegPerSec = 0.0) }
         }
 
+        fun recordExternalForegroundLaunch(context: Context, packageName: String) {
+            val pkg = packageName.trim()
+            if (pkg.isEmpty()) return
+            val nowMs = System.currentTimeMillis()
+            MotoKeyAccessibilityService.lastForegroundPackage = pkg
+            MotoKeyAccessibilityService.lastForegroundTimestampMs = nowMs
+            if (pkg == "com.google.android.apps.maps") {
+                FastResumeStateStore.updateAndPersistAsync(context.applicationContext) { snap ->
+                    snap.copy(
+                        savedWallMs = nowMs,
+                        activeUiSurface = ActiveUiSurface.GOOGLE_MAPS
+                    )
+                }
+            }
+        }
+
         const val ACTION_RESET_PEAKS = "ACTION_RESET_PEAKS"
         const val ACTION_START_MONITORING = "ACTION_START_MONITORING"
         const val ACTION_STOP_MONITORING = "ACTION_STOP_MONITORING"
         const val ACTION_CALIBRATE_ZERO = "ACTION_CALIBRATE_ZERO"
         const val ACTION_SYNC_PREFS = "ACTION_SYNC_PREFS"
         const val ACTION_START_RIDE = "ACTION_START_RIDE"
+        const val ACTION_STITCH_OR_RESUME_RIDE = "ACTION_STITCH_OR_RESUME_RIDE"
         const val ACTION_PAUSE_RIDE = "ACTION_PAUSE_RIDE"
         const val ACTION_RESUME_RIDE = "ACTION_RESUME_RIDE"
         const val ACTION_STOP_RIDE = "ACTION_STOP_RIDE"
         const val ACTION_DISMISS_CRASH = "ACTION_DISMISS_CRASH"
         const val ACTION_EMERGENCY_FLUSH = "com.motogeek.telemetry.ACTION_EMERGENCY_FLUSH"
         const val EXTRA_MOTORCYCLE_ID = "EXTRA_MOTORCYCLE_ID"
+        const val EXTRA_RESUME_RIDE_ID = "EXTRA_RESUME_RIDE_ID"
+        const val EXTRA_AUTO_START_IF_NONE = "EXTRA_AUTO_START_IF_NONE"
 
         const val AUTO_START_SPEED_THRESHOLD_KMH = 20.0
         const val AUTO_STOP_SPEED_THRESHOLD_KMH = 5.0

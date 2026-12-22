@@ -14,6 +14,7 @@ import android.hardware.SensorManager
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.util.Log
 import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -67,11 +68,23 @@ import androidx.navigation.navArgument
 import com.motogeek.telemetry.domain.navigation.NavAudioFocusPolicy
 import com.motogeek.telemetry.domain.onboarding.TutorialStage
 import com.motogeek.telemetry.domain.sync.DriveSyncScheduler
+import com.motogeek.telemetry.launcher.ActiveNavEngine
+import com.motogeek.telemetry.launcher.ActiveUiSurface
 import com.motogeek.telemetry.launcher.AmbientLightHysteresis
+import com.motogeek.telemetry.launcher.BootNavAction
+import com.motogeek.telemetry.launcher.BootResumeDecision
+import com.motogeek.telemetry.launcher.BootResumeOrchestrator
+import com.motogeek.telemetry.launcher.BootRideAction
 import com.motogeek.telemetry.launcher.DvrBrightnessPolicy
 import com.motogeek.telemetry.launcher.DvrBrightnessPreset
 import com.motogeek.telemetry.launcher.DvrMapThemeMode
 import com.motogeek.telemetry.launcher.DvrWifiPitStopScheduler
+import com.motogeek.telemetry.launcher.FastResumeSnapshot
+import com.motogeek.telemetry.launcher.FastResumeStateStore
+import com.motogeek.telemetry.launcher.GoogleMapsNavLauncher
+import com.motogeek.telemetry.launcher.GoogleMapsNavSnapshot
+import com.motogeek.telemetry.launcher.HelmetMediaAutoResumer
+import com.motogeek.telemetry.launcher.LauncherModeManager
 import com.motogeek.telemetry.launcher.MapDayNightSchmittTrigger
 import com.motogeek.telemetry.launcher.MotoKeyAccessibilityService
 import com.motogeek.telemetry.launcher.MotoMediaNotificationListener
@@ -80,6 +93,7 @@ import com.motogeek.telemetry.launcher.OemTelemetryState
 import com.motogeek.telemetry.launcher.PowerLossRecoveryManager
 import com.motogeek.telemetry.launcher.ThermalTier
 import com.motogeek.telemetry.launcher.VStromSystemWallpaperHelper
+import com.motogeek.telemetry.launcher.ui.BootResumeOverlay
 import com.motogeek.telemetry.launcher.ui.MotoDvrCockpitScreen
 import com.motogeek.telemetry.service.OrientationLockMode
 import com.motogeek.telemetry.service.TelemetryForegroundService
@@ -89,9 +103,11 @@ import com.motogeek.telemetry.ui.components.MaintenanceHistoryReviewDialog
 import com.motogeek.telemetry.ui.components.MapCameraCommand
 import com.motogeek.telemetry.worker.AutoWifiOfflineSyncScheduler
 import com.motogeek.telemetry.ui.theme.AppLang
+import com.motogeek.telemetry.ui.theme.BikeTypeThemeResolver
 import com.motogeek.telemetry.ui.theme.CarbonObsidianBg
 import com.motogeek.telemetry.ui.theme.CrimsonHeaderRed
 import com.motogeek.telemetry.ui.theme.LocalAppLang
+import com.motogeek.telemetry.ui.theme.LocalMotoTheme
 import com.motogeek.telemetry.ui.theme.MotoGeekTelemetryTheme
 import com.motogeek.telemetry.ui.theme.RacingAmberPrimary
 import com.motogeek.telemetry.ui.theme.TelemetryIceCyan
@@ -101,17 +117,28 @@ import com.motogeek.telemetry.ui.theme.tr
 import com.motogeek.telemetry.ui.theme.trRes
 import com.motogeek.telemetry.service.TelemetryPreferences
 import com.motogeek.telemetry.ui.components.MotoGeekDrawerSheet
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : ComponentActivity() {
 
     private val viewModel: MainViewModel by viewModels()
 
     private var oemSystemBridge: OemSystemBridge? = null
+    private var helmetMediaAutoResumer: HelmetMediaAutoResumer? = null
+    private val firstMapFrameDeferred = CompletableDeferred<Unit>()
+    private val fullyDrawnReported = AtomicBoolean(false)
+    private val googleMapsPromptState = mutableStateOf<GoogleMapsNavSnapshot?>(null)
     private val handlebarCameraCommand = mutableStateOf<MapCameraCommand?>(null)
+    private val pendingOpenRouteState = mutableStateOf<String?>(null)
+    private val isLauncherModeState = mutableStateOf(BuildConfig.IS_DVR_LAUNCHER)
     private var handlebarReceiverRegistered = false
     private val handlebarKeyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -180,7 +207,39 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
+        refreshLauncherModeState(intent)
+        if (isLauncherModeState.value) {
+            registerHandlebarKeyReceiverIfNeeded()
+        }
         handleLaunchIntent(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshLauncherModeState(intent)
+        if (isLauncherModeState.value) {
+            registerHandlebarKeyReceiverIfNeeded()
+        }
+    }
+
+    private fun refreshLauncherModeState(launchIntent: Intent? = intent) {
+        isLauncherModeState.value = LauncherModeManager.isLauncherUiActive(
+            isDvrFlavor = BuildConfig.IS_DVR_LAUNCHER,
+            isDefaultHome = LauncherModeManager.isDefaultHomeApp(this),
+            launchedAsHomeIntent = LauncherModeManager.isLaunchedAsHomeIntent(launchIntent)
+        )
+    }
+
+    private fun registerHandlebarKeyReceiverIfNeeded() {
+        if (handlebarReceiverRegistered) return
+        ContextCompat.registerReceiver(
+            this,
+            handlebarKeyReceiver,
+            IntentFilter(MotoKeyAccessibilityService.ACTION_HANDLEBAR_KEY),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+        handlebarReceiverRegistered = true
     }
 
     private fun handleLaunchIntent(intent: Intent?) {
@@ -188,13 +247,27 @@ class MainActivity : ComponentActivity() {
         if (!startBikeId.isNullOrBlank()) {
             startRideService(startBikeId)
         }
+        val openRoute = intent?.getStringExtra(EXTRA_OPEN_ROUTE)?.trim()?.takeIf { it.isNotEmpty() }
+        val snoozeBikeId = intent?.getStringExtra(EXTRA_SNOOZE_BIKE_ID)?.trim()?.takeIf { it.isNotEmpty() }
+        val snoozeTaskId = intent?.getStringExtra(EXTRA_SNOOZE_TASK_ID)?.trim()?.takeIf { it.isNotEmpty() }
+        if (!snoozeBikeId.isNullOrBlank()) {
+            viewModel.selectActiveMotorcycle(snoozeBikeId)
+        }
+        if (!snoozeBikeId.isNullOrBlank() && !snoozeTaskId.isNullOrBlank()) {
+            viewModel.setPendingSnoozeTaskTarget(snoozeBikeId, snoozeTaskId)
+            pendingOpenRouteState.value = openRoute ?: "maintenance"
+        } else if (!openRoute.isNullOrBlank()) {
+            pendingOpenRouteState.value = openRoute
+        }
     }
 
     private val requestPermissionsLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { permissions ->
-        val granted = permissions.values.all { it }
-        if (granted) {
+        val hasLocation = permissions[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            permissions[Manifest.permission.ACCESS_COARSE_LOCATION] == true ||
+            permissions.values.all { it }
+        if (hasLocation) {
             checkAndStartMonitoring()
         }
     }
@@ -204,17 +277,11 @@ class MainActivity : ComponentActivity() {
         viewModel.googleAuthManager.refreshAccount()
         com.motogeek.telemetry.domain.sync.DriveSyncScheduler.enqueue(this)
         com.motogeek.telemetry.domain.sync.DriveSyncScheduler.schedulePeriodic(this)
-        if (BuildConfig.IS_DVR_LAUNCHER) {
+        if (BuildConfig.IS_DVR_LAUNCHER && LauncherModeManager.hasOemDvrCamera(this)) {
             oemSystemBridge?.start()
-            if (!handlebarReceiverRegistered) {
-                ContextCompat.registerReceiver(
-                    this,
-                    handlebarKeyReceiver,
-                    IntentFilter(MotoKeyAccessibilityService.ACTION_HANDLEBAR_KEY),
-                    ContextCompat.RECEIVER_NOT_EXPORTED
-                )
-                handlebarReceiverRegistered = true
-            }
+        }
+        if (isLauncherModeState.value || BuildConfig.IS_DVR_LAUNCHER) {
+            registerHandlebarKeyReceiverIfNeeded()
         }
         if (BuildConfig.DEBUG && !debugFreezeReceiverRegistered) {
             ContextCompat.registerReceiver(
@@ -232,66 +299,153 @@ class MainActivity : ComponentActivity() {
             runCatching { unregisterReceiver(debugFreezeUiReceiver) }
             debugFreezeReceiverRegistered = false
         }
-        if (BuildConfig.IS_DVR_LAUNCHER) {
+        if (BuildConfig.IS_DVR_LAUNCHER && LauncherModeManager.hasOemDvrCamera(this)) {
             oemSystemBridge?.stop()
-            if (handlebarReceiverRegistered) {
-                runCatching { unregisterReceiver(handlebarKeyReceiver) }
-                handlebarReceiverRegistered = false
-            }
+        }
+        if (handlebarReceiverRegistered) {
+            runCatching { unregisterReceiver(handlebarKeyReceiver) }
+            handlebarReceiverRegistered = false
         }
         viewModel.navigationController.persistStateImmediately()
         super.onStop()
     }
 
+    override fun onDestroy() {
+        helmetMediaAutoResumer?.destroy()
+        helmetMediaAutoResumer = null
+        super.onDestroy()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
+        refreshLauncherModeState(intent)
 
+        val bootSnapshot: FastResumeSnapshot?
         if (BuildConfig.IS_DVR_LAUNCHER) {
+            val prefs = TelemetryPreferences(applicationContext)
+            if (!prefs.hasChosenInitialLanguage) {
+                val resolvedLang = if (prefs.appLanguageCode != "en") {
+                    AppLang.fromCode(prefs.appLanguageCode)
+                } else {
+                    AppLang.defaultForSystemLocale()
+                }
+                viewModel.confirmInitialLanguage(resolvedLang)
+            }
+
+            val nowMs = System.currentTimeMillis()
+            val loadedSnapshot = FastResumeStateStore.getSnapshotSync(applicationContext)
+            val crashLoopBlocked = FastResumeStateStore.isCrashLoopBlocked(applicationContext, nowMs)
+            val decision = BootResumeOrchestrator.decideBootResume(
+                snapshot = loadedSnapshot,
+                nowMs = nowMs,
+                currentLat = prefs.lastKnownGpsLat.takeIf { it.isFinite() },
+                currentLon = prefs.lastKnownGpsLon.takeIf { it.isFinite() },
+                autoStitchWindowMin = prefs.dvrAutoStitchWindowMin,
+                autoResumeEnabled = prefs.dvrAutoResumeEnabled,
+                crashLoopBlocked = crashLoopBlocked
+            )
+            bootSnapshot = loadedSnapshot
+            if (decision.navAction == BootNavAction.PROMPT_RESUME_GOOGLE_MAPS && !crashLoopBlocked) {
+                googleMapsPromptState.value = decision.googleMapsNav ?: GoogleMapsNavSnapshot()
+            }
+
             NavAudioFocusPolicy.isAudiobookPlayingProvider = {
                 MotoMediaNotificationListener.isAudiobookPlaying()
             }
-            oemSystemBridge = OemSystemBridge(
-                context = applicationContext,
-                ioScope = lifecycleScope,
-                onEmergencyFlushRequested = {
-                    runCatching {
-                        startService(
-                            Intent(this@MainActivity, TelemetryForegroundService::class.java).apply {
-                                action = TelemetryForegroundService.ACTION_EMERGENCY_FLUSH
-                            }
-                        )
+            oemSystemBridge = if (LauncherModeManager.hasOemDvrCamera(applicationContext)) {
+                OemSystemBridge(
+                    context = applicationContext,
+                    ioScope = lifecycleScope,
+                    onEmergencyFlushRequested = {
+                        runCatching {
+                            startService(
+                                Intent(this@MainActivity, TelemetryForegroundService::class.java).apply {
+                                    action = TelemetryForegroundService.ACTION_EMERGENCY_FLUSH
+                                }
+                            )
+                        }
+                    }
+                )
+            } else {
+                null
+            }
+
+            // Map-first startup gating: wait for first rendered map frame (or 2.5 s fallback)
+            // before launching TelemetryForegroundService, DB/nav recovery, and deferred tasks.
+            lifecycleScope.launch(Dispatchers.IO) {
+                withTimeoutOrNull(2_500L) { firstMapFrameDeferred.await() }
+
+                startDvrBootTelemetryService(loadedSnapshot, decision, prefs)
+                val preserveId = decision.stitchRideId.takeIf {
+                    decision.rideAction == BootRideAction.STITCH_EXISTING && it > 0L
+                }
+                PowerLossRecoveryManager.recoverAfterColdBoot(applicationContext, preserveRideId = preserveId)
+                viewModel.navigationController.restoreFromDatabaseIfActive()
+
+                if (decision.shouldResumeMedia) {
+                    launch {
+                        delay(3_000L)
+                        val resumer = HelmetMediaAutoResumer(applicationContext)
+                        helmetMediaAutoResumer = resumer
+                        resumer.start()
                     }
                 }
-            )
-            lifecycleScope.launch(Dispatchers.IO) {
-                PowerLossRecoveryManager.recoverAfterColdBoot(applicationContext)
-                VStromSystemWallpaperHelper.applySystemWallpaperOnce(applicationContext)
-                kotlinx.coroutines.delay(10_000L)
-                DvrWifiPitStopScheduler.schedulePeriodic(applicationContext)
-                AutoWifiOfflineSyncScheduler.schedulePeriodic(applicationContext)
+                launch {
+                    delay(4_000L)
+                    viewModel.bleTelemetryManager.startObd2AutoConnect()
+                }
+                launch {
+                    delay(18_000L)
+                    if (!TelemetryForegroundService.state.value.isRiding) {
+                        runCatching {
+                            val purged = viewModel.repository.purgeZeroAvgSpeedRides(File(filesDir, "gpx"))
+                            if (purged > 0) {
+                                DriveSyncScheduler.enqueue(applicationContext)
+                            }
+                        }
+                    }
+                }
+                launch {
+                    delay(25_000L)
+                    DvrWifiPitStopScheduler.schedulePeriodic(applicationContext)
+                    AutoWifiOfflineSyncScheduler.schedulePeriodic(applicationContext)
+                }
+                launch {
+                    delay(45_000L)
+                    VStromSystemWallpaperHelper.rotateWallpaperSafely(
+                        context = applicationContext,
+                        socTempC = oemSystemBridge?.state?.value?.socTempC
+                    )
+                }
             }
+        } else {
+            bootSnapshot = null
         }
 
         requestRequiredPermissions()
-        checkAndStartMonitoring()
+        if (!BuildConfig.IS_DVR_LAUNCHER) {
+            checkAndStartMonitoring()
+        }
         handleLaunchIntent(intent)
 
-        lifecycleScope.launch(Dispatchers.IO) {
-            kotlinx.coroutines.delay(3_000L)
-            if (!TelemetryForegroundService.state.value.isRiding) {
-                runCatching {
-                    val purged = viewModel.repository.purgeZeroAvgSpeedRides(File(filesDir, "gpx"))
-                    if (purged > 0) {
-                        DriveSyncScheduler.enqueue(applicationContext)
+        if (!BuildConfig.IS_DVR_LAUNCHER) {
+            lifecycleScope.launch(Dispatchers.IO) {
+                delay(3_000L)
+                if (!TelemetryForegroundService.state.value.isRiding) {
+                    runCatching {
+                        val purged = viewModel.repository.purgeZeroAvgSpeedRides(File(filesDir, "gpx"))
+                        if (purged > 0) {
+                            DriveSyncScheduler.enqueue(applicationContext)
+                        }
                     }
                 }
             }
-        }
 
-        lifecycleScope.launch(Dispatchers.IO) {
-            kotlinx.coroutines.delay(4_500L)
-            viewModel.bleTelemetryManager.startObd2AutoConnect()
+            lifecycleScope.launch(Dispatchers.IO) {
+                delay(4_500L)
+                viewModel.bleTelemetryManager.startObd2AutoConnect()
+            }
         }
 
         setContent {
@@ -416,82 +570,144 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+            val activeBike by viewModel.activeMotorcycle.collectAsState()
+            val activeMotoThemeType = remember(settings.appBikeThemeOverride, activeBike) {
+                BikeTypeThemeResolver.resolveForOverrideOrBike(settings.appBikeThemeOverride, activeBike)
+            }
             CompositionLocalProvider(LocalAppLang provides appLang) {
-                MotoGeekTelemetryTheme {
+                MotoGeekTelemetryTheme(motoThemeType = activeMotoThemeType) {
+                    val motoTheme = LocalMotoTheme.current
                     com.motogeek.telemetry.ui.components.DriveSyncAuthorizationPrompt()
                     val navController = rememberNavController()
                     val needsInitialLanguageChoice by viewModel.needsInitialLanguageChoice.collectAsState()
                     val showOnboarding by viewModel.showOnboarding.collectAsState()
                     val tutorialDraft by viewModel.tutorialDraft.collectAsState()
                     val tutorialStatusMessage by viewModel.tutorialStatusMessage.collectAsState()
-                    val activeBike by viewModel.activeMotorcycle.collectAsState(initial = null)
                     val allBikes by viewModel.repository.getAllMotorcycles().collectAsState(initial = emptyList())
                     val activeNavState by viewModel.navigationController.state.collectAsState()
                     var didAutoRestoreNavScreen by remember { mutableStateOf(false) }
 
                     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
                     val scope = rememberCoroutineScope()
+                    val activeGoogleMapsPrompt by googleMapsPromptState
+                    var googleMapsCountdownSec by remember(activeGoogleMapsPrompt) { mutableIntStateOf(3) }
 
-                    if (needsInitialLanguageChoice) {
-                        InitialLanguagePickerDialog(
-                            onConfirm = { lang -> viewModel.confirmInitialLanguage(lang) }
-                        )
-                    } else if (showOnboarding) {
-                        AlertDialog(
-                            onDismissRequest = { viewModel.dismissOnboarding() },
-                            title = {
-                                Text(
-                                    tr(
-                                        "Welcome to KurveCounter",
-                                        "Vitajte v KurveCounter",
-                                        "ยินดีต้อนรับสู่ KurveCounter"
-                                    )
-                                )
-                            },
-                            text = {
-                                Text(
-                                    tr(
-                                        "We have seeded your garage with a Universal Motorcycle Template.\n\nGo to the Vehicle tab to edit your bike details, apply one of the 6 Built-In Templates, or paste a custom JSON schedule.",
-                                        "Vašu garáž sme predvyplnili univerzálnou šablónou motocykla.\n\nPrejdite na kartu Vozidlo, kde môžete upraviť údaje o motorke, použiť jednu zo 6 vstavaných šablón alebo vložiť vlastný JSON servisný plán.",
-                                        "เราได้เตรียมเทมเพลตรถจักรยานยนต์มาตรฐานไว้ในโรงรถของคุณแล้ว\n\nไปที่แท็บ ยานพาหนะ เพื่อแก้ไขข้อมูลรถ ใช้หนึ่งใน 6 เทมเพลตสำเร็จรูป หรือวางตารางบำรุงรักษา JSON ของคุณเอง"
-                                    )
-                                )
-                            },
-                            confirmButton = {
-                                Button(
-                                    onClick = {
-                                        viewModel.dismissOnboarding()
-                                        viewModel.startNewBikeTutorial()
-                                    }
-                                ) {
+                    LaunchedEffect(activeGoogleMapsPrompt) {
+                        val target = activeGoogleMapsPrompt ?: return@LaunchedEffect
+                        googleMapsCountdownSec = 3
+                        while (googleMapsCountdownSec > 0 && googleMapsPromptState.value != null) {
+                            delay(1_000L)
+                            if (googleMapsPromptState.value == null) return@LaunchedEffect
+                            googleMapsCountdownSec -= 1
+                        }
+                        if (googleMapsPromptState.value != null) {
+                            launchGoogleMapsAutoResume(target)
+                        }
+                    }
+
+                    if (!BuildConfig.IS_DVR_LAUNCHER) {
+                        if (needsInitialLanguageChoice) {
+                            InitialLanguagePickerDialog(
+                                onConfirm = { lang -> viewModel.confirmInitialLanguage(lang) }
+                            )
+                        } else if (showOnboarding) {
+                            AlertDialog(
+                                onDismissRequest = { viewModel.dismissOnboarding() },
+                                title = {
                                     Text(
                                         tr(
-                                            "Set Up My Motorcycle",
-                                            "Nastaviť môj motocykel",
-                                            "ตั้งค่ารถจักรยานยนต์ของฉัน"
+                                            "Welcome to KurveCounter",
+                                            "Vitajte v KurveCounter",
+                                            "ยินดีต้อนรับสู่ KurveCounter"
                                         )
                                     )
+                                },
+                                text = {
+                                    Text(
+                                        tr(
+                                            "We have seeded your garage with a Universal Motorcycle Template.\n\nGo to the Vehicle tab to edit your bike details, apply one of the 6 Built-In Templates, or paste a custom JSON schedule.",
+                                            "Vašu garáž sme predvyplnili univerzálnou šablónou motocykla.\n\nPrejdite na kartu Vozidlo, kde môžete upraviť údaje o motorke, použiť jednu zo 6 vstavaných šablón alebo vložiť vlastný JSON servisný plán.",
+                                            "เราได้เตรียมเทมเพลตรถจักรยานยนต์มาตรฐานไว้ในโรงรถของคุณแล้ว\n\nไปที่แท็บ ยานพาหนะ เพื่อแก้ไขข้อมูลรถ ใช้หนึ่งใน 6 เทมเพลตสำเร็จรูป หรือวางตารางบำรุงรักษา JSON ของคุณเอง"
+                                        )
+                                    )
+                                },
+                                confirmButton = {
+                                    Button(
+                                        onClick = {
+                                            viewModel.dismissOnboarding()
+                                            viewModel.startNewBikeTutorial()
+                                        }
+                                    ) {
+                                        Text(
+                                            tr(
+                                                "Set Up My Motorcycle",
+                                                "Nastaviť môj motocykel",
+                                                "ตั้งค่ารถจักรยานยนต์ของฉัน"
+                                            )
+                                        )
+                                    }
+                                },
+                                dismissButton = {
+                                    TextButton(onClick = { viewModel.dismissOnboarding() }) {
+                                        Text(tr("Let's Ride!", "Poďme jazdiť!", "ออกไปขี่กันเลย!"))
+                                    }
                                 }
-                            },
-                            dismissButton = {
-                                TextButton(onClick = { viewModel.dismissOnboarding() }) {
-                                    Text(tr("Let's Ride!", "Poďme jazdiť!", "ออกไปขี่กันเลย!"))
+                            )
+                        }
+                    } else {
+                        LaunchedEffect(needsInitialLanguageChoice, showOnboarding) {
+                            if (needsInitialLanguageChoice) {
+                                val p = TelemetryPreferences(applicationContext)
+                                val lang = if (p.appLanguageCode != "en") {
+                                    AppLang.fromCode(p.appLanguageCode)
+                                } else {
+                                    AppLang.defaultForSystemLocale()
                                 }
+                                viewModel.confirmInitialLanguage(lang)
                             }
-                        )
+                            if (showOnboarding) {
+                                viewModel.dismissOnboarding()
+                            }
+                        }
                     }
 
                     val activeTutorialDraft = tutorialDraft
+                    val isLauncherMode by isLauncherModeState
+                    val pendingOpenRoute by pendingOpenRouteState
                     val navBackStackEntry by navController.currentBackStackEntryAsState()
                     val currentRoute = navBackStackEntry?.destination?.route
-                    val homeRoute = if (BuildConfig.IS_DVR_LAUNCHER) "launcher_home" else "home"
+                    val homeRoute = if (isLauncherMode) "launcher_home" else "home"
                     val isLauncherHome = currentRoute == "launcher_home" ||
-                        (BuildConfig.IS_DVR_LAUNCHER && currentRoute == null)
-                    val isDvrCockpit = BuildConfig.IS_DVR_LAUNCHER && currentRoute == "cockpit"
+                        (isLauncherMode && currentRoute == null)
+                    val isDvrCockpit = isLauncherMode && currentRoute == "cockpit"
+
+                    LaunchedEffect(pendingOpenRoute, currentRoute) {
+                        val targetRoute = pendingOpenRoute ?: return@LaunchedEffect
+                        if (currentRoute == null) return@LaunchedEffect
+                        if (currentRoute != targetRoute) {
+                            navController.navigate(targetRoute) {
+                                popUpTo(navController.graph.findStartDestination().id) {
+                                    saveState = true
+                                }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        }
+                        pendingOpenRouteState.value = null
+                    }
+
+                    LaunchedEffect(isLauncherMode, currentRoute) {
+                        if (isLauncherMode && currentRoute == "home") {
+                            navController.navigate("launcher_home") {
+                                popUpTo("home") { inclusive = true }
+                                launchSingleTop = true
+                            }
+                        }
+                    }
 
                     LaunchedEffect(activeNavState.isNavigating, currentRoute) {
                         if (currentRoute == null) return@LaunchedEffect
-                        if (activeNavState.isNavigating && !didAutoRestoreNavScreen) {
+                        if (!BuildConfig.IS_DVR_LAUNCHER && activeNavState.isNavigating && !didAutoRestoreNavScreen) {
                             didAutoRestoreNavScreen = true
                             if (currentRoute != "map") {
                                 navController.navigate("map") {
@@ -528,7 +744,7 @@ class MainActivity : ComponentActivity() {
                                 currentRoute = currentRoute,
                                 onNavigate = { route ->
                                     scope.launch { drawerState.close() }
-                                    val targetRoute = if (BuildConfig.IS_DVR_LAUNCHER && route == "home") "launcher_home" else route
+                                    val targetRoute = if (isLauncherMode && route == "home") "launcher_home" else route
                                     navController.navigate(targetRoute) {
                                         popUpTo(navController.graph.findStartDestination().id) {
                                             saveState = true
@@ -549,7 +765,7 @@ class MainActivity : ComponentActivity() {
                                             Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                                                 Text(
                                                     text = "KURVE",
-                                                    color = com.motogeek.telemetry.ui.theme.RacingAmberPrimary,
+                                                    color = motoTheme.primary,
                                                     fontWeight = androidx.compose.ui.text.font.FontWeight.Black,
                                                     fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
                                                     letterSpacing = 1.sp
@@ -560,7 +776,7 @@ class MainActivity : ComponentActivity() {
                                                 }
                                                 Text(
                                                     text = subTitle,
-                                                    color = Color.White,
+                                                    color = motoTheme.textPrimary,
                                                     fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
                                                     fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
                                                     letterSpacing = 1.sp
@@ -583,7 +799,7 @@ class MainActivity : ComponentActivity() {
                                                     Icon(
                                                         Icons.AutoMirrored.Filled.ArrowBack,
                                                         contentDescription = tr("Back", "Späť", "ย้อนกลับ"),
-                                                        tint = com.motogeek.telemetry.ui.theme.RacingAmberPrimary
+                                                        tint = motoTheme.primary
                                                     )
                                                 }
                                             } else {
@@ -591,7 +807,7 @@ class MainActivity : ComponentActivity() {
                                                     Icon(
                                                         Icons.Filled.Menu,
                                                         contentDescription = tr("Menu", "Menu", "เมนู"),
-                                                        tint = com.motogeek.telemetry.ui.theme.RacingAmberPrimary
+                                                        tint = motoTheme.primary
                                                     )
                                                 }
                                             }
@@ -600,7 +816,7 @@ class MainActivity : ComponentActivity() {
                                             TextButton(onClick = { viewModel.toggleAppLanguage() }) {
                                                 Text(
                                                     text = "${appLang.flagEmoji} ${appLang.shortLabel}",
-                                                    color = com.motogeek.telemetry.ui.theme.TelemetryIceCyan,
+                                                    color = motoTheme.secondary,
                                                     fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
                                                     fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
                                                     fontSize = 12.sp
@@ -608,13 +824,13 @@ class MainActivity : ComponentActivity() {
                                             }
                                         },
                                         colors = TopAppBarDefaults.topAppBarColors(
-                                            containerColor = com.motogeek.telemetry.ui.theme.CarbonObsidianBg
+                                            containerColor = motoTheme.background
                                         )
                                     )
                                 }
                             },
                             bottomBar = {
-                                val hideBottomBar = BuildConfig.IS_DVR_LAUNCHER ||
+                                val hideBottomBar = isLauncherMode ||
                                     isLauncherHome ||
                                     isDvrCockpit ||
                                     (currentRoute == "map" && activeNavState.isNavigating)
@@ -627,8 +843,8 @@ class MainActivity : ComponentActivity() {
                                         Triple("bike_info", trRes(R.string.nav_vehicle), Icons.Default.TwoWheeler)
                                     )
                                     NavigationBar(
-                                        containerColor = com.motogeek.telemetry.ui.theme.TftSurfaceDark,
-                                        contentColor = Color.White
+                                        containerColor = motoTheme.surface,
+                                        contentColor = motoTheme.textPrimary
                                     ) {
                                         bottomNavRoutes.forEach { (route, label, icon) ->
                                             val selected = currentRoute == route || (route == "bike_info" && currentRoute == "garage")
@@ -646,11 +862,11 @@ class MainActivity : ComponentActivity() {
                                                 icon = { Icon(icon, contentDescription = label) },
                                                 label = { Text(label, fontSize = 10.sp) },
                                                 colors = NavigationBarItemDefaults.colors(
-                                                    selectedIconColor = com.motogeek.telemetry.ui.theme.RacingAmberPrimary,
-                                                    selectedTextColor = com.motogeek.telemetry.ui.theme.RacingAmberPrimary,
-                                                    indicatorColor = com.motogeek.telemetry.ui.theme.RacingAmberPrimary.copy(alpha = 0.15f),
-                                                    unselectedIconColor = Color.Gray,
-                                                    unselectedTextColor = Color.Gray
+                                                    selectedIconColor = motoTheme.primary,
+                                                    selectedTextColor = motoTheme.primary,
+                                                    indicatorColor = motoTheme.primary.copy(alpha = 0.15f),
+                                                    unselectedIconColor = motoTheme.textMuted.copy(alpha = 0.65f),
+                                                    unselectedTextColor = motoTheme.textMuted.copy(alpha = 0.65f)
                                                 )
                                             )
                                         }
@@ -706,7 +922,23 @@ class MainActivity : ComponentActivity() {
                                     },
                                     oemSystemBridge = oemSystemBridge,
                                     isNightMap = resolvedIsNightMap,
-                                    uiFrozen = isUiFrozen
+                                    uiFrozen = isUiFrozen,
+                                    initialSnapshot = bootSnapshot,
+                                    onFirstMapFrameRendered = { reportFirstMapFrameRenderedOnce() },
+                                    onStopKurveNav = {
+                                        viewModel.stopNavigation()
+                                        FastResumeStateStore.updateAndPersistAsync(applicationContext) { snap ->
+                                            snap.copy(
+                                                savedWallMs = System.currentTimeMillis(),
+                                                activeNavEngine = if (snap.activeNavEngine == ActiveNavEngine.KURVE_BROUTER) {
+                                                    ActiveNavEngine.NONE
+                                                } else {
+                                                    snap.activeNavEngine
+                                                },
+                                                kurveNav = null
+                                            )
+                                        }
+                                    }
                                 )
                             }
                             composable("home") { HomeScreen(viewModel, navController) }
@@ -813,13 +1045,103 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         }
+
+                        val promptTarget = activeGoogleMapsPrompt
+                        if (BuildConfig.IS_DVR_LAUNCHER && promptTarget != null) {
+                            val destLabel = promptTarget.destQuery.takeIf { it.isNotBlank() }
+                                ?: if (promptTarget.destLat != null && promptTarget.destLon != null) {
+                                    String.format(Locale.US, "%.4f, %.4f", promptTarget.destLat, promptTarget.destLon)
+                                } else {
+                                    "Last Destination"
+                                }
+                            BootResumeOverlay(
+                                destinationLabel = destLabel,
+                                secondsRemaining = googleMapsCountdownSec,
+                                onCancel = {
+                                    googleMapsPromptState.value = null
+                                    FastResumeStateStore.updateAndPersistAsync(applicationContext) { snap ->
+                                        snap.copy(
+                                            savedWallMs = System.currentTimeMillis(),
+                                            activeNavEngine = ActiveNavEngine.NONE,
+                                            activeUiSurface = ActiveUiSurface.HOME_SPLIT,
+                                            googleMapsNav = null
+                                        )
+                                    }
+                                },
+                                onLaunchNow = {
+                                    launchGoogleMapsAutoResume(promptTarget)
+                                }
+                            )
+                        }
                     }
             }
             }
         }
     }
 
+    private fun reportFirstMapFrameRenderedOnce() {
+        firstMapFrameDeferred.complete(Unit)
+        if (fullyDrawnReported.compareAndSet(false, true)) {
+            runCatching { reportFullyDrawn() }
+            Log.i("BootTiming", "FirstMapFrame+Overlay rendered")
+        }
+    }
+
+    private fun launchGoogleMapsAutoResume(gNav: GoogleMapsNavSnapshot) {
+        googleMapsPromptState.value = null
+        FastResumeStateStore.recordAutoResumeAttempt(applicationContext)
+        val mode = gNav.travelMode.ifBlank { TelemetryPreferences(applicationContext).dvrGoogleMapsTravelMode }
+        GoogleMapsNavLauncher.launchTurnByTurn(
+            context = applicationContext,
+            destLat = gNav.destLat,
+            destLon = gNav.destLon,
+            destQuery = gNav.destQuery,
+            travelMode = mode
+        )
+    }
+
+    private fun startDvrBootTelemetryService(
+        bootSnapshot: FastResumeSnapshot,
+        bootDecision: BootResumeDecision,
+        prefs: TelemetryPreferences
+    ) {
+        val hasFine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val hasCoarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (!hasFine && !hasCoarse) return
+
+        val intent = if (bootDecision.rideAction == BootRideAction.STITCH_EXISTING && bootDecision.stitchRideId > 0L) {
+            Intent(this, TelemetryForegroundService::class.java).apply {
+                action = TelemetryForegroundService.ACTION_STITCH_OR_RESUME_RIDE
+                putExtra(TelemetryForegroundService.EXTRA_RESUME_RIDE_ID, bootDecision.stitchRideId)
+                putExtra(TelemetryForegroundService.EXTRA_MOTORCYCLE_ID, bootSnapshot.rideRecording.motorcycleId)
+                putExtra(TelemetryForegroundService.EXTRA_AUTO_START_IF_NONE, prefs.autoStartAbove5Kmh)
+            }
+        } else if (prefs.autoStartAbove5Kmh) {
+            Intent(this, TelemetryForegroundService::class.java).apply {
+                action = TelemetryForegroundService.ACTION_START_MONITORING
+            }
+        } else if (TelemetryForegroundService.state.value.isMonitoringStandby && !TelemetryForegroundService.state.value.isRiding) {
+            Intent(this, TelemetryForegroundService::class.java).apply {
+                action = TelemetryForegroundService.ACTION_STOP_MONITORING
+            }
+        } else {
+            null
+        }
+        if (intent != null) {
+            if (intent.action == TelemetryForegroundService.ACTION_STOP_MONITORING) {
+                runCatching { startService(intent) }
+            } else {
+                runCatching { ContextCompat.startForegroundService(this, intent) }
+            }
+        }
+    }
+
     private fun requestRequiredPermissions() {
+        if (BuildConfig.IS_DVR_LAUNCHER) {
+            val hasFine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+            val hasCoarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+            if (hasFine || hasCoarse) return
+        }
         val permissions = mutableListOf(
             Manifest.permission.ACCESS_FINE_LOCATION,
             Manifest.permission.ACCESS_COARSE_LOCATION
@@ -850,6 +1172,13 @@ class MainActivity : ComponentActivity() {
                     ContextCompat.startForegroundService(this, intent)
                 } catch (_: Exception) {}
             }
+        } else if (TelemetryForegroundService.state.value.isMonitoringStandby && !TelemetryForegroundService.state.value.isRiding) {
+            val intent = Intent(this, TelemetryForegroundService::class.java).apply {
+                action = TelemetryForegroundService.ACTION_STOP_MONITORING
+            }
+            try {
+                startService(intent)
+            } catch (_: Exception) {}
         }
     }
 
@@ -881,6 +1210,9 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_START_RIDE_VEHICLE_ID = "EXTRA_START_RIDE_VEHICLE_ID"
+        const val EXTRA_OPEN_ROUTE = "extra_open_route"
+        const val EXTRA_SNOOZE_BIKE_ID = "extra_snooze_bike_id"
+        const val EXTRA_SNOOZE_TASK_ID = "extra_snooze_task_id"
         const val ACTION_DEBUG_FREEZE_UI = "com.motogeek.telemetry.DEBUG_FREEZE_UI"
     }
 }

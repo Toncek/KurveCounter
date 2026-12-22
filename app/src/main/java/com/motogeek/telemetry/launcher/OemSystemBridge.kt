@@ -446,10 +446,13 @@ class OemSystemBridge(
             return cleaned
         }
 
+        internal fun selectFirstValidWifiSsid(vararg candidates: String?): String? =
+            candidates.firstNotNullOfOrNull(::sanitizeWifiSsid)
+
         @SuppressLint("MissingPermission")
         @Suppress("DEPRECATION")
         fun currentWifiSsid(context: Context): String? = runCatching {
-            val appContext = context.applicationContext
+            val appContext = context.applicationContext ?: context
             val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             val activeCaps = cm?.activeNetwork?.let { cm.getNetworkCapabilities(it) }
             if (cm != null && activeCaps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true) {
@@ -460,9 +463,12 @@ class OemSystemBridge(
             } else {
                 null
             }
-            val wifiInfo = transportWifi
-                ?: (appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager)?.connectionInfo
-            sanitizeWifiSsid(wifiInfo?.ssid)
+            val wifiManager = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            selectFirstValidWifiSsid(
+                DvrDriveVideoOffloader.currentObservedWifiSsid(appContext),
+                transportWifi?.ssid,
+                wifiManager?.connectionInfo?.ssid
+            )
         }.getOrNull()
 
         fun parseThermalMillidegrees(raw: String?): Int? {

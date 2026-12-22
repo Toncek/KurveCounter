@@ -46,3 +46,31 @@
 
 # Android Auto (:car_common)
 -keep class com.motogeek.telemetry.car.** { *; }
+
+# MapLibre Native SDK & GeoJSON
+-keep class org.maplibre.** { *; }
+-dontwarn org.maplibre.**
+
+# OkHttp & Okio
+-keep class okhttp3.** { *; }
+-dontwarn okhttp3.**
+-keep class okio.** { *; }
+-dontwarn okio.**
+-dontwarn org.codehaus.mojo.animal_sniffer.IgnoreJRERequirement
+
+# Gson & Google HTTP reflection
+-keep class com.google.gson.** { *; }
+-dontwarn com.google.gson.**
+
+# Retrofit & ZXing (if pulled transitively or via reflection)
+-keep class retrofit2.** { *; }
+-dontwarn retrofit2.**
+-keep class com.google.zxing.** { *; }
+-dontwarn com.google.zxing.**
+
+# DVR Launcher Services, Receivers, Accessibility/NotificationListeners & FastResume JSON Models
+-keep class com.motogeek.telemetry.launcher.** { *; }
+-keep class * extends android.app.Service { *; }
+-keep class * extends android.content.BroadcastReceiver { *; }
+-keep class * extends android.accessibilityservice.AccessibilityService { *; }
+-keep class * extends android.service.notification.NotificationListenerService { *; }

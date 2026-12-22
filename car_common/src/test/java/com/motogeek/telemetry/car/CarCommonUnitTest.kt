@@ -296,6 +296,88 @@ class CarCommonUnitTest {
     }
 
     @Test
+    fun autoZoomPolicyAppliesDuringNavigationFreeRideOrMovementUnlessHeldOrDisabled() {
+        // Navigating
+        assertTrue(
+            NavigationAutoZoomPolicy.shouldApplyAutoZoom(
+                isNavigating = true,
+                isRiding = false,
+                speedKmh = 0.0,
+                autoZoomBySpeed = true,
+                isManualZoomHeld = false
+            )
+        )
+        // Free-riding (isRiding = true even at 0 km/h)
+        assertTrue(
+            NavigationAutoZoomPolicy.shouldApplyAutoZoom(
+                isNavigating = false,
+                isRiding = true,
+                speedKmh = 0.0,
+                autoZoomBySpeed = true,
+                isManualZoomHeld = false
+            )
+        )
+        // Moving (>= 5.0 km/h)
+        assertTrue(
+            NavigationAutoZoomPolicy.shouldApplyAutoZoom(
+                isNavigating = false,
+                isRiding = false,
+                speedKmh = NavigationAutoZoomPolicy.FREE_RIDE_MIN_SPEED_KMH,
+                autoZoomBySpeed = true,
+                isManualZoomHeld = false
+            )
+        )
+        assertTrue(
+            NavigationAutoZoomPolicy.shouldApplyAutoZoom(
+                isNavigating = false,
+                isRiding = false,
+                speedKmh = 65.0,
+                autoZoomBySpeed = true,
+                isManualZoomHeld = false
+            )
+        )
+        // Stationary non-riding (< 5.0 km/h or non-finite)
+        assertFalse(
+            NavigationAutoZoomPolicy.shouldApplyAutoZoom(
+                isNavigating = false,
+                isRiding = false,
+                speedKmh = 4.9,
+                autoZoomBySpeed = true,
+                isManualZoomHeld = false
+            )
+        )
+        assertFalse(
+            NavigationAutoZoomPolicy.shouldApplyAutoZoom(
+                isNavigating = false,
+                isRiding = false,
+                speedKmh = Double.NaN,
+                autoZoomBySpeed = true,
+                isManualZoomHeld = false
+            )
+        )
+        // Disabled by setting
+        assertFalse(
+            NavigationAutoZoomPolicy.shouldApplyAutoZoom(
+                isNavigating = true,
+                isRiding = true,
+                speedKmh = 80.0,
+                autoZoomBySpeed = false,
+                isManualZoomHeld = false
+            )
+        )
+        // Suppressed by manual zoom hold
+        assertFalse(
+            NavigationAutoZoomPolicy.shouldApplyAutoZoom(
+                isNavigating = true,
+                isRiding = true,
+                speedKmh = 80.0,
+                autoZoomBySpeed = true,
+                isManualZoomHeld = true
+            )
+        )
+    }
+
+    @Test
     fun routeGeometryOptimizerSimplifies10kPointsBuildsGeoJsonAndBiasesPadding() {
         val denseRoute = List(10_000) { idx ->
             CarRoutePoint(48.0 + idx * 0.0001, 17.0 + idx * 0.0001)

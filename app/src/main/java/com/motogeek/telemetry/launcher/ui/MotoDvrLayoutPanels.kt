@@ -32,36 +32,38 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.motogeek.telemetry.domain.ble.BleTelemetrySnapshot
 import com.motogeek.telemetry.domain.ble.Obd2BatteryHealth
+import com.motogeek.telemetry.domain.ble.Obd2ConnectionState
 import com.motogeek.telemetry.domain.ble.Obd2EngineThermalState
+import com.motogeek.telemetry.domain.ble.Obd2Protocol
 import com.motogeek.telemetry.domain.dsp.LeanAngleFilterPolicy
 import com.motogeek.telemetry.launcher.DvrHomeLayoutMode
 import com.motogeek.telemetry.launcher.DvrHomeLayoutPolicy
 import com.motogeek.telemetry.launcher.DvrStoragePolicy
+import com.motogeek.telemetry.launcher.MediaDeckUiState
 import com.motogeek.telemetry.launcher.MotoMediaNotificationListener
+import com.motogeek.telemetry.launcher.OemTelemetryState
 import com.motogeek.telemetry.launcher.OemTpmsPolicy
 import com.motogeek.telemetry.launcher.SdHealthLevel
 import com.motogeek.telemetry.launcher.ThermalTier
+import com.motogeek.telemetry.service.LiveTelemetryState
 import com.motogeek.telemetry.ui.components.FittedMetricText
+import com.motogeek.telemetry.ui.theme.LocalMotoTheme
+import com.motogeek.telemetry.ui.theme.MotoThemePalette
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private val CarbonCardBg = Color(0xFF12161E)
-private val CarbonTileBg = Color(0xFF1A202B)
-private val CarbonBtnBg = Color(0xFF2B3442)
-private val VStromYellow = Color(0xFFFFD100)
-private val VStromYellowBorder = Color(0x66FFD100)
-private val TelemetryCyan = Color(0xFF12B5CB)
 private val AlertCrimson = Color(0xFFD93025)
 private val OkGreen = Color(0xFF1E8E3E)
 private val OkGreenText = Color(0xFF34A853)
-private val MutedText = Color(0xFFB8C2D0)
 
 @Immutable
 data class DvrRailTelemetryModel(
@@ -107,7 +109,10 @@ data class DvrRailTelemetryModel(
     val mediaIsPlaying: Boolean,
     val mediaIsAudiobook: Boolean,
     val mediaPackageName: String,
-    val isMediaListenerConnected: Boolean
+    val isMediaListenerConnected: Boolean,
+    val isRiding: Boolean = false,
+    val hasOemDvrCamera: Boolean = true,
+    val bikeBadgeLabel: String = "V-STROM 650"
 )
 
 @Immutable
@@ -117,8 +122,79 @@ data class DvrRailActions(
     val onVolumeDown: () -> Unit,
     val onVolumeUp: () -> Unit,
     val onOpenObd: () -> Unit,
-    val onOpenCockpit: () -> Unit
+    val onOpenCockpit: () -> Unit,
+    val onToggleRide: () -> Unit = {}
 )
+
+fun buildDvrRailTelemetryModel(
+    telemetryState: LiveTelemetryState,
+    bleState: BleTelemetrySnapshot,
+    oemState: OemTelemetryState,
+    mediaState: MediaDeckUiState,
+    hasLiveGps: Boolean,
+    isMediaListenerConnected: Boolean,
+    isWifiConnected: Boolean,
+    isOnHomeWifi: Boolean,
+    dvrSegmentLabel: String,
+    showSavedFeedback: Boolean,
+    currentVolPct: Int,
+    hasOemDvrCamera: Boolean,
+    bikeBadgeLabel: String
+): DvrRailTelemetryModel {
+    val obd2 = bleState.obd2
+    val coolantC = obd2?.coolantTempC
+    val coolantThermal = obd2?.thermalState
+        ?.takeIf { it != Obd2EngineThermalState.UNKNOWN }
+        ?: Obd2Protocol.classifyEngineThermalState(coolantC)
+    return DvrRailTelemetryModel(
+        speedKmh = telemetryState.currentSpeedKmh.roundToInt().coerceAtLeast(0),
+        leanAngleDeg = telemetryState.leanAngleDeg,
+        peakLeanLeftDeg = telemetryState.peakLeanLeftDeg,
+        peakLeanRightDeg = telemetryState.peakLeanRightDeg,
+        cornerCount = telemetryState.leftCorners + telemetryState.rightCorners,
+        altitudeMeters = telemetryState.altitudeMeters,
+        bearingDeg = telemetryState.bearingDeg,
+        hasLiveGps = hasLiveGps,
+        frontPsi = oemState.frontPsi,
+        rearPsi = oemState.rearPsi,
+        tpmsUnit = oemState.tpmsUnit,
+        tpmsLowWarnPsi = oemState.tpmsLowWarnPsi,
+        tpmsHighWarnPsi = oemState.tpmsHighWarnPsi,
+        tpmsLiveThisRide = oemState.tpmsLiveThisRide,
+        tpmsIsStale = oemState.tpmsIsStale,
+        socTempC = oemState.socTempC,
+        cpuTempStatus = oemState.cpuTempStatus,
+        thermalTier = oemState.thermalTier,
+        adbWifiEnabled = oemState.adbWifiEnabled,
+        isOnHomeWifi = isOnHomeWifi,
+        cam1Online = oemState.cam1Online,
+        sdFreeGb = oemState.sdFreeGb,
+        isWifiConnected = isWifiConnected,
+        dvrRecording = oemState.dvrRecording,
+        dvrSegmentLabel = dvrSegmentLabel,
+        showSavedFeedback = showSavedFeedback,
+        currentVolPct = currentVolPct,
+        hasObd = bleState.obdConnectionState == Obd2ConnectionState.CONNECTED || obd2 != null,
+        engineRpm = obd2?.engineRpm,
+        peakRpm = obd2?.peakRpm,
+        estimatedGear = obd2?.estimatedGear ?: "-",
+        coolantTempC = coolantC,
+        coolantThermalState = coolantThermal,
+        batteryVoltageV = obd2?.batteryVoltageV ?: obd2?.controlModuleVoltageV,
+        batteryHealth = obd2?.batteryHealth ?: Obd2BatteryHealth.UNKNOWN,
+        throttlePct = obd2?.throttlePct,
+        milOn = obd2?.milOn == true,
+        mediaSourceLabel = mediaState.sourceLabel,
+        mediaTitle = mediaState.title,
+        mediaIsPlaying = mediaState.isPlaying,
+        mediaIsAudiobook = mediaState.isAudiobook,
+        mediaPackageName = mediaState.packageName,
+        isMediaListenerConnected = isMediaListenerConnected,
+        isRiding = telemetryState.isRiding,
+        hasOemDvrCamera = hasOemDvrCamera,
+        bikeBadgeLabel = bikeBadgeLabel
+    )
+}
 
 @Composable
 fun RacingHomeRail(
@@ -127,6 +203,7 @@ fun RacingHomeRail(
     model: DvrRailTelemetryModel,
     actions: DvrRailActions
 ) {
+    val motoTheme = LocalMotoTheme.current
     val rpmVal = model.engineRpm
     val peakRpm = model.peakRpm
     val leanDeg = model.leanAngleDeg.roundToInt()
@@ -154,20 +231,20 @@ fun RacingHomeRail(
                     val litColor = when {
                         seg >= 11 -> AlertCrimson
                         seg >= 9 -> Color(0xFFFF6D00)
-                        seg >= 6 -> VStromYellow
-                        else -> TelemetryCyan
+                        seg >= 6 -> motoTheme.primary
+                        else -> motoTheme.secondary
                     }
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .height(9.dp)
                             .clip(RoundedCornerShape(2.dp))
-                            .background(if (seg < activeSegments) litColor else Color(0xFF232A36))
+                            .background(if (seg < activeSegments) litColor else motoTheme.surfaceElevated)
                     )
                 }
             }
 
-            // Giant Yellow Gear badge + Big monospace RPM + PEAK
+            // Giant themed Gear badge + Big monospace RPM + PEAK
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -177,12 +254,12 @@ fun RacingHomeRail(
                     modifier = Modifier
                         .size(width = 48.dp, height = 44.dp)
                         .clip(RoundedCornerShape(8.dp))
-                        .background(VStromYellow),
+                        .background(motoTheme.primary),
                     contentAlignment = Alignment.Center
                 ) {
                     FittedMetricText(
                         text = model.estimatedGear,
-                        color = Color.Black,
+                        color = motoTheme.onPrimary,
                         maxFontSize = 26.sp,
                         minFontSize = 11.sp,
                         fontWeight = FontWeight.Black,
@@ -205,7 +282,7 @@ fun RacingHomeRail(
                     )
                     FittedMetricText(
                         text = "RPM  PEAK ${peakRpm?.let { String.format(Locale.US, "%,d", it) } ?: "--"}",
-                        color = MutedText,
+                        color = motoTheme.textMuted,
                         maxFontSize = 11.sp,
                         minFontSize = 11.sp,
                         fontWeight = FontWeight.Bold
@@ -230,7 +307,7 @@ fun RacingHomeRail(
                     )
                     Text(
                         text = " km/h",
-                        color = MutedText,
+                        color = motoTheme.textMuted,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(bottom = 2.dp)
@@ -238,7 +315,7 @@ fun RacingHomeRail(
                 }
                 FittedMetricText(
                     text = model.coolantTempC?.let { "${it.roundToInt()}°C" } ?: "--°C",
-                    color = coolantColorFor(model.coolantThermalState),
+                    color = coolantColorFor(model.coolantThermalState, motoTheme),
                     maxFontSize = 14.sp,
                     minFontSize = 11.sp,
                     fontWeight = FontWeight.ExtraBold,
@@ -246,7 +323,7 @@ fun RacingHomeRail(
                 )
                 FittedMetricText(
                     text = model.batteryVoltageV?.let { String.format(Locale.US, "%.1fV", it) } ?: "--V",
-                    color = batteryColorFor(model.batteryHealth),
+                    color = batteryColorFor(model.batteryHealth, motoTheme),
                     maxFontSize = 14.sp,
                     minFontSize = 11.sp,
                     fontWeight = FontWeight.ExtraBold,
@@ -275,7 +352,7 @@ fun RacingHomeRail(
             ) {
                 FittedMetricText(
                     text = LeanAngleFilterPolicy.formatSignedLean(model.leanAngleDeg),
-                    color = VStromYellow,
+                    color = motoTheme.primary,
                     maxFontSize = 28.sp,
                     minFontSize = 11.sp,
                     fontWeight = FontWeight.Black,
@@ -294,7 +371,7 @@ fun RacingHomeRail(
                     )
                     Text(
                         text = "CORNERS ${model.cornerCount}",
-                        color = TelemetryCyan,
+                        color = motoTheme.secondary,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.ExtraBold,
                         maxLines = 1
@@ -306,15 +383,15 @@ fun RacingHomeRail(
             val leanFraction = (abs(model.leanAngleDeg) / 55.0).toFloat().coerceIn(0f, 1f)
             val leanBarColor = when {
                 abs(leanDeg) >= 42 -> AlertCrimson
-                abs(leanDeg) >= 28 -> VStromYellow
-                else -> TelemetryCyan
+                abs(leanDeg) >= 28 -> motoTheme.primary
+                else -> motoTheme.secondary
             }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(10.dp)
                     .clip(RoundedCornerShape(4.dp))
-                    .background(Color(0xFF232A36)),
+                    .background(motoTheme.surfaceElevated),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(modifier = Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.CenterEnd) {
@@ -365,32 +442,35 @@ fun RacingHomeRail(
                         .weight(1f)
                         .height(8.dp)
                         .clip(RoundedCornerShape(4.dp))
-                        .background(Color(0xFF232A36))
+                        .background(motoTheme.surfaceElevated)
                 ) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth(tpsFraction)
                             .fillMaxHeight()
-                            .background(if (tpsFraction >= 0.85f) VStromYellow else TelemetryCyan)
+                            .background(if (tpsFraction >= 0.85f) motoTheme.primary else motoTheme.secondary)
                     )
                 }
             }
         }
 
-        // Bottom (0.26f): Glove-sized SAVE DVR + VOL- + VOL+ + DASH (OBD moved to AppDrawerOverlay)
+        // Bottom (0.26f): Glove-sized SAVE DVR (or REC/STOP RIDE) + VOL- + VOL+ + DASH
         Row(
             modifier = Modifier
                 .weight(0.26f)
                 .fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(mm.h(0.9f))
         ) {
-            DvrSaveButton(
-                label = if (model.showSavedFeedback) "SAVED ✓" else "● SAVE",
+            PrimaryDvrOrRideButton(
+                dvrLabel = if (model.showSavedFeedback) "SAVED ✓" else "● SAVE",
+                hasOemDvrCamera = model.hasOemDvrCamera,
                 dvrRecording = model.dvrRecording,
                 showSavedFeedback = model.showSavedFeedback,
+                isRiding = model.isRiding,
                 modifier = Modifier.weight(0.34f),
                 fontSizeSp = 14,
-                onClick = actions.onLockVideo
+                onLockVideo = actions.onLockVideo,
+                onToggleRide = actions.onToggleRide
             )
             RailActionButton(
                 label = "VOL-",
@@ -406,9 +486,9 @@ fun RacingHomeRail(
             )
             RailActionButton(
                 label = "DASH",
-                containerColor = VStromYellow,
-                textColor = Color.Black,
-                borderColor = VStromYellow,
+                containerColor = motoTheme.primary,
+                textColor = motoTheme.onPrimary,
+                borderColor = motoTheme.primary,
                 modifier = Modifier.weight(0.24f),
                 fontSizeSp = 14,
                 onClick = actions.onOpenCockpit
@@ -424,6 +504,7 @@ fun OffroadHomeRail(
     model: DvrRailTelemetryModel,
     actions: DvrRailActions
 ) {
+    val motoTheme = LocalMotoTheme.current
     val frontWarn = OemTpmsPolicy.isPressureOutOfRange(
         model.frontPsi,
         model.tpmsLowWarnPsi,
@@ -473,7 +554,7 @@ fun OffroadHomeRail(
                     )
                     Text(
                         text = " km/h",
-                        color = MutedText,
+                        color = motoTheme.textMuted,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(bottom = 3.dp)
@@ -483,17 +564,17 @@ fun OffroadHomeRail(
                     if (model.adbWifiEnabled) {
                         RailStatusPill(
                             label = if (model.isOnHomeWifi) "ADB" else "ADB!",
-                            bgColor = if (model.isOnHomeWifi) CarbonBtnBg else AlertCrimson,
+                            bgColor = if (model.isOnHomeWifi) motoTheme.border else AlertCrimson,
                             textColor = Color.White
                         )
                     }
-                    if (!model.cam1Online) {
+                    if (model.hasOemDvrCamera && !model.cam1Online) {
                         RailStatusPill(label = "CAM1 OFF", bgColor = Color(0xFFFA903E), textColor = Color.Black)
                     }
                     RailStatusPill(
                         label = if (model.hasLiveGps) "GPS LOCK" else "GPS WAIT",
-                        bgColor = if (model.hasLiveGps) Color(0xFF153622) else CarbonBtnBg,
-                        textColor = if (model.hasLiveGps) OkGreenText else MutedText,
+                        bgColor = if (model.hasLiveGps) Color(0xFF153622) else motoTheme.border,
+                        textColor = if (model.hasLiveGps) OkGreenText else motoTheme.textMuted,
                         borderColor = if (model.hasLiveGps) OkGreenText else null
                     )
                 }
@@ -543,13 +624,13 @@ fun OffroadHomeRail(
                 TrailMetricCell(
                     label = "HDG",
                     value = bearingText,
-                    valueColor = VStromYellow,
+                    valueColor = motoTheme.primary,
                     modifier = Modifier.weight(1f)
                 )
                 TrailMetricCell(
                     label = "ENG",
                     value = model.coolantTempC?.let { "${it.roundToInt()}°C" } ?: "--°C",
-                    valueColor = coolantColorFor(model.coolantThermalState),
+                    valueColor = coolantColorFor(model.coolantThermalState, motoTheme),
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -559,7 +640,7 @@ fun OffroadHomeRail(
             ) {
                 val socColor = when (model.thermalTier) {
                     ThermalTier.HOT -> AlertCrimson
-                    ThermalTier.WARM -> VStromYellow
+                    ThermalTier.WARM -> motoTheme.warning
                     ThermalTier.NORMAL -> Color.White
                 }
                 TrailMetricCell(
@@ -572,14 +653,14 @@ fun OffroadHomeRail(
                 TrailMetricCell(
                     label = "BATT",
                     value = model.batteryVoltageV?.let { String.format(Locale.US, "%.1fV", it) } ?: "--V",
-                    valueColor = batteryColorFor(model.batteryHealth),
+                    valueColor = batteryColorFor(model.batteryHealth, motoTheme),
                     modifier = Modifier.weight(1f)
                 )
                 val sdFreeGb = model.sdFreeGb
                 val sdColor = when (DvrStoragePolicy.classifySdHealth(sdFreeGb)) {
                     SdHealthLevel.CRITICAL -> AlertCrimson
-                    SdHealthLevel.LOW -> VStromYellow
-                    SdHealthLevel.OK -> TelemetryCyan
+                    SdHealthLevel.LOW -> motoTheme.warning
+                    SdHealthLevel.OK -> motoTheme.secondary
                 }
                 TrailMetricCell(
                     label = "SD",
@@ -590,27 +671,42 @@ fun OffroadHomeRail(
             }
         }
 
-        // Bottom (0.26f): Single glove-sized Trail row (SNAP & OBD moved to AppDrawerOverlay)
+        // Bottom (0.26f): Single glove-sized Trail row (SAVE/REC + CAM/DASH + VOL- + VOL+)
         Row(
             modifier = Modifier
                 .weight(0.26f)
                 .fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(mm.h(0.9f))
         ) {
-            DvrSaveButton(
-                label = if (model.showSavedFeedback) "SAVED ✓" else "● SAVE",
+            PrimaryDvrOrRideButton(
+                dvrLabel = if (model.showSavedFeedback) "SAVED ✓" else "● SAVE",
+                hasOemDvrCamera = model.hasOemDvrCamera,
                 dvrRecording = model.dvrRecording,
                 showSavedFeedback = model.showSavedFeedback,
+                isRiding = model.isRiding,
                 modifier = Modifier.weight(0.34f),
                 fontSizeSp = 14,
-                onClick = actions.onLockVideo
+                onLockVideo = actions.onLockVideo,
+                onToggleRide = actions.onToggleRide
             )
-            RailActionButton(
-                label = "CAM",
-                modifier = Modifier.weight(0.22f),
-                fontSizeSp = 14,
-                onClick = actions.onToggleCameraPreview
-            )
+            if (model.hasOemDvrCamera) {
+                RailActionButton(
+                    label = "CAM",
+                    modifier = Modifier.weight(0.22f),
+                    fontSizeSp = 14,
+                    onClick = actions.onToggleCameraPreview
+                )
+            } else {
+                RailActionButton(
+                    label = "DASH",
+                    containerColor = motoTheme.primary,
+                    textColor = motoTheme.onPrimary,
+                    borderColor = motoTheme.primary,
+                    modifier = Modifier.weight(0.22f),
+                    fontSizeSp = 14,
+                    onClick = actions.onOpenCockpit
+                )
+            }
             RailActionButton(
                 label = "VOL-",
                 modifier = Modifier.weight(0.22f),
@@ -634,6 +730,7 @@ fun CruiseHomeRail(
     model: DvrRailTelemetryModel,
     actions: DvrRailActions
 ) {
+    val motoTheme = LocalMotoTheme.current
     val tpmsWarn = OemTpmsPolicy.isPressureOutOfRange(
         model.frontPsi,
         model.tpmsLowWarnPsi,
@@ -675,7 +772,7 @@ fun CruiseHomeRail(
                     )
                     Text(
                         text = " km/h",
-                        color = MutedText,
+                        color = motoTheme.textMuted,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(bottom = 3.dp)
@@ -687,7 +784,7 @@ fun CruiseHomeRail(
                     val batt = model.batteryVoltageV?.let { String.format(Locale.US, "%.1fV", it) } ?: "--V"
                     FittedMetricText(
                         text = "${model.estimatedGear} · $cool · $batt",
-                        color = VStromYellow,
+                        color = motoTheme.primary,
                         maxFontSize = 13.sp,
                         minFontSize = 11.sp,
                         fontWeight = FontWeight.ExtraBold,
@@ -696,13 +793,15 @@ fun CruiseHomeRail(
                     )
                 } else {
                     Text(
-                        text = "V-STROM 650",
-                        color = Color.Black,
+                        text = model.bikeBadgeLabel,
+                        color = motoTheme.onPrimary,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Black,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
                             .clip(RoundedCornerShape(4.dp))
-                            .background(VStromYellow)
+                            .background(motoTheme.primary)
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                     )
                 }
@@ -715,7 +814,7 @@ fun CruiseHomeRail(
             ) {
                 FittedMetricText(
                     text = "F $fText / R $rText ${model.tpmsUnit}",
-                    color = if (tpmsWarn) AlertCrimson else TelemetryCyan,
+                    color = if (tpmsWarn) AlertCrimson else motoTheme.secondary,
                     maxFontSize = 12.sp,
                     minFontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
@@ -752,14 +851,14 @@ fun CruiseHomeRail(
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = if (!model.isMediaListenerConnected) "NO SYNC" else if (model.mediaIsAudiobook) "BOOK" else "MEDIA",
-                    color = if (!model.isMediaListenerConnected) VStromYellow else MutedText,
+                    color = if (!model.isMediaListenerConnected) motoTheme.primary else motoTheme.textMuted,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.ExtraBold,
                     maxLines = 1
                 )
             }
 
-            // Big glove transport buttons: -15s / Yellow Play-Pause / +30s
+            // Big glove transport buttons: -15s / Primary Play-Pause / +30s
             val useSeekLabels = model.mediaIsAudiobook || model.mediaPackageName.isBlank()
             Row(
                 modifier = Modifier
@@ -776,9 +875,9 @@ fun CruiseHomeRail(
                 )
                 RailActionButton(
                     label = if (model.mediaIsPlaying) "⏸" else "▶",
-                    containerColor = VStromYellow,
-                    textColor = Color.Black,
-                    borderColor = VStromYellow,
+                    containerColor = motoTheme.primary,
+                    textColor = motoTheme.onPrimary,
+                    borderColor = motoTheme.primary,
                     modifier = Modifier.weight(1.25f),
                     fontSizeSp = 22,
                     onClick = { MotoMediaNotificationListener.playPause() }
@@ -811,7 +910,7 @@ fun CruiseHomeRail(
                         .weight(0.28f)
                         .fillMaxHeight()
                         .clip(RoundedCornerShape(8.dp))
-                        .background(CarbonTileBg),
+                        .background(motoTheme.surfaceElevated),
                     contentAlignment = Alignment.Center
                 ) {
                     FittedMetricText(
@@ -832,7 +931,7 @@ fun CruiseHomeRail(
             }
         }
 
-        // Bottom (0.21f): Wide Red SAVE DVR + DASH row (SNAP moved to AppDrawerOverlay)
+        // Bottom (0.21f): Wide Red SAVE DVR (or REC/STOP RIDE) + DASH row
         Row(
             modifier = Modifier
                 .weight(0.21f)
@@ -840,19 +939,22 @@ fun CruiseHomeRail(
                 .heightIn(min = 92.dp),
             horizontalArrangement = Arrangement.spacedBy(mm.h(1.0f))
         ) {
-            DvrSaveButton(
-                label = if (model.showSavedFeedback) "SAVED ✓" else "● ${model.dvrSegmentLabel} SAVE",
+            PrimaryDvrOrRideButton(
+                dvrLabel = if (model.showSavedFeedback) "SAVED ✓" else "● ${model.dvrSegmentLabel} SAVE",
+                hasOemDvrCamera = model.hasOemDvrCamera,
                 dvrRecording = model.dvrRecording,
                 showSavedFeedback = model.showSavedFeedback,
+                isRiding = model.isRiding,
                 modifier = Modifier.weight(0.60f),
                 fontSizeSp = 14,
-                onClick = actions.onLockVideo
+                onLockVideo = actions.onLockVideo,
+                onToggleRide = actions.onToggleRide
             )
             RailActionButton(
                 label = "DASH",
-                containerColor = VStromYellow,
-                textColor = Color.Black,
-                borderColor = VStromYellow,
+                containerColor = motoTheme.primary,
+                textColor = motoTheme.onPrimary,
+                borderColor = motoTheme.primary,
                 modifier = Modifier.weight(0.40f),
                 fontSizeSp = 15,
                 onClick = actions.onOpenCockpit
@@ -867,19 +969,20 @@ fun DvrPassiveStatusStrip(
     includeObd: Boolean = true,
     compact: Boolean = false
 ) {
+    val motoTheme = LocalMotoTheme.current
     Row(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        if (!compact && !model.cam1Online) {
+        if (!compact && model.hasOemDvrCamera && !model.cam1Online) {
             RailStatusPill(label = "CAM1 OFF", bgColor = Color(0xFFFA903E), textColor = Color.Black)
         }
         val sdFreeGb = model.sdFreeGb
         if (sdFreeGb != null) {
             val (sdBg, sdText) = when (DvrStoragePolicy.classifySdHealth(sdFreeGb)) {
                 SdHealthLevel.CRITICAL -> AlertCrimson to Color.White
-                SdHealthLevel.LOW -> Color(0xFFF59E0B) to Color.Black
-                SdHealthLevel.OK -> CarbonBtnBg to Color.White
+                SdHealthLevel.LOW -> motoTheme.warning to Color.Black
+                SdHealthLevel.OK -> motoTheme.surfaceElevated to Color.White
             }
             RailStatusPill(
                 label = "SD ${String.format(Locale.US, "%.1fG", sdFreeGb)}",
@@ -889,13 +992,13 @@ fun DvrPassiveStatusStrip(
         }
         RailStatusPill(
             label = if (model.isWifiConnected) "WIFI" else "OFFLINE",
-            bgColor = if (model.isWifiConnected) OkGreen else CarbonBtnBg,
+            bgColor = if (model.isWifiConnected) OkGreen else motoTheme.surfaceElevated,
             textColor = Color.White
         )
         if (model.adbWifiEnabled) {
             RailStatusPill(
                 label = if (model.isOnHomeWifi) "ADB" else "ADB!",
-                bgColor = if (model.isOnHomeWifi) CarbonBtnBg else AlertCrimson,
+                bgColor = if (model.isOnHomeWifi) motoTheme.surfaceElevated else AlertCrimson,
                 textColor = Color.White
             )
         }
@@ -908,17 +1011,17 @@ fun DvrPassiveStatusStrip(
         if (socLabel != null) {
             val (socBg, socText) = when (model.thermalTier) {
                 ThermalTier.HOT -> AlertCrimson to Color.White
-                ThermalTier.WARM -> VStromYellow to Color.Black
-                ThermalTier.NORMAL -> CarbonBtnBg to Color.White
+                ThermalTier.WARM -> motoTheme.warning to Color.Black
+                ThermalTier.NORMAL -> motoTheme.surfaceElevated to Color.White
             }
             RailStatusPill(label = socLabel, bgColor = socBg, textColor = socText)
         }
         if (includeObd) {
-            val obdBg = obdStatusBgColor(model.milOn, model.batteryHealth, model.hasObd)
+            val obdBg = obdStatusBgColor(model.milOn, model.batteryHealth, model.hasObd, motoTheme)
             RailStatusPill(
                 label = "OBD",
                 bgColor = obdBg,
-                textColor = if (obdBg == VStromYellow) Color.Black else Color.White
+                textColor = if (obdBg == motoTheme.warning) Color.Black else Color.White
             )
         }
     }
@@ -930,6 +1033,7 @@ fun DvrHomeLayoutPickerDialog(
     onSelectMode: (DvrHomeLayoutMode) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val motoTheme = LocalMotoTheme.current
     val modes = DvrHomeLayoutMode.entries
     val dismissInteraction = remember { MutableInteractionSource() }
     val cardInteraction = remember { MutableInteractionSource() }
@@ -937,7 +1041,7 @@ fun DvrHomeLayoutPickerDialog(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xCC090B0E))
+            .background(motoTheme.background.copy(alpha = 0.85f))
             .clickable(
                 interactionSource = dismissInteraction,
                 indication = null,
@@ -950,8 +1054,8 @@ fun DvrHomeLayoutPickerDialog(
                 .fillMaxWidth(0.84f)
                 .widthIn(max = 640.dp)
                 .clip(RoundedCornerShape(14.dp))
-                .background(CarbonCardBg)
-                .border(1.5.dp, Color(0x66FFD100), RoundedCornerShape(14.dp))
+                .background(motoTheme.surface)
+                .border(1.5.dp, motoTheme.accentBorder, RoundedCornerShape(14.dp))
                 .clickable(
                     interactionSource = cardInteraction,
                     indication = null,
@@ -968,14 +1072,14 @@ fun DvrHomeLayoutPickerDialog(
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         text = "HOME LAYOUT",
-                        color = VStromYellow,
+                        color = motoTheme.primary,
                         fontSize = 17.sp,
                         fontWeight = FontWeight.Black,
                         maxLines = 1
                     )
                     Text(
                         text = "Tap a ride profile for the cockpit left rail & map split",
-                        color = MutedText,
+                        color = motoTheme.textMuted,
                         fontSize = 12.sp,
                         maxLines = 1
                     )
@@ -984,8 +1088,8 @@ fun DvrHomeLayoutPickerDialog(
                     modifier = Modifier
                         .size(44.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(CarbonBtnBg)
-                        .border(1.dp, VStromYellowBorder, RoundedCornerShape(10.dp))
+                        .background(motoTheme.surfaceElevated)
+                        .border(1.dp, motoTheme.accentBorder, RoundedCornerShape(10.dp))
                         .clickable(onClick = onDismiss),
                     contentAlignment = Alignment.Center
                 ) {
@@ -1029,8 +1133,9 @@ private fun LayoutOptionCard(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    val bg = if (isSelected) Color(0xFF1F2418) else CarbonTileBg
-    val borderColor = if (isSelected) VStromYellow else Color(0xFF2B3442)
+    val motoTheme = LocalMotoTheme.current
+    val bg = if (isSelected) motoTheme.primary.copy(alpha = 0.14f) else motoTheme.surfaceElevated
+    val borderColor = if (isSelected) motoTheme.primary else motoTheme.border
     val borderWidth = if (isSelected) 2.dp else 1.dp
 
     Column(
@@ -1057,13 +1162,13 @@ private fun LayoutOptionCard(
             )
             Text(
                 text = mode.shortLabel,
-                color = if (isSelected) Color.Black else VStromYellow,
+                color = if (isSelected) motoTheme.onPrimary else motoTheme.primary,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Black,
                 maxLines = 1,
                 modifier = Modifier
                     .clip(RoundedCornerShape(5.dp))
-                    .background(if (isSelected) VStromYellow else CarbonBtnBg)
+                    .background(if (isSelected) motoTheme.primary else motoTheme.surface)
                     .padding(horizontal = 7.dp, vertical = 2.dp)
             )
         }
@@ -1076,7 +1181,7 @@ private fun LayoutOptionCard(
         )
         Text(
             text = "Rail ${(mode.leftRailWeight * 100).roundToInt()}% · Map ${(mode.mapWeight * 100).roundToInt()}%",
-            color = if (isSelected) VStromYellow else MutedText,
+            color = if (isSelected) motoTheme.primary else motoTheme.textMuted,
             fontSize = 10.sp,
             fontWeight = FontWeight.Bold,
             maxLines = 1
@@ -1091,18 +1196,19 @@ private fun PanelCard(
     showLeftAccent: Boolean = false,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val motoTheme = LocalMotoTheme.current
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(mm.v(2f)))
-            .background(CarbonCardBg)
-            .border(1.dp, VStromYellowBorder, RoundedCornerShape(mm.v(2f)))
+            .background(motoTheme.surface)
+            .border(1.dp, motoTheme.accentBorder, RoundedCornerShape(mm.v(2f)))
     ) {
         if (showLeftAccent) {
             Box(
                 modifier = Modifier
                     .width(3.dp)
                     .fillMaxHeight()
-                    .background(VStromYellow)
+                    .background(motoTheme.primary)
             )
         }
         Column(
@@ -1124,13 +1230,14 @@ private fun TpmsPressureBox(
     isWarn: Boolean,
     modifier: Modifier = Modifier
 ) {
+    val motoTheme = LocalMotoTheme.current
     val valueText = psi?.let { String.format(Locale.US, "%.1f", it) } ?: "--"
-    val accent = if (isWarn) AlertCrimson else TelemetryCyan
+    val accent = if (isWarn) AlertCrimson else motoTheme.secondary
     Row(
         modifier = modifier
             .fillMaxHeight()
             .clip(RoundedCornerShape(8.dp))
-            .background(if (isWarn) Color(0xFF2B1416) else CarbonTileBg)
+            .background(if (isWarn) Color(0xFF2B1416) else motoTheme.surfaceElevated)
             .border(1.dp, accent.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
             .padding(horizontal = 8.dp),
         horizontalArrangement = Arrangement.Center,
@@ -1148,7 +1255,7 @@ private fun TpmsPressureBox(
         Spacer(modifier = Modifier.width(4.dp))
         Text(
             text = unit,
-            color = MutedText,
+            color = motoTheme.textMuted,
             fontSize = 11.sp,
             fontWeight = FontWeight.Bold,
             maxLines = 1,
@@ -1164,16 +1271,17 @@ private fun TrailMetricCell(
     valueColor: Color,
     modifier: Modifier = Modifier
 ) {
+    val motoTheme = LocalMotoTheme.current
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(6.dp))
-            .background(CarbonTileBg)
+            .background(motoTheme.surfaceElevated)
             .padding(horizontal = 6.dp, vertical = 4.dp),
         horizontalAlignment = Alignment.Start
     ) {
         Text(
             text = label,
-            color = MutedText,
+            color = motoTheme.textMuted,
             fontSize = 9.sp,
             fontWeight = FontWeight.Bold,
             maxLines = 1
@@ -1191,33 +1299,52 @@ private fun TrailMetricCell(
 }
 
 @Composable
-private fun DvrSaveButton(
-    label: String,
+fun PrimaryDvrOrRideButton(
+    dvrLabel: String,
+    hasOemDvrCamera: Boolean,
     dvrRecording: Boolean,
     showSavedFeedback: Boolean,
-    modifier: Modifier,
-    fontSizeSp: Int,
-    onClick: () -> Unit
+    isRiding: Boolean,
+    modifier: Modifier = Modifier,
+    fontSizeSp: Int = 14,
+    cornerRadiusDp: Int = 10,
+    onLockVideo: () -> Unit,
+    onToggleRide: () -> Unit
 ) {
+    val motoTheme = LocalMotoTheme.current
+    val containerColor = if (hasOemDvrCamera) {
+        when {
+            showSavedFeedback -> OkGreen
+            dvrRecording -> AlertCrimson
+            else -> Color(0xFF474E59)
+        }
+    } else {
+        if (isRiding) AlertCrimson else motoTheme.primary
+    }
+    val textColor = if (hasOemDvrCamera) {
+        if (!showSavedFeedback && !dvrRecording) motoTheme.primary else Color.White
+    } else {
+        if (isRiding) Color.White else motoTheme.onPrimary
+    }
+    val label = if (hasOemDvrCamera) {
+        dvrLabel
+    } else {
+        if (isRiding) "STOP RIDE" else "REC"
+    }
+
     Button(
-        onClick = onClick,
+        onClick = if (hasOemDvrCamera) onLockVideo else onToggleRide,
         modifier = modifier
             .fillMaxHeight()
             .heightIn(min = 92.dp)
             .widthIn(min = 84.dp),
-        shape = RoundedCornerShape(10.dp),
-        colors = ButtonDefaults.buttonColors(
-            containerColor = when {
-                showSavedFeedback -> OkGreen
-                dvrRecording -> AlertCrimson
-                else -> Color(0xFF474E59)
-            }
-        ),
+        shape = RoundedCornerShape(cornerRadiusDp.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = containerColor),
         contentPadding = PaddingValues(horizontal = 6.dp)
     ) {
         Text(
             text = label,
-            color = Color.White,
+            color = textColor,
             fontSize = fontSizeSp.sp,
             fontWeight = FontWeight.ExtraBold,
             maxLines = 1,
@@ -1230,12 +1357,13 @@ private fun DvrSaveButton(
 private fun RailActionButton(
     label: String,
     modifier: Modifier = Modifier,
-    containerColor: Color = CarbonBtnBg,
+    containerColor: Color? = null,
     textColor: Color = Color.White,
-    borderColor: Color = VStromYellowBorder,
+    borderColor: Color? = null,
     fontSizeSp: Int = 14,
     onClick: () -> Unit
 ) {
+    val motoTheme = LocalMotoTheme.current
     Button(
         onClick = onClick,
         modifier = modifier
@@ -1243,8 +1371,8 @@ private fun RailActionButton(
             .heightIn(min = 92.dp)
             .widthIn(min = 84.dp),
         shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(1.5.dp, borderColor),
-        colors = ButtonDefaults.buttonColors(containerColor = containerColor),
+        border = BorderStroke(1.5.dp, borderColor ?: motoTheme.accentBorder),
+        colors = ButtonDefaults.buttonColors(containerColor = containerColor ?: motoTheme.surfaceElevated),
         contentPadding = PaddingValues(horizontal = 4.dp)
     ) {
         Text(
@@ -1281,28 +1409,60 @@ fun RailStatusPill(
     )
 }
 
-private fun coolantColorFor(thermalState: Obd2EngineThermalState): Color = when (thermalState) {
+private fun coolantColorFor(thermalState: Obd2EngineThermalState, motoTheme: MotoThemePalette): Color = when (thermalState) {
     Obd2EngineThermalState.COLD -> Color(0xFF64B5F6)
     Obd2EngineThermalState.WARMING,
     Obd2EngineThermalState.OPTIMAL -> Color.White
-    Obd2EngineThermalState.HOT -> VStromYellow
+    Obd2EngineThermalState.HOT -> motoTheme.warning
     Obd2EngineThermalState.OVERHEAT -> AlertCrimson
     Obd2EngineThermalState.UNKNOWN -> Color(0xFFE0E6ED)
 }
 
-private fun batteryColorFor(batteryHealth: Obd2BatteryHealth): Color = when (batteryHealth) {
+private fun batteryColorFor(batteryHealth: Obd2BatteryHealth, motoTheme: MotoThemePalette): Color = when (batteryHealth) {
     Obd2BatteryHealth.KEY_ON_CRITICAL,
     Obd2BatteryHealth.OVERCHARGE -> AlertCrimson
     Obd2BatteryHealth.KEY_ON_LOW,
-    Obd2BatteryHealth.CHARGING_LOW -> VStromYellow
+    Obd2BatteryHealth.CHARGING_LOW -> motoTheme.warning
     else -> OkGreenText
 }
 
-private fun obdStatusBgColor(milOn: Boolean, batteryHealth: Obd2BatteryHealth, hasObd: Boolean): Color = when {
+private fun obdStatusBgColor(
+    milOn: Boolean,
+    batteryHealth: Obd2BatteryHealth,
+    hasObd: Boolean,
+    motoTheme: MotoThemePalette
+): Color = when {
     milOn ||
         batteryHealth == Obd2BatteryHealth.KEY_ON_CRITICAL ||
         batteryHealth == Obd2BatteryHealth.OVERCHARGE -> AlertCrimson
-    batteryHealth == Obd2BatteryHealth.KEY_ON_LOW -> VStromYellow
+    batteryHealth == Obd2BatteryHealth.KEY_ON_LOW -> motoTheme.warning
     hasObd -> OkGreen
-    else -> CarbonBtnBg
+    else -> motoTheme.surfaceElevated
+}
+
+@Composable
+fun MotoDvrStopNavButton(
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val motoTheme = LocalMotoTheme.current
+    Button(
+        onClick = onClick,
+        modifier = modifier
+            .widthIn(min = 128.dp)
+            .height(94.dp)
+            .testTag("btn_stop_nav"),
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(2.dp, AlertCrimson),
+        colors = ButtonDefaults.buttonColors(containerColor = motoTheme.cardHeaderBg.copy(alpha = 0.90f)),
+        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 0.dp)
+    ) {
+        Text(
+            text = "STOP NAV",
+            color = Color.White,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Black,
+            maxLines = 1
+        )
+    }
 }

@@ -1,10 +1,13 @@
 package com.motogeek.telemetry.ui
 
+import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.view.WindowManager
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -54,6 +57,8 @@ import com.motogeek.telemetry.service.SpeedUnit
 import com.motogeek.telemetry.service.TelemetryForegroundService
 import com.motogeek.telemetry.service.TelemetryPreferences
 import com.motogeek.telemetry.service.UnitFormatter
+import com.motogeek.telemetry.ui.theme.LocalMotoTheme
+import com.motogeek.telemetry.ui.theme.RedlineCrimson
 import com.motogeek.telemetry.ui.theme.WarningGold
 import com.motogeek.telemetry.ui.theme.tr
 import kotlinx.coroutines.flow.StateFlow
@@ -153,6 +158,7 @@ fun CockpitScreen(
     val haptic = LocalHapticFeedback.current
     val configuration = LocalConfiguration.current
     val context = LocalContext.current
+    val motoTheme = LocalMotoTheme.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     val isRidingOrDemo = chromeState.isRiding || isDemoMode
     var currentLayoutMode by remember { mutableStateOf(CockpitLayoutMode.APEX_R) }
@@ -238,10 +244,10 @@ fun CockpitScreen(
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             onBackToHome()
                         },
-                        border = BorderStroke(1.5.dp, Color(0xFFFFD100)),
+                        border = BorderStroke(1.5.dp, motoTheme.primary),
                         colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = Color(0xFF1A202B),
-                            contentColor = Color(0xFFFFD100)
+                            containerColor = motoTheme.surfaceElevated,
+                            contentColor = motoTheme.primary
                         ),
                         modifier = Modifier
                             .heightIn(min = 92.dp)
@@ -265,6 +271,17 @@ fun CockpitScreen(
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             currentLayoutMode = mode
                         },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = motoTheme.primary.copy(alpha = 0.2f),
+                            selectedLabelColor = motoTheme.primary,
+                            labelColor = motoTheme.textMuted
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = isSelected,
+                            selectedBorderColor = motoTheme.primary,
+                            borderColor = motoTheme.border
+                        ),
                         modifier = if (isDvrLandscape) {
                             Modifier.heightIn(min = 92.dp).widthIn(min = 88.dp)
                         } else {
@@ -285,10 +302,12 @@ fun CockpitScreen(
                     FilterChip(
                         selected = chromeState.autoStartAbove5Kmh,
                         onClick = {
-                            val prefs = TelemetryPreferences(context)
-                            prefs.autoStartAbove5Kmh = !prefs.autoStartAbove5Kmh
-                            sendTelemetryServiceAction(context, TelemetryForegroundService.ACTION_SYNC_PREFS)
+                            toggleAutoStartMonitoring(context, chromeState.autoStartAbove5Kmh)
                         },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = motoTheme.secondary.copy(alpha = 0.2f),
+                            selectedLabelColor = motoTheme.secondary
+                        ),
                         modifier = if (isDvrLandscape) {
                             Modifier.heightIn(min = 92.dp).widthIn(min = 88.dp)
                         } else {
@@ -309,6 +328,10 @@ fun CockpitScreen(
                     )
                     FilledTonalButton(
                         onClick = { viewModel.startDemoMode() },
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = motoTheme.surfaceElevated,
+                            contentColor = motoTheme.primary
+                        ),
                         modifier = if (isDvrLandscape) {
                             Modifier.heightIn(min = 92.dp).widthIn(min = 88.dp)
                         } else {
@@ -430,7 +453,7 @@ fun CockpitScreen(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
-                        .background(Color.DarkGray.copy(alpha = 0.3f), shape = MaterialTheme.shapes.large),
+                        .background(motoTheme.surface, shape = MaterialTheme.shapes.large),
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -451,7 +474,7 @@ fun CockpitScreen(
                                 fontSize = 10.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                color = if (isSelected) Color(0xFF00E5FF) else Color.Gray,
+                                color = if (isSelected) motoTheme.primary else motoTheme.textMuted,
                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
                             )
                         }
@@ -527,10 +550,12 @@ fun CockpitScreen(
                     FilterChip(
                         selected = chromeState.autoStartAbove5Kmh,
                         onClick = {
-                            val prefs = TelemetryPreferences(context)
-                            prefs.autoStartAbove5Kmh = !prefs.autoStartAbove5Kmh
-                            sendTelemetryServiceAction(context, TelemetryForegroundService.ACTION_SYNC_PREFS)
+                            toggleAutoStartMonitoring(context, chromeState.autoStartAbove5Kmh)
                         },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = motoTheme.secondary.copy(alpha = 0.2f),
+                            selectedLabelColor = motoTheme.secondary
+                        ),
                         modifier = Modifier.heightIn(min = 44.dp),
                         label = {
                             Text(
@@ -546,6 +571,10 @@ fun CockpitScreen(
                     )
                     FilledTonalButton(
                         onClick = { viewModel.startDemoMode() },
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = motoTheme.surfaceElevated,
+                            contentColor = motoTheme.primary
+                        ),
                         modifier = Modifier.heightIn(min = 44.dp),
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
                     ) {
@@ -613,6 +642,10 @@ fun CockpitScreen(
                     Button(
                         onClick = onStartAction,
                         enabled = activeBike != null,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = motoTheme.primary,
+                            contentColor = motoTheme.onPrimary
+                        ),
                         contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
                         modifier = Modifier.heightIn(min = 48.dp)
                     ) {
@@ -620,6 +653,8 @@ fun CockpitScreen(
                     }
                     OutlinedButton(
                         onClick = onCalibrateAction,
+                        border = BorderStroke(1.dp, motoTheme.secondary),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = motoTheme.secondary),
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                         modifier = Modifier.heightIn(min = 48.dp)
                     ) {
@@ -1030,13 +1065,14 @@ private fun PeakPairLabel(telemetryStateHolder: State<LiveTelemetryState>) {
 
 @Composable
 private fun GloveResetPillButton(onClick: () -> Unit) {
+    val motoTheme = LocalMotoTheme.current
     OutlinedButton(
         onClick = onClick,
         shape = RoundedCornerShape(50),
-        border = BorderStroke(1.5.dp, Color(0xFFFFD100)),
+        border = BorderStroke(1.5.dp, motoTheme.primary),
         colors = ButtonDefaults.outlinedButtonColors(
-            containerColor = Color(0xFF1A202B),
-            contentColor = Color.White
+            containerColor = motoTheme.surfaceElevated,
+            contentColor = motoTheme.textPrimary
         ),
         contentPadding = PaddingValues(horizontal = 18.dp, vertical = 0.dp),
         modifier = Modifier
@@ -1116,6 +1152,35 @@ private fun sendTelemetryServiceAction(context: Context, action: String) {
     } catch (_: Exception) {}
 }
 
+/** Persists the auto-start preference and starts or stops standby monitoring immediately. */
+private fun toggleAutoStartMonitoring(context: Context, currentEnabled: Boolean) {
+    val nextEnabled = !currentEnabled
+    TelemetryPreferences(context).autoStartAbove5Kmh = nextEnabled
+    if (nextEnabled) {
+        val hasFine = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        val hasCoarse = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.ACCESS_COARSE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        if (hasFine || hasCoarse) {
+            val intent = Intent(context, TelemetryForegroundService::class.java).apply {
+                action = TelemetryForegroundService.ACTION_START_MONITORING
+            }
+            try {
+                ContextCompat.startForegroundService(context, intent)
+            } catch (_: Exception) {
+            }
+        } else {
+            sendTelemetryServiceAction(context, TelemetryForegroundService.ACTION_SYNC_PREFS)
+        }
+    } else {
+        sendTelemetryServiceAction(context, TelemetryForegroundService.ACTION_STOP_MONITORING)
+    }
+}
+
 @Composable
 private fun localizedCalibrationStatus(status: String): String = when (status.uppercase()) {
     "LOCKED" -> tr("LOCKED", "UZAMKNUTÉ", "ล็อกแล้ว")
@@ -1175,6 +1240,7 @@ private fun LandscapeActionControls(
     onStartRide: () -> Unit,
     onCalibrateZero: () -> Unit
 ) {
+    val motoTheme = LocalMotoTheme.current
     val btnModifier = if (isDvrLandscape) {
         Modifier.heightIn(min = 92.dp).widthIn(min = 88.dp)
     } else {
@@ -1207,6 +1273,8 @@ private fun LandscapeActionControls(
             }
             OutlinedButton(
                 onClick = onCalibrateZero,
+                border = BorderStroke(1.dp, motoTheme.secondary),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = motoTheme.secondary),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                 modifier = btnModifier
             ) {
@@ -1228,6 +1296,10 @@ private fun LandscapeActionControls(
             Button(
                 onClick = onStartRide,
                 enabled = hasActiveBike,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = motoTheme.primary,
+                    contentColor = motoTheme.onPrimary
+                ),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                 modifier = btnModifier
             ) {
@@ -1235,6 +1307,8 @@ private fun LandscapeActionControls(
             }
             OutlinedButton(
                 onClick = onCalibrateZero,
+                border = BorderStroke(1.dp, motoTheme.secondary),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = motoTheme.secondary),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                 modifier = btnModifier
             ) {
@@ -1250,10 +1324,12 @@ fun LeanAngleGauge(
     peakLeftProvider: () -> Double,
     peakRightProvider: () -> Double
 ) {
-    Spacer(
-        modifier = Modifier
-            .fillMaxSize()
-            .drawWithCache {
+    val motoTheme = LocalMotoTheme.current
+    key(motoTheme) {
+        Spacer(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawWithCache {
                 val sweepAngle = 110f
                 val startAngle = 270f - (sweepAngle / 2f)
                 val radius = size.minDimension / 2f - 20f
@@ -1392,23 +1468,23 @@ fun LeanAngleGauge(
                 val horizonEnd = Offset(cx + radius * 0.85f, cy)
 
                 // Precomputed colors
-                val ridgeFillColor = Color(0xFF00BFA5).copy(alpha = 0.12f)
-                val ridgeStrokeColor = Color(0xFF00E5FF).copy(alpha = 0.12f)
+                val ridgeFillColor = motoTheme.secondary.copy(alpha = 0.14f)
+                val ridgeStrokeColor = motoTheme.secondary.copy(alpha = 0.25f)
                 val topo1Color = Color.White.copy(alpha = 0.12f)
-                val topo2Color = Color(0xFF00BFA5).copy(alpha = 0.12f)
+                val topo2Color = motoTheme.secondary.copy(alpha = 0.14f)
                 val tickColor = Color.White.copy(alpha = 0.5f)
-                val peakColor = Color.Red.copy(alpha = 0.7f)
-                val tireFillColor = Color(0xFF141C22)
+                val peakColor = RedlineCrimson.copy(alpha = 0.7f)
+                val tireFillColor = motoTheme.surface
                 val tireStrokeColor = Color(0xFF78909C)
                 val forkColor = Color(0xFFB0BEC5)
-                val beakFillColor = Color(0xFFFF5F1F)
-                val beakStrokeColor = Color(0xFFFFAB91)
-                val cowlFillColor = Color(0xFF14242B)
-                val cowlStrokeColor = Color(0xFF00BFA5).copy(alpha = 0.85f)
-                val screenFillColor = Color(0xFF0D151A).copy(alpha = 0.82f)
-                val screenStrokeColor = Color(0xFF00E5FF).copy(alpha = 0.9f)
+                val beakFillColor = motoTheme.primary
+                val beakStrokeColor = motoTheme.primary.copy(alpha = 0.7f)
+                val cowlFillColor = motoTheme.surfaceElevated
+                val cowlStrokeColor = motoTheme.secondary.copy(alpha = 0.85f)
+                val screenFillColor = motoTheme.background.copy(alpha = 0.82f)
+                val screenStrokeColor = motoTheme.primary.copy(alpha = 0.9f)
                 val barColor = Color(0xFFECEFF1)
-                val lightGlowColor = Color(0xFFFFB300).copy(alpha = 0.42f)
+                val lightGlowColor = motoTheme.gaugeGlow
                 val lightCoreColor = Color(0xFFFFF8E1)
 
                 onDrawBehind {
@@ -1545,7 +1621,8 @@ fun LeanAngleGauge(
                     }
                 }
             }
-    )
+        )
+    }
 }
 
 @Composable
@@ -1554,8 +1631,11 @@ fun MetricCard(
     value: String,
     modifier: Modifier = Modifier
 ) {
+    val motoTheme = LocalMotoTheme.current
     Card(
-        modifier = modifier.heightIn(min = 52.dp)
+        modifier = modifier.heightIn(min = 52.dp),
+        colors = CardDefaults.cardColors(containerColor = motoTheme.surface),
+        border = BorderStroke(1.dp, motoTheme.border)
     ) {
         Column(
             modifier = Modifier
@@ -1567,7 +1647,7 @@ fun MetricCard(
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
-                color = Color.Gray,
+                color = motoTheme.textMuted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -1592,6 +1672,7 @@ fun GForceGauge(
     longitudinalGProvider: () -> Double,
     lateralGProvider: () -> Double
 ) {
+    val motoTheme = LocalMotoTheme.current
     // Ring buffer for comet trail (10Hz samples); read inside onDrawBehind so outer scope stays idle
     val trailPoints = remember { mutableStateListOf<Pair<Double, Double>>() }
 
@@ -1605,70 +1686,72 @@ fun GForceGauge(
             }
     }
 
-    Spacer(
-        modifier = Modifier
-            .fillMaxSize()
-            .drawWithCache {
-                val radius = size.minDimension / 2f
-                val maxG = 1.5
-                val gridStroke = Stroke(width = 2f)
-                val gridColor = Color.DarkGray.copy(alpha = 0.5f)
-                val trailBaseColor = Color(0xFF00E5FF)
-                val dotColor = Color(0xFFFF2A54)
-                val ringRadii = floatArrayOf(radius / 3f, radius * (2f / 3f), radius)
-                val cx = size.width / 2f
-                val cy = size.height / 2f
-                val vStart = Offset(cx, 0f)
-                val vEnd = Offset(cx, size.height)
-                val hStart = Offset(0f, cy)
-                val hEnd = Offset(size.width, cy)
+    key(motoTheme) {
+        Spacer(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawWithCache {
+                    val radius = size.minDimension / 2f
+                    val maxG = 1.5
+                    val gridStroke = Stroke(width = 2f)
+                    val gridColor = motoTheme.border.copy(alpha = 0.7f)
+                    val trailBaseColor = motoTheme.secondary
+                    val dotColor = RedlineCrimson
+                    val ringRadii = floatArrayOf(radius / 3f, radius * (2f / 3f), radius)
+                    val cx = size.width / 2f
+                    val cy = size.height / 2f
+                    val vStart = Offset(cx, 0f)
+                    val vEnd = Offset(cx, size.height)
+                    val hStart = Offset(0f, cy)
+                    val hEnd = Offset(size.width, cy)
 
-                onDrawBehind {
-                    // Concentric circles
-                    for (r in ringRadii) {
-                        drawCircle(
-                            color = gridColor,
-                            radius = r,
-                            style = gridStroke
-                        )
-                    }
-
-                    // Crosshairs
-                    drawLine(color = gridColor, start = vStart, end = vEnd, strokeWidth = 2f)
-                    drawLine(color = gridColor, start = hStart, end = hEnd, strokeWidth = 2f)
-
-                    // Comet trail
-                    val count = trailPoints.size
-                    if (count > 0) {
-                        val invCount = 1f / count.toFloat()
-                        for (index in 0 until count) {
-                            val point = trailPoints[index]
-                            val alpha = (index + 1) * invCount
-                            val pointRadius = 10f * alpha
-                            val x = center.x + (((point.second / maxG).toFloat() * radius).takeIf { it.isFinite() } ?: 0f)
-                            val y = center.y - (((point.first / maxG).toFloat() * radius).takeIf { it.isFinite() } ?: 0f)
-
+                    onDrawBehind {
+                        // Concentric circles
+                        for (r in ringRadii) {
                             drawCircle(
-                                color = trailBaseColor.copy(alpha = alpha),
-                                radius = pointRadius,
-                                center = Offset(x, y)
+                                color = gridColor,
+                                radius = r,
+                                style = gridStroke
                             )
                         }
-                    }
 
-                    // Current G-force point
-                    val currentLat = lateralGProvider()
-                    val currentLong = longitudinalGProvider()
-                    val currentX = center.x + (((currentLat / maxG).toFloat() * radius).takeIf { it.isFinite() } ?: 0f)
-                    val currentY = center.y - (((currentLong / maxG).toFloat() * radius).takeIf { it.isFinite() } ?: 0f)
-                    drawCircle(
-                        color = dotColor,
-                        radius = 12f,
-                        center = Offset(currentX, currentY)
-                    )
+                        // Crosshairs
+                        drawLine(color = gridColor, start = vStart, end = vEnd, strokeWidth = 2f)
+                        drawLine(color = gridColor, start = hStart, end = hEnd, strokeWidth = 2f)
+
+                        // Comet trail
+                        val count = trailPoints.size
+                        if (count > 0) {
+                            val invCount = 1f / count.toFloat()
+                            for (index in 0 until count) {
+                                val point = trailPoints[index]
+                                val alpha = (index + 1) * invCount
+                                val pointRadius = 10f * alpha
+                                val x = center.x + (((point.second / maxG).toFloat() * radius).takeIf { it.isFinite() } ?: 0f)
+                                val y = center.y - (((point.first / maxG).toFloat() * radius).takeIf { it.isFinite() } ?: 0f)
+
+                                drawCircle(
+                                    color = trailBaseColor.copy(alpha = alpha),
+                                    radius = pointRadius,
+                                    center = Offset(x, y)
+                                )
+                            }
+                        }
+
+                        // Current G-force point
+                        val currentLat = lateralGProvider()
+                        val currentLong = longitudinalGProvider()
+                        val currentX = center.x + (((currentLat / maxG).toFloat() * radius).takeIf { it.isFinite() } ?: 0f)
+                        val currentY = center.y - (((currentLong / maxG).toFloat() * radius).takeIf { it.isFinite() } ?: 0f)
+                        drawCircle(
+                            color = dotColor,
+                            radius = 12f,
+                            center = Offset(currentX, currentY)
+                        )
+                    }
                 }
-            }
-    )
+        )
+    }
 }
 
 @Composable
@@ -1803,6 +1886,7 @@ fun formatDuration(seconds: Long): String {
 fun LabLayout(
     telemetryStateHolder: State<LiveTelemetryState>
 ) {
+    val motoTheme = LocalMotoTheme.current
     // Ring buffers for sparklines; mutated via snapshotFlow and read inside onDrawBehind
     val leanHistory = remember { mutableStateListOf<Float>() }
     val longGHistory = remember { mutableStateListOf<Float>() }
@@ -1831,21 +1915,21 @@ fun LabLayout(
         SparklineChart(
             title = tr("Lean Angle (°)", "Uhol náklonu (°)", "มุมเอียง (°)"),
             data = leanHistory,
-            color = Color(0xFF00E5FF),
+            color = motoTheme.secondary,
             yRange = -60f..60f,
             modifier = Modifier.weight(1f)
         )
         SparklineChart(
             title = tr("Longitudinal G", "Pozdĺžne preťaženie G", "แรง G แนวหน้า-หลัง"),
             data = longGHistory,
-            color = Color(0xFFFF2A54),
+            color = RedlineCrimson,
             yRange = -1.5f..1.5f,
             modifier = Modifier.weight(1f)
         )
         SparklineChart(
             title = tr("Lateral G", "Bočné preťaženie G", "แรง G ด้านข้าง"),
             data = latGHistory,
-            color = Color(0xFFFFEA00),
+            color = motoTheme.primary,
             yRange = -1.5f..1.5f,
             modifier = Modifier.weight(1f)
         )
@@ -1860,11 +1944,12 @@ fun SparklineChart(
     yRange: ClosedFloatingPointRange<Float>,
     modifier: Modifier = Modifier
 ) {
+    val motoTheme = LocalMotoTheme.current
     Column(modifier = modifier.fillMaxWidth()) {
         Text(
             text = title,
             style = MaterialTheme.typography.labelSmall,
-            color = Color.Gray,
+            color = motoTheme.textMuted,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
@@ -1872,7 +1957,7 @@ fun SparklineChart(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .background(Color.DarkGray.copy(alpha = 0.2f))
+                .background(motoTheme.surface)
         ) {
             Spacer(
                 modifier = Modifier

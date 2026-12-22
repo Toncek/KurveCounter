@@ -6,6 +6,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.ExistingPeriodicWorkPolicy
 import com.motogeek.telemetry.domain.maps.MapsforgeTileServer
+import com.motogeek.telemetry.service.AppForegroundTracker
 import com.motogeek.telemetry.worker.AutoWifiOfflineSyncScheduler
 import com.motogeek.telemetry.worker.MaintenanceCheckWorker
 import kotlinx.coroutines.CoroutineScope
@@ -18,6 +19,10 @@ import java.util.concurrent.TimeUnit
 class MotoGeekApplication : Application() {
     override fun onCreate() {
         super.onCreate()
+        AppForegroundTracker.register(this)
+        if (BuildConfig.IS_DVR_LAUNCHER) {
+            com.motogeek.telemetry.launcher.FastResumeStateStore.prewarmAsync(this)
+        }
         com.motogeek.telemetry.domain.navigation.KurveAppCoordinator.getInstance(this)
         com.motogeek.telemetry.domain.sync.DriveSyncScheduler.observeChanges(this)
         val appContext = applicationContext

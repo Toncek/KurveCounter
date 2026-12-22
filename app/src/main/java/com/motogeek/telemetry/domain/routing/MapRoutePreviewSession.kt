@@ -18,7 +18,8 @@ data class MapRoutePreviewSession(
     val puzzleModeEnabled: Boolean = false,
     val puzzleState: PuzzleState? = null,
     val loadedSavedRouteId: String? = null,
-    val loadedSavedRouteNote: String = ""
+    val loadedSavedRouteNote: String = "",
+    val enrichedRoutePois: List<EnrichedRoutePoi> = emptyList()
 ) {
     val hasOfferedRoutes: Boolean
         get() = previewRoutes.isNotEmpty()

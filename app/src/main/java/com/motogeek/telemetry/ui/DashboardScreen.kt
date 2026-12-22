@@ -36,6 +36,7 @@ import java.util.Locale
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DashboardScreen(viewModel: MainViewModel, navController: NavController) {
+    val motoTheme = LocalMotoTheme.current
     val activeBike by viewModel.activeMotorcycle.collectAsState()
     val allBikes by viewModel.allMotorcycles.collectAsState()
     val tcoStats by viewModel.tcoStats.collectAsState()
@@ -67,7 +68,7 @@ fun DashboardScreen(viewModel: MainViewModel, navController: NavController) {
                 title = {
                     Text(
                         text = tr("Analytics & TCO Dashboard", "Prehľad analytiky a TCO", "แดชบอร์ดวิเคราะห์และ TCO"),
-                        color = Color.White,
+                        color = motoTheme.textPrimary,
                         fontWeight = FontWeight.Bold,
                         fontSize = 18.sp
                     )
@@ -81,7 +82,7 @@ fun DashboardScreen(viewModel: MainViewModel, navController: NavController) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = tr("Back", "Späť", "กลับ"),
-                            tint = RacingAmberPrimary
+                            tint = motoTheme.primary
                         )
                     }
                 },
@@ -89,16 +90,16 @@ fun DashboardScreen(viewModel: MainViewModel, navController: NavController) {
                     TextButton(onClick = { viewModel.toggleAppLanguage() }) {
                         Text(
                             text = "${appLang.flagEmoji} ${appLang.shortLabel}",
-                            color = TelemetryIceCyan,
+                            color = motoTheme.secondary,
                             fontWeight = FontWeight.Bold,
                             fontSize = 11.sp
                         )
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = CarbonObsidianBg)
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = motoTheme.background)
             )
         },
-        containerColor = CarbonObsidianBg
+        containerColor = motoTheme.background
     ) { innerPadding ->
         Column(
             modifier = Modifier
@@ -140,13 +141,13 @@ fun DashboardScreen(viewModel: MainViewModel, navController: NavController) {
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(10.dp),
-                colors = CardDefaults.cardColors(containerColor = TftSurfaceDark),
-                border = BorderStroke(1.dp, TitaniumBorder)
+                colors = CardDefaults.cardColors(containerColor = motoTheme.surface),
+                border = BorderStroke(1.dp, motoTheme.border)
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
                         text = tr("TOTAL COST OF OWNERSHIP (TCO)", "CELKOVÉ NÁKLADY VLASTNÍCTVA (TCO)", "ต้นทุนการเป็นเจ้าของรวม (TCO)"),
-                        color = Color(0xFF6B7A99),
+                        color = motoTheme.textMuted.copy(alpha = 0.75f),
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.Monospace,
@@ -164,28 +165,28 @@ fun DashboardScreen(viewModel: MainViewModel, navController: NavController) {
                         Column {
                             Text(
                                 text = tr("TOTAL SPENT", "CELKOVO VYNALOŽENÉ", "ค่าใช้จ่ายรวม"),
-                                color = Color.Gray,
+                                color = motoTheme.textMuted,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold
                             )
                             SegmentedDigitalText(
                                 text = String.format(Locale.US, "%,d", tcoStats.totalCost.toInt()),
                                 unit = tcoStats.currency,
-                                color = Color.White,
+                                color = motoTheme.textPrimary,
                                 fontSize = 24.sp
                             )
                         }
                         Column(horizontalAlignment = Alignment.End) {
                             Text(
                                 text = tr("COST PER KM", "NÁKLADY NA KM", "ต้นทุนต่อ กม."),
-                                color = Color.Gray,
+                                color = motoTheme.textMuted,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold
                             )
                             SegmentedDigitalText(
                                 text = String.format(Locale.US, "%.2f", tcoStats.costPerKm),
                                 unit = "${tcoStats.currency}/KM",
-                                color = RacingAmberPrimary,
+                                color = motoTheme.primary,
                                 fontSize = 18.sp
                             )
                         }
@@ -202,21 +203,21 @@ fun DashboardScreen(viewModel: MainViewModel, navController: NavController) {
                         Column {
                             Text(
                                 text = tr("COST / MONTH", "NÁKLADY / MESIAC", "ค่าใช้จ่าย / เดือน"),
-                                color = Color.Gray,
+                                color = motoTheme.textMuted,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold
                             )
                             SegmentedDigitalText(
                                 text = String.format(Locale.US, "%.1f", tcoStats.costPerMonth),
                                 unit = "${tcoStats.currency}/mo",
-                                color = TelemetryIceCyan,
+                                color = motoTheme.secondary,
                                 fontSize = 16.sp
                             )
                         }
                         Column(horizontalAlignment = Alignment.End) {
                             Text(
                                 text = tr("OWNED DISTANCE", "NAJAZDENÉ VLASTNÍKOM", "ระยะทางที่ใช้งาน"),
-                                color = Color.Gray,
+                                color = motoTheme.textMuted,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -247,14 +248,14 @@ fun DashboardScreen(viewModel: MainViewModel, navController: NavController) {
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(12.dp)
-                                .background(TftSurfaceElevated, RoundedCornerShape(6.dp))
+                                .background(motoTheme.surfaceElevated, RoundedCornerShape(6.dp))
                         ) {
                             if (fuelWeight > 0f) {
                                 Box(
                                     modifier = Modifier
                                         .weight(fuelWeight.coerceAtLeast(0.01f))
                                         .fillMaxHeight()
-                                        .background(TelemetryIceCyan, RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp))
+                                        .background(motoTheme.secondary, RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp))
                                 )
                             }
                             if (serviceWeight > 0f) {
@@ -270,7 +271,7 @@ fun DashboardScreen(viewModel: MainViewModel, navController: NavController) {
                                     modifier = Modifier
                                         .weight(partsWeight.coerceAtLeast(0.01f))
                                         .fillMaxHeight()
-                                        .background(RacingAmberPrimary, RoundedCornerShape(topEnd = 6.dp, bottomEnd = 6.dp))
+                                        .background(motoTheme.primary, RoundedCornerShape(topEnd = 6.dp, bottomEnd = 6.dp))
                                 )
                             }
                         }
@@ -279,7 +280,7 @@ fun DashboardScreen(viewModel: MainViewModel, navController: NavController) {
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(8.dp)
-                                .background(TitaniumBorder, RoundedCornerShape(4.dp))
+                                .background(motoTheme.border, RoundedCornerShape(4.dp))
                         )
                     }
 
@@ -298,7 +299,7 @@ fun DashboardScreen(viewModel: MainViewModel, navController: NavController) {
                             label = tr("Fuel", "Palivo", "น้ำมัน"),
                             amount = "${tcoStats.totalFuelCost.toInt()} ${tcoStats.currency}",
                             subtitle = if (operatingSpend > 0) "$fuelPct%" else null,
-                            color = TelemetryIceCyan
+                            color = motoTheme.secondary
                         )
                         TcoLegendItem(
                             label = tr("Service", "Servis", "บริการ"),
@@ -310,13 +311,13 @@ fun DashboardScreen(viewModel: MainViewModel, navController: NavController) {
                             label = tr("Parts", "Diely", "อะไหล่"),
                             amount = "${tcoStats.totalPartsCost.toInt()} ${tcoStats.currency}",
                             subtitle = if (operatingSpend > 0) "$partsPct%" else null,
-                            color = RacingAmberPrimary
+                            color = motoTheme.primary
                         )
                         TcoLegendItem(
                             label = tr("Bike Price", "Kúpna cena", "ราคารถ"),
                             amount = "${tcoStats.purchasePrice.toInt()} ${tcoStats.currency}",
                             subtitle = null,
-                            color = Color.LightGray
+                            color = motoTheme.textMuted
                         )
                     }
                 }
@@ -328,8 +329,8 @@ fun DashboardScreen(viewModel: MainViewModel, navController: NavController) {
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(10.dp),
-                colors = CardDefaults.cardColors(containerColor = TftSurfaceDark),
-                border = BorderStroke(1.dp, TitaniumBorder)
+                colors = CardDefaults.cardColors(containerColor = motoTheme.surface),
+                border = BorderStroke(1.dp, motoTheme.border)
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Row(
@@ -339,7 +340,7 @@ fun DashboardScreen(viewModel: MainViewModel, navController: NavController) {
                     ) {
                         Text(
                             text = tr("FUEL ECONOMY & CONSUMPTION", "SPOTREBA A NÁKLADY NA PALIVO", "อัตราสิ้นเปลืองและค่าน้ำมัน"),
-                            color = Color(0xFF6B7A99),
+                            color = motoTheme.textMuted.copy(alpha = 0.75f),
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace,
@@ -347,12 +348,12 @@ fun DashboardScreen(viewModel: MainViewModel, navController: NavController) {
                         )
                         Surface(
                             shape = RoundedCornerShape(4.dp),
-                            color = TelemetryIceCyan.copy(alpha = 0.15f),
-                            border = BorderStroke(1.dp, TelemetryIceCyan.copy(alpha = 0.5f))
+                            color = motoTheme.secondary.copy(alpha = 0.15f),
+                            border = BorderStroke(1.dp, motoTheme.secondary.copy(alpha = 0.5f))
                         ) {
                             Text(
                                 text = "${fuelStats.fillCount} ${tr("FILLS", "TANKOVANÍ", "ครั้ง")}",
-                                color = TelemetryIceCyan,
+                                color = motoTheme.secondary,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 10.sp,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -365,8 +366,8 @@ fun DashboardScreen(viewModel: MainViewModel, navController: NavController) {
                     if (fuelStats.fillCount < 2 || fuelStats.avgLitersPer100Km <= 0.0) {
                         Surface(
                             shape = RoundedCornerShape(8.dp),
-                            color = TftSurfaceElevated,
-                            border = BorderStroke(1.dp, TitaniumBorder),
+                            color = motoTheme.surfaceElevated,
+                            border = BorderStroke(1.dp, motoTheme.border),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(modifier = Modifier.padding(12.dp)) {
@@ -376,7 +377,7 @@ fun DashboardScreen(viewModel: MainViewModel, navController: NavController) {
                                         "Zaznamenajte aspoň 2 tankovania do plna pre presný výpočet spotreby.",
                                         "บันทึกการเติมเต็มถังอย่างน้อย 2 ครั้งเพื่อคำนวณอัตราสิ้นเปลืองจริง"
                                     ),
-                                    color = Color.LightGray,
+                                    color = motoTheme.textPrimary.copy(alpha = 0.85f),
                                     fontSize = 12.sp
                                 )
                                 Spacer(modifier = Modifier.height(8.dp))
@@ -386,13 +387,13 @@ fun DashboardScreen(viewModel: MainViewModel, navController: NavController) {
                                 ) {
                                     Text(
                                         text = "${tr("Total Liters", "Celkovo litrov", "ลิตรรวม")}: ${String.format(Locale.US, "%.1f", fuelStats.totalLiters)} L",
-                                        color = TelemetryIceCyan,
+                                        color = motoTheme.secondary,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold
                                     )
                                     Text(
                                         text = "${tr("Total Spent", "Celkovo suma", "ค่าใช้จ่ายรวม")}: ${String.format(Locale.US, "%.0f", fuelStats.totalFuelCost)} ${tcoStats.currency}",
-                                        color = RacingAmberPrimary,
+                                        color = motoTheme.primary,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold
                                     )
@@ -408,7 +409,7 @@ fun DashboardScreen(viewModel: MainViewModel, navController: NavController) {
                             MetricPill(
                                 label = tr("AVG CONSUMPTION", "PRIEMERNÁ SPOTREBA", "สิ้นเปลืองเฉลี่ย"),
                                 value = UnitFormatter.formatConsumption(fuelStats.avgLitersPer100Km, settings.consumptionUnit),
-                                color = TelemetryIceCyan,
+                                color = motoTheme.secondary,
                                 modifier = Modifier.weight(1f)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
@@ -430,14 +431,14 @@ fun DashboardScreen(viewModel: MainViewModel, navController: NavController) {
                             MetricPill(
                                 label = tr("EFFICIENCY", "EFEKTIVITA", "ประสิทธิภาพ"),
                                 value = "${String.format(Locale.US, "%.1f", fuelStats.avgKmPerLiter)} KM/L",
-                                color = Color.White,
+                                color = motoTheme.textPrimary,
                                 modifier = Modifier.weight(1f)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             MetricPill(
                                 label = tr("AVG PRICE / L", "PRIEM. CENA / L", "ราคาเฉลี่ย / ลิตร"),
                                 value = "${String.format(Locale.US, "%.3f", fuelStats.avgPricePerLiter)} ${tcoStats.currency}",
-                                color = RacingAmberPrimary,
+                                color = motoTheme.primary,
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -452,14 +453,14 @@ fun DashboardScreen(viewModel: MainViewModel, navController: NavController) {
                             MetricPill(
                                 label = tr("TOTAL LITERS", "CELKOVO LITROV", "ลิตรรวม"),
                                 value = "${String.format(Locale.US, "%.1f", fuelStats.totalLiters)} L",
-                                color = Color.White,
+                                color = motoTheme.textPrimary,
                                 modifier = Modifier.weight(1f)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             MetricPill(
                                 label = tr("TRACKED SPAN", "SLEDOVANÝ ÚSEK", "ระยะทางที่ติดตาม"),
                                 value = UnitFormatter.formatDistance(fuelStats.trackedSpanKm, settings.distanceUnit, decimals = 0),
-                                color = TelemetryIceCyan,
+                                color = motoTheme.secondary,
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -473,8 +474,8 @@ fun DashboardScreen(viewModel: MainViewModel, navController: NavController) {
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(10.dp),
-                colors = CardDefaults.cardColors(containerColor = TftSurfaceDark),
-                border = BorderStroke(1.dp, TitaniumBorder)
+                colors = CardDefaults.cardColors(containerColor = motoTheme.surface),
+                border = BorderStroke(1.dp, motoTheme.border)
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Row(
@@ -484,7 +485,7 @@ fun DashboardScreen(viewModel: MainViewModel, navController: NavController) {
                     ) {
                         Text(
                             text = tr("RIDER TELEMETRY PERFORMANCE", "TELEMETRIA A VÝKON JAZDCA", "สมรรถนะและข้อมูลการขับขี่"),
-                            color = Color(0xFF6B7A99),
+                            color = motoTheme.textMuted.copy(alpha = 0.75f),
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace,
@@ -494,12 +495,12 @@ fun DashboardScreen(viewModel: MainViewModel, navController: NavController) {
                         // Riding Style Badge
                         Surface(
                             shape = RoundedCornerShape(4.dp),
-                            color = RacingAmberPrimary.copy(alpha = 0.2f),
-                            border = BorderStroke(1.dp, RacingAmberPrimary)
+                            color = motoTheme.primary.copy(alpha = 0.2f),
+                            border = BorderStroke(1.dp, motoTheme.primary)
                         ) {
                             Text(
                                 text = localizedStyleBadge,
-                                color = RacingAmberPrimary,
+                                color = motoTheme.primary,
                                 fontWeight = FontWeight.Black,
                                 fontSize = 10.sp,
                                 letterSpacing = 1.sp,
@@ -522,14 +523,14 @@ fun DashboardScreen(viewModel: MainViewModel, navController: NavController) {
                         MetricPill(
                             label = tr("DISTANCE", "VZDIALENOSŤ", "ระยะทาง"),
                             value = UnitFormatter.formatDistance(riderAnalytics.totalDistanceKm, settings.distanceUnit),
-                            color = Color.White,
+                            color = motoTheme.textPrimary,
                             modifier = Modifier.weight(1f)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         MetricPill(
                             label = if (isCarProfile) tr("DRIVE TIME", "ČAS JAZDY", "เวลาขับขี่") else tr("SADDLE TIME", "ČAS V SEDLE", "เวลาขี่"),
                             value = saddleTimeFormatted,
-                            color = TelemetryIceCyan,
+                            color = motoTheme.secondary,
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -566,7 +567,7 @@ fun DashboardScreen(viewModel: MainViewModel, navController: NavController) {
                         MetricPill(
                             label = tr("ELEVATION GAIN", "PREVÝŠENIE", "ความสูงสะสม"),
                             value = UnitFormatter.formatAltitude(riderAnalytics.totalElevationGainM, settings.altitudeUnit),
-                            color = Color.White,
+                            color = motoTheme.textPrimary,
                             modifier = Modifier.weight(1f)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
@@ -586,7 +587,7 @@ fun DashboardScreen(viewModel: MainViewModel, navController: NavController) {
                                 ) ?: 0.0
                                 LeanAngleFilterPolicy.formatPeakPair(safeLeft, safeRight)
                             },
-                            color = RacingAmberPrimary,
+                            color = motoTheme.primary,
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -601,7 +602,7 @@ fun DashboardScreen(viewModel: MainViewModel, navController: NavController) {
                         MetricPill(
                             label = tr("CORNERS L/R", "ZÁKRUTY Ľ/P", "โค้ง ซ้าย/ขวา"),
                             value = "${riderAnalytics.totalLeftCorners} L / ${riderAnalytics.totalRightCorners} R",
-                            color = TelemetryIceCyan,
+                            color = motoTheme.secondary,
                             modifier = Modifier.weight(1f)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
@@ -626,8 +627,8 @@ fun DashboardScreen(viewModel: MainViewModel, navController: NavController) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(TftSurfaceElevated, RoundedCornerShape(8.dp))
-                            .border(BorderStroke(1.dp, TitaniumBorder), RoundedCornerShape(8.dp))
+                            .background(motoTheme.surfaceElevated, RoundedCornerShape(8.dp))
+                            .border(BorderStroke(1.dp, motoTheme.border), RoundedCornerShape(8.dp))
                             .padding(10.dp)
                     ) {
                         Row(
@@ -636,14 +637,14 @@ fun DashboardScreen(viewModel: MainViewModel, navController: NavController) {
                         ) {
                             Text(
                                 text = tr("CORNER SYMMETRY", "SYMETRIA ZÁKRUT", "สมดุลโค้งซ้าย/ขวา"),
-                                color = Color.Gray,
+                                color = motoTheme.textMuted,
                                 fontSize = 9.sp,
                                 fontWeight = FontWeight.Bold,
                                 fontFamily = FontFamily.Monospace
                             )
                             Text(
                                 text = "${riderAnalytics.totalLeftCorners} ${tr("L", "Ľ", "ซ")} ($leftPct%) • ${riderAnalytics.totalRightCorners} ${tr("R", "P", "ข")} ($rightPct%)",
-                                color = Color.White,
+                                color = motoTheme.textPrimary,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
                                 fontFamily = FontFamily.Monospace
@@ -656,19 +657,19 @@ fun DashboardScreen(viewModel: MainViewModel, navController: NavController) {
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(8.dp)
-                                .background(CarbonObsidianBg, RoundedCornerShape(4.dp))
+                                .background(motoTheme.background, RoundedCornerShape(4.dp))
                         ) {
                             Box(
                                 modifier = Modifier
                                     .weight(leftRatio)
                                     .fillMaxHeight()
-                                    .background(TelemetryIceCyan, RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp))
+                                    .background(motoTheme.secondary, RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp))
                             )
                             Box(
                                 modifier = Modifier
                                     .weight(1f - leftRatio)
                                     .fillMaxHeight()
-                                    .background(RacingAmberPrimary, RoundedCornerShape(topEnd = 4.dp, bottomEnd = 4.dp))
+                                    .background(motoTheme.primary, RoundedCornerShape(topEnd = 4.dp, bottomEnd = 4.dp))
                             )
                         }
                     }
@@ -683,14 +684,14 @@ fun DashboardScreen(viewModel: MainViewModel, navController: NavController) {
                         MetricPill(
                             label = tr("TRAIL BRAKING", "TRAIL BRAKING", "เทรลเบรก"),
                             value = "${riderAnalytics.avgTrailBrakingPct.toInt()}%",
-                            color = TelemetryIceCyan,
+                            color = motoTheme.secondary,
                             modifier = Modifier.weight(1f)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         MetricPill(
                             label = tr("MAX TURN-IN", "MAX. NÁJAZD", "อัตราพลิกรถสูงสุด"),
                             value = "${riderAnalytics.peakTurnInRateDegPerSec.toInt()}°/s",
-                            color = RacingAmberPrimary,
+                            color = motoTheme.primary,
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -719,7 +720,7 @@ fun DashboardScreen(viewModel: MainViewModel, navController: NavController) {
                         MetricPill(
                             label = tr("PEAK ACCEL", "MAX. ZRÝCHLENIE", "แรงเร่งสูงสุด"),
                             value = String.format(Locale.US, "%.2f G", riderAnalytics.peakAccelG),
-                            color = RacingAmberPrimary,
+                            color = motoTheme.primary,
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -730,7 +731,7 @@ fun DashboardScreen(viewModel: MainViewModel, navController: NavController) {
                     MetricPill(
                         label = tr("TOTAL RIDES", "CELKOVO JÁZD", "จำนวนทริปทั้งหมด"),
                         value = "${riderAnalytics.totalRides} ${tr("SESSIONS", "JÁZD", "ทริป")}",
-                        color = Color.White,
+                        color = motoTheme.textPrimary,
                         modifier = Modifier.fillMaxWidth()
                     )
 
@@ -738,21 +739,24 @@ fun DashboardScreen(viewModel: MainViewModel, navController: NavController) {
 
                     Button(
                         onClick = { navController.navigate("history") },
-                        colors = ButtonDefaults.buttonColors(containerColor = TftSurfaceElevated),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = motoTheme.surfaceElevated,
+                            contentColor = motoTheme.textPrimary
+                        ),
                         shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(1.dp, TitaniumBorder),
+                        border = BorderStroke(1.dp, motoTheme.border),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Icon(
                             imageVector = Icons.Default.Route,
                             contentDescription = null,
-                            tint = RacingAmberPrimary,
+                            tint = motoTheme.primary,
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = tr("View Ride History & Trajectory Heatmaps", "Zobraziť históriu jázd a mapu trajektórií", "ดูประวัติการขับขี่และแผนที่ความร้อน"),
-                            color = Color.White,
+                            color = motoTheme.textPrimary,
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -765,13 +769,13 @@ fun DashboardScreen(viewModel: MainViewModel, navController: NavController) {
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(10.dp),
-                colors = CardDefaults.cardColors(containerColor = TftSurfaceDark),
-                border = BorderStroke(1.dp, TitaniumBorder)
+                colors = CardDefaults.cardColors(containerColor = motoTheme.surface),
+                border = BorderStroke(1.dp, motoTheme.border)
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
                         text = tr("PERSONAL BESTS & TOP RIDES", "OSOBNÉ REKORDY A NAJLEPŠIE JAZDY", "สถิติส่วนตัวและทริปยอดเยี่ยม"),
-                        color = Color(0xFF6B7A99),
+                        color = motoTheme.textMuted.copy(alpha = 0.75f),
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.Monospace,
@@ -783,7 +787,7 @@ fun DashboardScreen(viewModel: MainViewModel, navController: NavController) {
                     if (riderAnalytics.totalRides == 0) {
                         Text(
                             text = tr("No recorded rides yet", "Zatiaľ žiadne zaznamenané jazdy", "ยังไม่มีการบันทึกทริป"),
-                            color = Color.Gray,
+                            color = motoTheme.textMuted,
                             fontSize = 12.sp
                         )
                     } else {
@@ -795,7 +799,7 @@ fun DashboardScreen(viewModel: MainViewModel, navController: NavController) {
                                     title = tr("Deepest Lean", "Najhlbší náklon", "เอียงรถลึกสุด"),
                                     mainMetric = "${peakLean.toInt()}°",
                                     subtitle = "${ride.name ?: "${tr("Ride", "Jazda", "ทริป")} #${ride.rideId}"} • ${UnitFormatter.formatDistance(ride.distanceKm, settings.distanceUnit)}",
-                                    accentColor = RacingAmberPrimary,
+                                    accentColor = motoTheme.primary,
                                     onClick = { navController.navigate("history?rideId=${ride.rideId}") }
                                 )
                                 Spacer(modifier = Modifier.height(8.dp))
@@ -821,7 +825,7 @@ fun DashboardScreen(viewModel: MainViewModel, navController: NavController) {
                                 title = tr("Longest Ride", "Najdlhšia jazda", "ทริปไกลที่สุด"),
                                 mainMetric = UnitFormatter.formatDistance(ride.distanceKm, settings.distanceUnit),
                                 subtitle = "${ride.name ?: "${tr("Ride", "Jazda", "ทริป")} #${ride.rideId}"} • ${rideMins} min",
-                                accentColor = TelemetryIceCyan,
+                                accentColor = motoTheme.secondary,
                                 onClick = { navController.navigate("history?rideId=${ride.rideId}") }
                             )
                         }
@@ -842,13 +846,14 @@ private fun PersonalBestRideRow(
     accentColor: Color,
     onClick: () -> Unit
 ) {
+    val motoTheme = LocalMotoTheme.current
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(8.dp),
-        color = TftSurfaceElevated,
-        border = BorderStroke(1.dp, TitaniumBorder)
+        color = motoTheme.surfaceElevated,
+        border = BorderStroke(1.dp, motoTheme.border)
     ) {
         Row(
             modifier = Modifier
@@ -860,14 +865,14 @@ private fun PersonalBestRideRow(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
-                    color = Color.Gray,
+                    color = motoTheme.textMuted,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = subtitle,
-                    color = Color.White,
+                    color = motoTheme.textPrimary,
                     fontSize = 12.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -886,7 +891,7 @@ private fun PersonalBestRideRow(
                 Icon(
                     imageVector = Icons.Default.ChevronRight,
                     contentDescription = null,
-                    tint = Color.Gray,
+                    tint = motoTheme.textMuted,
                     modifier = Modifier.size(18.dp)
                 )
             }
@@ -901,6 +906,7 @@ private fun TcoLegendItem(
     subtitle: String?,
     color: Color
 ) {
+    val motoTheme = LocalMotoTheme.current
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
@@ -909,12 +915,12 @@ private fun TcoLegendItem(
                     .background(color, RoundedCornerShape(2.dp))
             )
             Spacer(modifier = Modifier.width(4.dp))
-            Text(label, color = Color.Gray, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+            Text(label, color = motoTheme.textMuted, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
         }
         Spacer(modifier = Modifier.height(2.dp))
         Text(
             text = amount,
-            color = Color.White,
+            color = motoTheme.textPrimary,
             fontSize = 11.sp,
             fontWeight = FontWeight.Bold,
             fontFamily = FontFamily.Monospace
@@ -937,11 +943,12 @@ private fun MetricPill(
     color: Color,
     modifier: Modifier = Modifier
 ) {
+    val motoTheme = LocalMotoTheme.current
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(8.dp),
-        color = TftSurfaceElevated,
-        border = BorderStroke(1.dp, TitaniumBorder)
+        color = motoTheme.surfaceElevated,
+        border = BorderStroke(1.dp, motoTheme.border)
     ) {
         Column(
             modifier = Modifier
@@ -951,7 +958,7 @@ private fun MetricPill(
         ) {
             Text(
                 text = label,
-                color = Color.Gray,
+                color = motoTheme.textMuted,
                 fontSize = 9.sp,
                 fontWeight = FontWeight.Bold,
                 fontFamily = FontFamily.Monospace,

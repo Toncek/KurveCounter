@@ -638,8 +638,22 @@ class OfflineMapManager(private val context: Context) {
         options: MapRenderOptions = MapRenderOptions()
     ): ResolvedMapStyle {
         val isFullOffline = NetworkPolicyGuard.isFullOfflineMode(context)
-        val effectiveId = if (isFullOffline && (selectedSourceId.isBlank() || selectedSourceId.startsWith("ONLINE_"))) {
-            findBestLocalOfflineSourceId() ?: selectedSourceId.ifBlank { MapStyleBuilder.SOURCE_OUTDOOR_TOURING }
+        val bestLocal = findBestLocalOfflineSourceId()
+        val isConnectedToWifi = NetworkPolicyGuard.isConnectedToWifi(context)
+        val preferLocalOffline = OfflineMapFirstPolicy.shouldPreferLocalOfflineSource(
+            isDvrLauncher = BuildConfig.IS_DVR_LAUNCHER,
+            isFullOfflineMode = isFullOffline,
+            isConnectedToUnmeteredWifi = isConnectedToWifi,
+            hasLocalOfflineSource = bestLocal != null
+        )
+        val effectiveId = if (
+            preferLocalOffline &&
+            bestLocal != null &&
+            (selectedSourceId.isBlank() ||
+                selectedSourceId.startsWith("ONLINE_") ||
+                selectedSourceId == MapStyleBuilder.SOURCE_OUTDOOR_TOURING)
+        ) {
+            bestLocal
         } else {
             selectedSourceId.ifBlank {
                 getActiveMapsforgeFile()?.let { "OFFLINE_MAPSFORGE:${it.name}" }

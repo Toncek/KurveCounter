@@ -38,6 +38,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AddLocationAlt
 import androidx.compose.material.icons.filled.AltRoute
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.CloseFullscreen
 import androidx.compose.material.icons.filled.DeleteSweep
@@ -121,6 +122,7 @@ import com.motogeek.telemetry.domain.poi.PoiLayerSource
 import com.motogeek.telemetry.domain.poi.PoiResultItem
 import com.motogeek.telemetry.domain.routing.BrouterSegmentManager
 import com.motogeek.telemetry.domain.routing.ComputedRoute
+import com.motogeek.telemetry.domain.routing.EnrichedRoutePoi
 import com.motogeek.telemetry.domain.routing.GeoUtils
 import com.motogeek.telemetry.domain.routing.MotorbikeType
 import com.motogeek.telemetry.domain.routing.PlannerWaypointHelper
@@ -129,6 +131,7 @@ import com.motogeek.telemetry.domain.routing.PreferredRoadHelper
 import com.motogeek.telemetry.domain.routing.PreferredRoadSegment
 import com.motogeek.telemetry.domain.routing.PuzzleState
 import com.motogeek.telemetry.domain.routing.RankedBetweenPoi
+import com.motogeek.telemetry.domain.routing.RouteEnrichmentEngine
 import com.motogeek.telemetry.domain.routing.RoutePlannerEngine
 import com.motogeek.telemetry.domain.routing.RoutePreviewStyle
 import com.motogeek.telemetry.domain.routing.RoutePuzzleEngine
@@ -148,6 +151,7 @@ import com.motogeek.telemetry.ui.planner.AddBetweenStopSheet
 import com.motogeek.telemetry.ui.planner.PlannerItineraryCard
 import com.motogeek.telemetry.ui.planner.PlannerStartPickerCard
 import com.motogeek.telemetry.ui.planner.PreferredRoadsSheet
+import com.motogeek.telemetry.ui.planner.RouteEnrichSheetDialog
 import com.motogeek.telemetry.ui.planner.SaveRouteSheetDialog
 import com.motogeek.telemetry.ui.planner.UnifiedSavedRoutesSheet
 import com.motogeek.telemetry.ui.planner.localizedLabel
@@ -155,6 +159,7 @@ import com.motogeek.telemetry.ui.theme.ApexEmeraldGreen
 import com.motogeek.telemetry.ui.theme.AppLang
 import com.motogeek.telemetry.ui.theme.CarbonObsidianBg
 import com.motogeek.telemetry.ui.theme.LocalAppLang
+import com.motogeek.telemetry.ui.theme.LocalMotoTheme
 import com.motogeek.telemetry.ui.theme.RacingAmberPrimary
 import com.motogeek.telemetry.ui.theme.RedlineCrimson
 import com.motogeek.telemetry.ui.theme.TelemetryIceCyan
@@ -185,6 +190,7 @@ fun RoutePlannerScreen(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val appLang = LocalAppLang.current
+    val motoTheme = LocalMotoTheme.current
     val settings by viewModel.settingsSnapshot.collectAsState()
     val activeVehicle by viewModel.activeMotorcycle.collectAsState()
     val savedRoutes by viewModel.plannedRoutes.collectAsState()
@@ -320,6 +326,10 @@ fun RoutePlannerScreen(
     var showSaveDialog by remember { mutableStateOf(false) }
     var showSavedRoutesSheet by remember { mutableStateOf(false) }
     var showPreferredRoadsSheet by remember { mutableStateOf(false) }
+    var enrichedPois by remember { mutableStateOf<List<EnrichedRoutePoi>>(emptyList()) }
+    var isEnriching by remember { mutableStateOf(false) }
+    var showEnrichSheet by remember { mutableStateOf(false) }
+    var enrichJob by remember { mutableStateOf<Job?>(null) }
     var longPressedCoord by remember { mutableStateOf<Pair<Double, Double>?>(null) }
     var isExtractingPreferredRoad by remember { mutableStateOf(false) }
     var handledInitialRouteId by remember { mutableStateOf<String?>(null) }
@@ -375,6 +385,10 @@ fun RoutePlannerScreen(
 
     fun invalidateComputedRoute() {
         bikeTypeCalcJob?.cancel()
+        enrichJob?.cancel()
+        isEnriching = false
+        enrichedPois = emptyList()
+        showEnrichSheet = false
         computedRoute = null
         routeOptions = emptyList()
         selectedOptionId = null
@@ -586,13 +600,73 @@ fun RoutePlannerScreen(
         }
     }
 
+    fun runRouteEnrichment(route: ComputedRoute) {
+        if (route.points.size < 2) return
+        enrichJob?.cancel()
+        isEnriching = true
+        showEnrichSheet = true
+        enrichJob = scope.launch {
+            try {
+                val res = RouteEnrichmentEngine.enrichRoute(
+                    route = route,
+                    osmFreeSearchClient = viewModel.osmFreeSearchClient,
+                    maxDetourMinutes = RouteEnrichmentEngine.DEFAULT_MAX_DETOUR_MINUTES,
+                    onPartialResults = { partial ->
+                        withContext(Dispatchers.Main) {
+                            enrichedPois = partial
+                        }
+                        viewModel.cacheEnrichedRoutePois(
+                            route.routeId,
+                            partial.map { it.toMapPoiResultItem() }
+                        )
+                    }
+                )
+                res.getOrNull()?.let { finalList ->
+                    enrichedPois = finalList
+                    viewModel.cacheEnrichedRoutePois(
+                        route.routeId,
+                        finalList.map { it.toMapPoiResultItem() }
+                    )
+                }
+            } finally {
+                isEnriching = false
+            }
+        }
+    }
+
+    fun toggleEnrichedPoi(item: EnrichedRoutePoi) {
+        val route = activeRoute ?: return
+        val alreadyAdded = RouteEnrichmentEngine.isPoiInWaypoints(waypoints, item.poi)
+        val (updatedWaypoints, changed) = if (alreadyAdded) {
+            RouteEnrichmentEngine.removePoiFromWaypoints(waypoints, item.poi)
+        } else {
+            RouteEnrichmentEngine.insertPoiOptimally(
+                waypoints = waypoints,
+                routePoints = route.points,
+                poi = item.poi,
+                defaultProfileCode = selectedDefaultProfile.code
+            )
+        }
+        if (!changed) return
+        hasInitializedStart = true
+        waypoints = updatedWaypoints
+        calculateRouteOptions()
+    }
+
     fun startRouteOnMap(route: ComputedRoute) {
-        viewModel.startNavigation(route)
+        viewModel.startNavigation(
+            route = route,
+            enrichedPois = enrichedPois.map { it.toMapPoiResultItem() }
+        )
         navController.navigate("map")
     }
 
     fun loadSavedRouteIntoEditor(entity: PlannedRouteEntity) {
         val route = SavedRouteHelper.decodeSavedRoute(entity).route
+        enrichJob?.cancel()
+        isEnriching = false
+        enrichedPois = emptyList()
+        showEnrichSheet = false
         hasInitializedStart = true
         waypoints = route.waypoints
         loadedRouteId = entity.routeId
@@ -990,7 +1064,7 @@ fun RoutePlannerScreen(
                         Icon(
                             Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = trRes(R.string.action_back),
-                            tint = RacingAmberPrimary
+                            tint = motoTheme.primary
                         )
                     }
                 },
@@ -1003,8 +1077,8 @@ fun RoutePlannerScreen(
                             badge = {
                                 if (activeSavedCount > 0) {
                                     Badge(
-                                        containerColor = RacingAmberPrimary,
-                                        contentColor = Color.White
+                                        containerColor = motoTheme.primary,
+                                        contentColor = motoTheme.onPrimary
                                     ) {
                                         Text("$activeSavedCount", fontSize = 9.sp)
                                     }
@@ -1014,7 +1088,7 @@ fun RoutePlannerScreen(
                             Icon(
                                 Icons.Default.FolderOpen,
                                 contentDescription = tr("Load Route", "Načítať trasu", "โหลดเส้นทาง"),
-                                tint = TelemetryIceCyan
+                                tint = motoTheme.secondary
                             )
                         }
                     }
@@ -1039,7 +1113,7 @@ fun RoutePlannerScreen(
                         Icon(
                             Icons.Default.Sync,
                             contentDescription = tr("Sync Routes", "Synchronizovať trasy", "ซิงค์เส้นทาง"),
-                            tint = TelemetryIceCyan
+                            tint = motoTheme.secondary
                         )
                     }
                     if (waypoints.isNotEmpty()) {
@@ -1063,10 +1137,10 @@ fun RoutePlannerScreen(
                         }
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = CarbonObsidianBg)
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = motoTheme.background)
             )
         },
-        containerColor = CarbonObsidianBg
+        containerColor = motoTheme.background
     ) { innerPadding ->
         Column(
             modifier = Modifier
@@ -1079,6 +1153,11 @@ fun RoutePlannerScreen(
                     .fillMaxWidth()
                     .height(if (isMapExpanded) 440.dp else 290.dp)
             ) {
+                val combinedOsmPoiPins = remember(placeSearchResults, enrichedPois) {
+                    (enrichedPois.map { it.toMapPoiResultItem() } + placeSearchResults)
+                        .filter { it.canPlotOnOsmMap }
+                        .distinctBy { it.id }
+                }
                 KurveMapLibreView(
                     modifier = Modifier.fillMaxSize(),
                     theme = plannerMapTheme,
@@ -1092,7 +1171,7 @@ fun RoutePlannerScreen(
                     followUser = false,
                     routePoints = puzzleState?.composedRoute?.points ?: selectedRoute?.points.orEmpty(),
                     waypoints = waypoints,
-                    osmPoiPins = placeSearchResults,
+                    osmPoiPins = combinedOsmPoiPins,
                     cameraCommand = cameraCommand,
                     routeTerrainSegments = activeRoute?.terrainSegments.orEmpty(),
                     showTerrainColors = true,
@@ -1118,7 +1197,14 @@ fun RoutePlannerScreen(
                             mapVisibleRadiusMeters = visibleRadiusMeters
                         }
                     },
-                    onPoiClick = { poi -> addPoiAsWaypoint(poi) },
+                    onPoiClick = { poi ->
+                        val matched = enrichedPois.firstOrNull { it.poi.id == poi.id }
+                        if (matched != null && activeRoute != null) {
+                            toggleEnrichedPoi(matched)
+                        } else {
+                            addPoiAsWaypoint(poi)
+                        }
+                    },
                     onPreviewRouteClick = { id ->
                         puzzleModeEnabled = false
                         puzzleState = null
@@ -1155,7 +1241,7 @@ fun RoutePlannerScreen(
                 )
 
                 Surface(
-                    color = CarbonObsidianBg.copy(alpha = 0.85f),
+                    color = motoTheme.background.copy(alpha = 0.85f),
                     shape = RoundedCornerShape(8.dp),
                     modifier = Modifier
                         .align(Alignment.TopStart)
@@ -1181,9 +1267,9 @@ fun RoutePlannerScreen(
                 ) {
                     Surface(
                         onClick = { isMapExpanded = !isMapExpanded },
-                        color = CarbonObsidianBg.copy(alpha = 0.88f),
+                        color = motoTheme.background.copy(alpha = 0.88f),
                         shape = CircleShape,
-                        border = BorderStroke(1.dp, TitaniumBorder),
+                        border = BorderStroke(1.dp, motoTheme.border),
                         modifier = Modifier.size(48.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -1204,16 +1290,16 @@ fun RoutePlannerScreen(
                                 flyToZoom = 13.0
                             )
                         },
-                        color = CarbonObsidianBg.copy(alpha = 0.88f),
+                        color = motoTheme.background.copy(alpha = 0.88f),
                         shape = CircleShape,
-                        border = BorderStroke(1.dp, TelemetryIceCyan.copy(alpha = 0.65f)),
+                        border = BorderStroke(1.dp, motoTheme.secondary.copy(alpha = 0.65f)),
                         modifier = Modifier.size(48.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Default.MyLocation,
                                 contentDescription = tr("Center on me", "Centrovať na polohu", "กึ่งกลางที่ตำแหน่งฉัน"),
-                                tint = TelemetryIceCyan,
+                                tint = motoTheme.secondary,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -1231,16 +1317,16 @@ fun RoutePlannerScreen(
                                     )
                                 }
                             },
-                            color = CarbonObsidianBg.copy(alpha = 0.88f),
+                            color = motoTheme.background.copy(alpha = 0.88f),
                             shape = CircleShape,
-                            border = BorderStroke(1.dp, RacingAmberPrimary.copy(alpha = 0.65f)),
+                            border = BorderStroke(1.dp, motoTheme.primary.copy(alpha = 0.65f)),
                             modifier = Modifier.size(48.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     imageVector = Icons.Default.CenterFocusStrong,
                                     contentDescription = tr("Fit route", "Prispôsobiť trasu", "แสดงเส้นทางทั้งหมด"),
-                                    tint = RacingAmberPrimary,
+                                    tint = motoTheme.primary,
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
@@ -1270,7 +1356,7 @@ fun RoutePlannerScreen(
                                 )
                             )
                         },
-                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = TelemetryIceCyan) },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = motoTheme.secondary) },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(onSearch = { runPlaceSearch() }),
@@ -1279,21 +1365,24 @@ fun RoutePlannerScreen(
                     Button(
                         onClick = { runPlaceSearch() },
                         enabled = !isSearchingPlace && placeSearchQuery.isNotBlank(),
-                        colors = ButtonDefaults.buttonColors(containerColor = TelemetryIceCyan),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = motoTheme.secondary,
+                            contentColor = motoTheme.onSecondary
+                        ),
                         modifier = Modifier.heightIn(min = 48.dp)
                     ) {
                         if (isSearchingPlace) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.Black)
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = motoTheme.onSecondary)
                         } else {
-                            Text(tr("Find", "Nájsť", "ค้นหา"), color = Color.Black, fontWeight = FontWeight.Bold)
+                            Text(tr("Find", "Nájsť", "ค้นหา"), color = motoTheme.onSecondary, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
 
                 if (matchingSavedPlaces.isNotEmpty() || placeSearchResults.isNotEmpty()) {
                     Card(
-                        colors = CardDefaults.cardColors(containerColor = TftSurfaceDark),
-                        border = BorderStroke(1.dp, TelemetryIceCyan.copy(alpha = 0.6f))
+                        colors = CardDefaults.cardColors(containerColor = motoTheme.surface),
+                        border = BorderStroke(1.dp, motoTheme.secondary.copy(alpha = 0.6f))
                     ) {
                         Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             matchingSavedPlaces.forEach { saved ->
@@ -1334,7 +1423,7 @@ fun RoutePlannerScreen(
                             }
                             placeSearchResults.take(5).forEach { poi ->
                                 val poiCat = MapPinCategory.resolveForPoi(poi)
-                                val poiColor = parseHexColor(poiCat.badgeColorHex, TelemetryIceCyan)
+                                val poiColor = parseHexColor(poiCat.badgeColorHex, motoTheme.secondary)
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1358,7 +1447,7 @@ fun RoutePlannerScreen(
                                         val distTxt = poi.formattedDistance(settings.distanceUnit)
                                         val subTxt = listOf(distTxt, poi.address).filter { it.isNotBlank() }.joinToString(" • ")
                                         if (subTxt.isNotBlank()) {
-                                            Text(subTxt, color = TelemetryIceCyan, fontSize = 10.sp)
+                                            Text(subTxt, color = motoTheme.secondary, fontSize = 10.sp)
                                         }
                                     }
                                     Icon(Icons.Default.AddLocationAlt, contentDescription = null, tint = ApexEmeraldGreen, modifier = Modifier.size(20.dp))
@@ -1422,8 +1511,8 @@ fun RoutePlannerScreen(
                         }
                         Surface(
                             onClick = { setStartFromGps() },
-                            color = TelemetryIceCyan.copy(alpha = 0.14f),
-                            border = BorderStroke(1.dp, TelemetryIceCyan.copy(alpha = 0.6f)),
+                            color = motoTheme.secondary.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, motoTheme.secondary.copy(alpha = 0.6f)),
                             shape = RoundedCornerShape(999.dp),
                             modifier = Modifier.heightIn(min = 48.dp)
                         ) {
@@ -1432,10 +1521,10 @@ fun RoutePlannerScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Icon(Icons.Default.MyLocation, contentDescription = null, tint = TelemetryIceCyan, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Default.MyLocation, contentDescription = null, tint = motoTheme.secondary, modifier = Modifier.size(16.dp))
                                 Text(
                                     text = tr("GPS", "GPS", "GPS"),
-                                    color = TelemetryIceCyan,
+                                    color = motoTheme.secondary,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
@@ -1479,13 +1568,13 @@ fun RoutePlannerScreen(
                             Icon(
                                 imageVector = Icons.Default.PublicOff,
                                 contentDescription = null,
-                                tint = if (settings.avoidBorderCrossings) RacingAmberPrimary else Color.LightGray,
+                                tint = if (settings.avoidBorderCrossings) motoTheme.primary else Color.LightGray,
                                 modifier = Modifier.size(15.dp)
                             )
                         },
                         colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = RacingAmberPrimary.copy(alpha = 0.2f),
-                            selectedLabelColor = RacingAmberPrimary
+                            selectedContainerColor = motoTheme.primary.copy(alpha = 0.2f),
+                            selectedLabelColor = motoTheme.primary
                         ),
                         label = {
                             Text(
@@ -1504,10 +1593,14 @@ fun RoutePlannerScreen(
                             Icon(
                                 imageVector = Icons.Default.Tune,
                                 contentDescription = null,
-                                tint = if (showTuneOptions) TelemetryIceCyan else Color.LightGray,
+                                tint = if (showTuneOptions) motoTheme.secondary else Color.LightGray,
                                 modifier = Modifier.size(15.dp)
                             )
                         },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = motoTheme.secondary.copy(alpha = 0.2f),
+                            selectedLabelColor = motoTheme.secondary
+                        ),
                         label = {
                             Text(
                                 text = tr("Tune", "Ladenie", "ปรับแต่ง"),
@@ -1549,8 +1642,8 @@ fun RoutePlannerScreen(
 
                 AnimatedVisibility(visible = showTuneOptions) {
                     Card(
-                        colors = CardDefaults.cardColors(containerColor = TftSurfaceDark),
-                        border = BorderStroke(1.dp, TitaniumBorder)
+                        colors = CardDefaults.cardColors(containerColor = motoTheme.surface),
+                        border = BorderStroke(1.dp, motoTheme.border)
                     ) {
                         Column(
                             modifier = Modifier.padding(10.dp),
@@ -1598,7 +1691,7 @@ fun RoutePlannerScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 MapPinCategory.PLANNER_PICKABLE.forEach { cat ->
-                                    val catColor = parseHexColor(cat.badgeColorHex, RacingAmberPrimary)
+                                    val catColor = parseHexColor(cat.badgeColorHex, motoTheme.primary)
                                     val isSelected = selectedPointIcon == cat
                                     FilterChip(
                                         selected = isSelected,
@@ -1715,14 +1808,17 @@ fun RoutePlannerScreen(
                     Button(
                         onClick = { calculateRouteOptions() },
                         enabled = waypoints.size >= 2 && !isCalculating,
-                        colors = ButtonDefaults.buttonColors(containerColor = RacingAmberPrimary),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = motoTheme.primary,
+                            contentColor = motoTheme.onPrimary
+                        ),
                         contentPadding = PaddingValues(vertical = 12.dp),
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
                     ) {
                         if (isCalculating) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = motoTheme.onPrimary)
                         } else {
                             Icon(Icons.Default.Route, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
@@ -1735,20 +1831,20 @@ fun RoutePlannerScreen(
                     if (waypoints.size >= 2 && activeRoute == null && !isCalculating) {
                         OutlinedButton(
                             onClick = { showSaveDialog = true },
-                            border = BorderStroke(1.dp, TelemetryIceCyan),
+                            border = BorderStroke(1.dp, motoTheme.secondary),
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                             modifier = Modifier.heightIn(min = 48.dp)
                         ) {
                             Icon(
                                 Icons.Default.Save,
                                 contentDescription = null,
-                                tint = TelemetryIceCyan,
+                                tint = motoTheme.secondary,
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = trRes(R.string.action_save),
-                                color = TelemetryIceCyan,
+                                color = motoTheme.secondary,
                                 fontWeight = FontWeight.Bold
                             )
                         }
@@ -1764,7 +1860,7 @@ fun RoutePlannerScreen(
                     }
 
                     Card(
-                        colors = CardDefaults.cardColors(containerColor = TftSurfaceDark),
+                        colors = CardDefaults.cardColors(containerColor = motoTheme.surface),
                         border = BorderStroke(1.dp, ApexEmeraldGreen)
                     ) {
                         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1777,7 +1873,7 @@ fun RoutePlannerScreen(
                                 )
                                 Text(
                                     text = "↗ ${UnitFormatter.formatAltitude(route.elevationGainMeters, settings.altitudeUnit)}",
-                                    color = TelemetryIceCyan,
+                                    color = motoTheme.secondary,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 13.sp
                                 )
@@ -1794,13 +1890,13 @@ fun RoutePlannerScreen(
                                     if (activeCrossesBorder && activeBorderAnalysis != null) {
                                         val chain = activeBorderAnalysis.formattedCountryChain().ifBlank { "!" }
                                         Surface(
-                                            color = RacingAmberPrimary.copy(alpha = 0.16f),
-                                            border = BorderStroke(1.dp, RacingAmberPrimary.copy(alpha = 0.65f)),
+                                            color = motoTheme.primary.copy(alpha = 0.16f),
+                                            border = BorderStroke(1.dp, motoTheme.primary.copy(alpha = 0.65f)),
                                             shape = RoundedCornerShape(6.dp)
                                         ) {
                                             Text(
                                                 text = trRes(R.string.nav_border_badge, chain),
-                                                color = RacingAmberPrimary,
+                                                color = motoTheme.primary,
                                                 fontSize = 10.sp,
                                                 fontWeight = FontWeight.SemiBold,
                                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
@@ -1810,13 +1906,13 @@ fun RoutePlannerScreen(
                                     }
                                     if (route.curveCount > 0) {
                                         Surface(
-                                            color = RacingAmberPrimary.copy(alpha = 0.16f),
-                                            border = BorderStroke(1.dp, RacingAmberPrimary.copy(alpha = 0.55f)),
+                                            color = motoTheme.primary.copy(alpha = 0.16f),
+                                            border = BorderStroke(1.dp, motoTheme.primary.copy(alpha = 0.55f)),
                                             shape = RoundedCornerShape(6.dp)
                                         ) {
                                             Text(
                                                 text = "${route.curveCount} ${tr("curves", "zákrut", "โค้ง")}",
-                                                color = RacingAmberPrimary,
+                                                color = motoTheme.primary,
                                                 fontSize = 10.sp,
                                                 fontWeight = FontWeight.SemiBold,
                                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -1825,13 +1921,13 @@ fun RoutePlannerScreen(
                                     }
                                     if (route.scenicPoiCount > 0) {
                                         Surface(
-                                            color = TelemetryIceCyan.copy(alpha = 0.16f),
-                                            border = BorderStroke(1.dp, TelemetryIceCyan.copy(alpha = 0.55f)),
+                                            color = motoTheme.secondary.copy(alpha = 0.16f),
+                                            border = BorderStroke(1.dp, motoTheme.secondary.copy(alpha = 0.55f)),
                                             shape = RoundedCornerShape(6.dp)
                                         ) {
                                             Text(
                                                 text = "★ ${route.scenicPoiCount} ${tr("viewpoints", "vyhliadky", "จุดชมวิว")}",
-                                                color = TelemetryIceCyan,
+                                                color = motoTheme.secondary,
                                                 fontSize = 10.sp,
                                                 fontWeight = FontWeight.SemiBold,
                                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -1910,15 +2006,15 @@ fun RoutePlannerScreen(
                                             enabled = !isLoadingStyle,
                                             color = when {
                                                 isSelectedStyle -> ApexEmeraldGreen.copy(alpha = 0.18f)
-                                                existing != null -> TftSurfaceElevated
-                                                else -> CarbonObsidianBg.copy(alpha = 0.7f)
+                                                existing != null -> motoTheme.surfaceElevated
+                                                else -> motoTheme.background.copy(alpha = 0.7f)
                                             },
                                             border = BorderStroke(
                                                 width = if (isSelectedStyle) 1.5.dp else 1.dp,
                                                 color = when {
                                                     isSelectedStyle -> ApexEmeraldGreen
-                                                    existing != null -> TelemetryIceCyan.copy(alpha = 0.45f)
-                                                    else -> TitaniumBorder
+                                                    existing != null -> motoTheme.secondary.copy(alpha = 0.45f)
+                                                    else -> motoTheme.border
                                                 }
                                             ),
                                             shape = RoundedCornerShape(999.dp),
@@ -1933,7 +2029,7 @@ fun RoutePlannerScreen(
                                                     CircularProgressIndicator(
                                                         modifier = Modifier.size(11.dp),
                                                         strokeWidth = 1.5.dp,
-                                                        color = TelemetryIceCyan
+                                                        color = motoTheme.secondary
                                                     )
                                                 }
                                                 Text(
@@ -1996,7 +2092,7 @@ fun RoutePlannerScreen(
                             if (puzzleModeEnabled) {
                                 puzzleState?.let { pState ->
                                     Card(
-                                        colors = CardDefaults.cardColors(containerColor = CarbonObsidianBg),
+                                        colors = CardDefaults.cardColors(containerColor = motoTheme.background),
                                         border = BorderStroke(1.dp, Color(0xFFE040FB).copy(alpha = 0.65f))
                                     ) {
                                         Column(
@@ -2122,11 +2218,11 @@ fun RoutePlannerScreen(
                                                     computedRoute = option
                                                 },
                                             colors = CardDefaults.cardColors(
-                                                containerColor = if (isSelected) TftSurfaceElevated else CarbonObsidianBg
+                                                containerColor = if (isSelected) motoTheme.surfaceElevated else motoTheme.background
                                             ),
                                             border = BorderStroke(
                                                 width = if (isSelected) 1.5.dp else 1.dp,
-                                                color = if (isSelected) ApexEmeraldGreen else TitaniumBorder
+                                                color = if (isSelected) ApexEmeraldGreen else motoTheme.border
                                             )
                                         ) {
                                             Column(
@@ -2149,7 +2245,7 @@ fun RoutePlannerScreen(
                                                 )
                                                 Text(
                                                     text = "↗ ${UnitFormatter.formatAltitude(option.elevationGainMeters, settings.altitudeUnit)}",
-                                                    color = TelemetryIceCyan,
+                                                    color = motoTheme.secondary,
                                                     fontSize = 10.sp
                                                 )
                                                 val optBorderAnalysis = option.borderAnalysis
@@ -2163,13 +2259,13 @@ fun RoutePlannerScreen(
                                                         if (optCrossesBorder && optBorderAnalysis != null) {
                                                             val chain = optBorderAnalysis.formattedCountryChain().ifBlank { "!" }
                                                             Surface(
-                                                                color = RacingAmberPrimary.copy(alpha = 0.16f),
-                                                                border = BorderStroke(1.dp, RacingAmberPrimary.copy(alpha = 0.65f)),
+                                                                color = motoTheme.primary.copy(alpha = 0.16f),
+                                                                border = BorderStroke(1.dp, motoTheme.primary.copy(alpha = 0.65f)),
                                                                 shape = RoundedCornerShape(5.dp)
                                                             ) {
                                                                 Text(
                                                                     text = trRes(R.string.nav_border_badge, chain),
-                                                                    color = RacingAmberPrimary,
+                                                                    color = motoTheme.primary,
                                                                     fontSize = 9.sp,
                                                                     fontWeight = FontWeight.SemiBold,
                                                                     modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
@@ -2195,8 +2291,8 @@ fun RoutePlannerScreen(
                                                         }
                                                         if (isLongerScenic) {
                                                             Surface(
-                                                                color = TelemetryIceCyan.copy(alpha = 0.14f),
-                                                                border = BorderStroke(1.dp, TelemetryIceCyan.copy(alpha = 0.5f)),
+                                                                color = motoTheme.secondary.copy(alpha = 0.14f),
+                                                                border = BorderStroke(1.dp, motoTheme.secondary.copy(alpha = 0.5f)),
                                                                 shape = RoundedCornerShape(5.dp)
                                                             ) {
                                                                 Text(
@@ -2204,7 +2300,7 @@ fun RoutePlannerScreen(
                                                                         R.string.nav_longer_scenic_badge,
                                                                         UnitFormatter.formatDistance(extraDistM / 1000.0, settings.distanceUnit)
                                                                     ),
-                                                                    color = TelemetryIceCyan,
+                                                                    color = motoTheme.secondary,
                                                                     fontSize = 9.sp,
                                                                     fontWeight = FontWeight.SemiBold,
                                                                     modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
@@ -2214,13 +2310,13 @@ fun RoutePlannerScreen(
                                                         }
                                                         if (option.curveCount > 0) {
                                                             Surface(
-                                                                color = RacingAmberPrimary.copy(alpha = 0.16f),
-                                                                border = BorderStroke(1.dp, RacingAmberPrimary.copy(alpha = 0.55f)),
+                                                                color = motoTheme.primary.copy(alpha = 0.16f),
+                                                                border = BorderStroke(1.dp, motoTheme.primary.copy(alpha = 0.55f)),
                                                                 shape = RoundedCornerShape(5.dp)
                                                             ) {
                                                                 Text(
                                                                     text = "${option.curveCount} ${tr("curves", "zákrut", "โค้ง")}",
-                                                                    color = RacingAmberPrimary,
+                                                                    color = motoTheme.primary,
                                                                     fontSize = 9.sp,
                                                                     fontWeight = FontWeight.SemiBold,
                                                                     modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
@@ -2230,13 +2326,13 @@ fun RoutePlannerScreen(
                                                         }
                                                         if (option.scenicPoiCount > 0) {
                                                             Surface(
-                                                                color = TelemetryIceCyan.copy(alpha = 0.16f),
-                                                                border = BorderStroke(1.dp, TelemetryIceCyan.copy(alpha = 0.55f)),
+                                                                color = motoTheme.secondary.copy(alpha = 0.16f),
+                                                                border = BorderStroke(1.dp, motoTheme.secondary.copy(alpha = 0.55f)),
                                                                 shape = RoundedCornerShape(5.dp)
                                                             ) {
                                                                 Text(
                                                                     text = "★ ${option.scenicPoiCount} ${tr("viewpoints", "vyhliadky", "จุดชมวิว")}",
-                                                                    color = TelemetryIceCyan,
+                                                                    color = motoTheme.secondary,
                                                                     fontSize = 9.sp,
                                                                     fontWeight = FontWeight.SemiBold,
                                                                     modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
@@ -2272,25 +2368,91 @@ fun RoutePlannerScreen(
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                 OutlinedButton(
                                     onClick = { showSaveDialog = true },
-                                    border = BorderStroke(1.dp, TelemetryIceCyan),
+                                    border = BorderStroke(1.dp, motoTheme.secondary),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                                     modifier = Modifier
                                         .weight(1f)
                                         .heightIn(min = 48.dp)
                                 ) {
-                                    Icon(Icons.Default.Save, contentDescription = null, tint = TelemetryIceCyan, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(trRes(R.string.action_save), color = TelemetryIceCyan)
+                                    Icon(Icons.Default.Save, contentDescription = null, tint = motoTheme.secondary, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = trRes(R.string.action_save),
+                                        color = motoTheme.secondary,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        if (enrichedPois.isNotEmpty() || isEnriching) {
+                                            showEnrichSheet = true
+                                        } else {
+                                            runRouteEnrichment(route)
+                                        }
+                                    },
+                                    border = BorderStroke(1.dp, motoTheme.primary),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                ) {
+                                    if (isEnriching) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(15.dp),
+                                            strokeWidth = 2.dp,
+                                            color = motoTheme.primary
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Default.AutoAwesome,
+                                            contentDescription = null,
+                                            tint = motoTheme.primary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = appLang.pick("Enrich", "Obohatiť", "เพิ่มจุดแวะ"),
+                                        color = motoTheme.primary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (enrichedPois.isNotEmpty()) {
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Badge(
+                                            containerColor = motoTheme.primary,
+                                            contentColor = motoTheme.onPrimary
+                                        ) {
+                                            Text(
+                                                text = enrichedPois.size.toString(),
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
                                 }
                                 Button(
                                     onClick = { startRouteOnMap(route) },
                                     colors = ButtonDefaults.buttonColors(containerColor = ApexEmeraldGreen),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                                     modifier = Modifier
                                         .weight(1f)
                                         .heightIn(min = 48.dp)
                                 ) {
                                     Icon(Icons.Default.Navigation, contentDescription = null, tint = Color.Black, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(trRes(R.string.nav_start), color = Color.Black, fontWeight = FontWeight.Bold)
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = trRes(R.string.nav_start),
+                                        color = Color.Black,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             }
                         }
@@ -2458,6 +2620,30 @@ fun RoutePlannerScreen(
         )
     }
 
+    if (showEnrichSheet) {
+        RouteEnrichSheetDialog(
+            enrichedPois = enrichedPois,
+            isLoading = isEnriching,
+            waypoints = waypoints,
+            distanceUnit = settings.distanceUnit,
+            appLang = appLang,
+            onTogglePoi = { item -> toggleEnrichedPoi(item) },
+            onFocusPoi = { item ->
+                showEnrichSheet = false
+                cameraCommand = MapCameraCommand(
+                    id = System.nanoTime(),
+                    flyToLat = item.poi.latitude,
+                    flyToLon = item.poi.longitude,
+                    flyToZoom = 14.0
+                )
+            },
+            onRefresh = {
+                activeRoute?.let { runRouteEnrichment(it) }
+            },
+            onDismiss = { showEnrichSheet = false }
+        )
+    }
+
     if (showPreferredRoadsSheet) {
         PreferredRoadsSheet(
             roads = preferredRoads,
@@ -2494,7 +2680,7 @@ fun RoutePlannerScreen(
                     longPressedCoord = null
                 }
             },
-            containerColor = TftSurfaceDark,
+            containerColor = motoTheme.surface,
             title = {
                 Text(
                     text = tr("Map Point", "Bod na mape", "จุดบนแผนที่"),
@@ -2506,7 +2692,7 @@ fun RoutePlannerScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         text = String.format(Locale.US, "%.5f, %.5f", pressedLat, pressedLon),
-                        color = TelemetryIceCyan,
+                        color = motoTheme.secondary,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium
                     )
@@ -2525,7 +2711,10 @@ fun RoutePlannerScreen(
                             addWaypointAt(pressedLat, pressedLon)
                         },
                         enabled = !isExtractingPreferredRoad,
-                        colors = ButtonDefaults.buttonColors(containerColor = TelemetryIceCyan),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = motoTheme.secondary,
+                            contentColor = motoTheme.onSecondary
+                        ),
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)
@@ -2533,13 +2722,13 @@ fun RoutePlannerScreen(
                         Icon(
                             imageVector = Icons.Default.AddLocationAlt,
                             contentDescription = null,
-                            tint = Color.Black,
+                            tint = motoTheme.onSecondary,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = tr("Add Waypoint", "Pridať bod", "เพิ่มจุดแวะ"),
-                            color = Color.Black,
+                            color = motoTheme.onSecondary,
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -2703,10 +2892,11 @@ private fun TerrainBreakdownBar(
     breakdown: TerrainBreakdown,
     modifier: Modifier = Modifier
 ) {
+    val motoTheme = LocalMotoTheme.current
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(3.dp))
-            .background(TitaniumBorder)
+            .background(motoTheme.border)
     ) {
         if (!breakdown.hasData()) return@Row
         RouteTerrainType.entries.forEach { type ->
@@ -2716,7 +2906,7 @@ private fun TerrainBreakdownBar(
                     modifier = Modifier
                         .weight(frac)
                         .fillMaxHeight()
-                        .background(parseHexColor(type.colorHex, TelemetryIceCyan))
+                        .background(parseHexColor(type.colorHex, motoTheme.secondary))
                 )
             }
         }
@@ -2729,6 +2919,7 @@ private fun TerrainLegendRow(
     appLang: AppLang,
     modifier: Modifier = Modifier
 ) {
+    val motoTheme = LocalMotoTheme.current
     Row(
         modifier = modifier.horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -2736,7 +2927,7 @@ private fun TerrainLegendRow(
     ) {
         RouteTerrainType.entries.forEach { type ->
             val pct = breakdown.percent(type)
-            val color = parseHexColor(type.colorHex, TelemetryIceCyan)
+            val color = parseHexColor(type.colorHex, motoTheme.secondary)
             Row(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -2855,11 +3046,12 @@ private class ElevationPathCache {
 
 @Composable
 private fun ElevationProfileCanvas(elevationsMeters: List<Double>, modifier: Modifier = Modifier) {
+    val motoTheme = LocalMotoTheme.current
     val clean = remember(elevationsMeters) {
         elevationsMeters.filter { it.isFinite() }
     }
     val cache = remember(clean) { ElevationPathCache() }
-    Canvas(modifier = modifier.background(CarbonObsidianBg, RoundedCornerShape(6.dp))) {
+    Canvas(modifier = modifier.background(motoTheme.background, RoundedCornerShape(6.dp))) {
         if (clean.size < 2) return@Canvas
         if (cache.width != size.width || cache.height != size.height) {
             cache.path.reset()
@@ -2877,6 +3069,6 @@ private fun ElevationProfileCanvas(elevationsMeters: List<Double>, modifier: Mod
             cache.width = size.width
             cache.height = size.height
         }
-        drawPath(cache.path, color = Color(0xFF00E5FF), style = Stroke(width = 3f))
+        drawPath(cache.path, color = motoTheme.secondary, style = Stroke(width = 3f))
     }
 }

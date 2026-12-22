@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
 import com.motogeek.telemetry.domain.dsp.LeanAngleFilterPolicy
+import com.motogeek.telemetry.domain.maintenance.MaintenanceNotificationPolicy
 import com.motogeek.telemetry.domain.maintenance.TaskStatus
 import com.motogeek.telemetry.service.UnitFormatter
 import com.motogeek.telemetry.ui.components.ActiveBikeDropdownCard
@@ -32,6 +33,7 @@ import com.motogeek.telemetry.ui.theme.*
 
 @Composable
 fun HomeScreen(viewModel: MainViewModel, navController: NavController) {
+    val motoTheme = LocalMotoTheme.current
     val activeBike by viewModel.activeMotorcycle.collectAsState()
     val allBikes by viewModel.allMotorcycles.collectAsState()
     val allTasks by produceState(initialValue = emptyList<com.motogeek.telemetry.data.local.MaintenanceTaskEntity>(), activeBike) {
@@ -55,19 +57,34 @@ fun HomeScreen(viewModel: MainViewModel, navController: NavController) {
         } else emptyList()
     }
 
-    val (overdueCount, dueSoonCount, okCount) = remember(evaluatedTasks) {
+    val snoozeMap = remember(settings.maintenanceTaskSnoozeUntilJson) {
+        MaintenanceNotificationPolicy.parseSnoozeMap(settings.maintenanceTaskSnoozeUntilJson)
+    }
+
+    val healthCounts = remember(evaluatedTasks, snoozeMap, activeBike?.id) {
+        val bikeId = activeBike?.id.orEmpty()
         var overdue = 0
         var dueSoon = 0
         var ok = 0
+        var sleeping = 0
         evaluatedTasks.forEach {
+            val key = MaintenanceNotificationPolicy.taskKey(bikeId, it.task.taskId)
+            val isAsleep = bikeId.isNotEmpty() && MaintenanceNotificationPolicy.isSnoozed(snoozeMap, key)
+            if (isAsleep) {
+                sleeping++
+            }
             when (it.status) {
-                TaskStatus.OVERDUE -> overdue++
-                TaskStatus.DUE_SOON -> dueSoon++
+                TaskStatus.OVERDUE -> if (!isAsleep) overdue++
+                TaskStatus.DUE_SOON -> if (!isAsleep) dueSoon++
                 TaskStatus.OK -> ok++
             }
         }
-        Triple(overdue, dueSoon, ok)
+        intArrayOf(overdue, dueSoon, ok, sleeping)
     }
+    val overdueCount = healthCounts[0]
+    val dueSoonCount = healthCounts[1]
+    val okCount = healthCounts[2]
+    val sleepingCount = healthCounts[3]
     val totalCount = evaluatedTasks.size
 
     val healthPercent = remember(okCount, totalCount) {
@@ -77,6 +94,11 @@ fun HomeScreen(viewModel: MainViewModel, navController: NavController) {
         overdueCount > 0 -> RedlineCrimson
         dueSoonCount > 0 -> WarningGold
         else -> ApexEmeraldGreen
+    }
+    val sleepingSuffix = if (sleepingCount > 0) {
+        tr(" • $sleepingCount sleeping", " • $sleepingCount uspaných", " • พัก $sleepingCount")
+    } else {
+        ""
     }
     val healthText = when {
         overdueCount > 0 -> tr(
@@ -94,7 +116,7 @@ fun HomeScreen(viewModel: MainViewModel, navController: NavController) {
             "STAV SERVISU: $healthPercent% • VŠETKO OK",
             "สภาพการบำรุงรักษา: $healthPercent% • ปกติทุกระบบ"
         )
-    }
+    } + sleepingSuffix
 
     // Peak lean angles across all recorded rides & formatted KPI values
     val profileCode = activeBike?.vehicleProfileType
@@ -123,7 +145,7 @@ fun HomeScreen(viewModel: MainViewModel, navController: NavController) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(CarbonObsidianBg)
+            .background(motoTheme.background)
             .padding(horizontal = 16.dp)
             .verticalScroll(rememberScrollState())
     ) {
@@ -155,7 +177,10 @@ fun HomeScreen(viewModel: MainViewModel, navController: NavController) {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Box(
                         modifier = Modifier
                             .size(8.dp)
@@ -190,21 +215,21 @@ fun HomeScreen(viewModel: MainViewModel, navController: NavController) {
                 label = tr("AVG FUEL", "PRIEM. SPOTREBA", "อัตราสิ้นเปลือง"),
                 value = avgFuelValue,
                 unit = settings.consumptionUnit.label,
-                valueColor = TelemetryIceCyan,
+                valueColor = motoTheme.secondary,
                 modifier = Modifier.weight(1f)
             )
             MiniKpiCard(
                 label = tr("PEAK LEAN", "MAX. NÁKLON", "เอียงสูงสุด"),
                 value = LeanAngleFilterPolicy.formatPeakPair(maxLeanLeft, maxLeanRight),
                 unit = "",
-                valueColor = RacingAmberPrimary,
+                valueColor = motoTheme.primary,
                 modifier = Modifier.weight(1f)
             )
             MiniKpiCard(
                 label = tr("COST / KM", "NÁKLADY / KM", "ค่าใช้จ่าย/กม."),
                 value = costPerKmValue,
                 unit = "${tcoStats.currency}/KM",
-                valueColor = ApexEmeraldGreen,
+                valueColor = motoTheme.tertiary,
                 modifier = Modifier.weight(1f)
             )
         }
@@ -216,8 +241,8 @@ fun HomeScreen(viewModel: MainViewModel, navController: NavController) {
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(12.dp),
-            colors = CardDefaults.cardColors(containerColor = TftSurfaceDark),
-            border = BorderStroke(1.5.dp, RacingAmberPrimary)
+            colors = CardDefaults.cardColors(containerColor = motoTheme.surface),
+            border = BorderStroke(1.5.dp, motoTheme.primary)
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Row(
@@ -228,7 +253,7 @@ fun HomeScreen(viewModel: MainViewModel, navController: NavController) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = tr("LIVE TELEMETRY COCKPIT", "ŽIVÝ TELEMETRICKÝ KOKPIT", "หน้าปัดเทเลเมทรีสด"),
-                            color = Color.White,
+                            color = motoTheme.textPrimary,
                             fontWeight = FontWeight.Black,
                             fontSize = 15.sp,
                             fontFamily = FontFamily.Monospace,
@@ -250,7 +275,7 @@ fun HomeScreen(viewModel: MainViewModel, navController: NavController) {
                         }
                         Text(
                             text = liveStatusText,
-                            color = if (telemetryState.isRiding) ApexEmeraldGreen else Color.Gray,
+                            color = if (telemetryState.isRiding) ApexEmeraldGreen else motoTheme.textMuted,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -258,8 +283,8 @@ fun HomeScreen(viewModel: MainViewModel, navController: NavController) {
 
                     Surface(
                         shape = RoundedCornerShape(4.dp),
-                        color = (if (telemetryState.isRiding) ApexEmeraldGreen else RacingAmberPrimary).copy(alpha = 0.2f),
-                        border = BorderStroke(1.dp, if (telemetryState.isRiding) ApexEmeraldGreen else RacingAmberPrimary)
+                        color = (if (telemetryState.isRiding) ApexEmeraldGreen else motoTheme.primary).copy(alpha = 0.2f),
+                        border = BorderStroke(1.dp, if (telemetryState.isRiding) ApexEmeraldGreen else motoTheme.primary)
                     ) {
                         Text(
                             text = if (telemetryState.isRiding) {
@@ -267,7 +292,7 @@ fun HomeScreen(viewModel: MainViewModel, navController: NavController) {
                             } else {
                                 tr("STANDBY", "PRIPRAVENÉ", "สแตนด์บาย")
                             },
-                            color = if (telemetryState.isRiding) ApexEmeraldGreen else RacingAmberPrimary,
+                            color = if (telemetryState.isRiding) ApexEmeraldGreen else motoTheme.primary,
                             fontWeight = FontWeight.Bold,
                             fontSize = 10.sp,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -286,7 +311,10 @@ fun HomeScreen(viewModel: MainViewModel, navController: NavController) {
                 ) {
                     Button(
                         onClick = { navController.navigate("cockpit") },
-                        colors = ButtonDefaults.buttonColors(containerColor = RacingAmberPrimary),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = motoTheme.primary,
+                            contentColor = motoTheme.onPrimary
+                        ),
                         shape = RoundedCornerShape(8.dp),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         modifier = Modifier
@@ -297,13 +325,13 @@ fun HomeScreen(viewModel: MainViewModel, navController: NavController) {
                         Icon(
                             imageVector = Icons.Default.PlayArrow,
                             contentDescription = tr("Launch Cockpit", "Spustiť kokpit", "เปิดหน้าปัดขับขี่"),
-                            tint = Color.White,
+                            tint = motoTheme.onPrimary,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = tr("LAUNCH COCKPIT", "SPUSTIŤ KOKPIT", "เปิดหน้าปัด"),
-                            color = Color.White,
+                            color = motoTheme.onPrimary,
                             fontWeight = FontWeight.Bold,
                             fontSize = 13.sp,
                             lineHeight = 16.sp,
@@ -319,7 +347,7 @@ fun HomeScreen(viewModel: MainViewModel, navController: NavController) {
                             navController.navigate("cockpit")
                         },
                         shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(1.dp, TitaniumBorder),
+                        border = BorderStroke(1.dp, motoTheme.border),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                         modifier = Modifier
                             .weight(0.85f)
@@ -328,7 +356,7 @@ fun HomeScreen(viewModel: MainViewModel, navController: NavController) {
                     ) {
                         Text(
                             text = tr("SIMULATE", "DEMO", "จำลอง"),
-                            color = Color.LightGray,
+                            color = motoTheme.textPrimary,
                             fontSize = 12.sp,
                             lineHeight = 15.sp,
                             fontWeight = FontWeight.Bold,
@@ -372,7 +400,7 @@ fun HomeScreen(viewModel: MainViewModel, navController: NavController) {
         // Management Grid (4 cards, 2x2)
         Text(
             text = tr("GARAGE & TELEMETRY MODULES", "MODULY GARÁŽE A TELEMETRIE", "โมดูลโรงรถ & เทเลเมทรี"),
-            color = Color(0xFF6B7A99),
+            color = motoTheme.textMuted.copy(alpha = 0.75f),
             fontSize = 11.sp,
             fontWeight = FontWeight.Bold,
             fontFamily = FontFamily.Monospace,
@@ -388,7 +416,7 @@ fun HomeScreen(viewModel: MainViewModel, navController: NavController) {
                 title = tr("Analytics & TCO", "Analytika a TCO", "วิเคราะห์ & TCO"),
                 subtitle = tr("Cost & ride insights", "Náklady a štatistiky jázd", "ต้นทุน & สถิติการขับขี่"),
                 icon = Icons.Default.Dashboard,
-                iconTint = TelemetryIceCyan,
+                iconTint = motoTheme.secondary,
                 modifier = Modifier.weight(1f)
             ) { navController.navigate("dashboard") }
 
@@ -396,7 +424,7 @@ fun HomeScreen(viewModel: MainViewModel, navController: NavController) {
                 title = tr("AI Manual & Backup", "AI Manuál a Záloha", "คู่มือ AI & สำรองข้อมูล"),
                 subtitle = tr("JSON garage export", "Záloha garáže a šablóny", "ส่งออก JSON โรงรถ"),
                 icon = Icons.Default.Psychology,
-                iconTint = RacingAmberPrimary,
+                iconTint = motoTheme.primary,
                 modifier = Modifier.weight(1f)
             ) { navController.navigate("offline_backup") }
         }
@@ -423,7 +451,7 @@ fun HomeScreen(viewModel: MainViewModel, navController: NavController) {
                 title = tr("Specs & Bolt Torques", "Špecifikácie a momenty", "สเปค & แรงขันน็อต"),
                 subtitle = tr("Factory torque tables", "Uťahovacie momenty (Nm)", "ตารางแรงขันมาตรฐาน (Nm)"),
                 icon = Icons.Default.TwoWheeler,
-                iconTint = ApexEmeraldGreen,
+                iconTint = motoTheme.tertiary,
                 modifier = Modifier.weight(1f)
             ) { navController.navigate("bike_info") }
         }
@@ -440,11 +468,12 @@ private fun MiniKpiCard(
     valueColor: Color,
     modifier: Modifier = Modifier
 ) {
+    val motoTheme = LocalMotoTheme.current
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(8.dp),
-        color = TftSurfaceDark,
-        border = BorderStroke(1.dp, TitaniumBorder)
+        color = motoTheme.surface,
+        border = BorderStroke(1.dp, motoTheme.border)
     ) {
         Column(
             modifier = Modifier
@@ -454,7 +483,7 @@ private fun MiniKpiCard(
         ) {
             Text(
                 text = label,
-                color = Color.Gray,
+                color = motoTheme.textMuted,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Bold,
                 fontFamily = FontFamily.Monospace,
@@ -482,13 +511,14 @@ private fun QuickLogButton(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
+    val motoTheme = LocalMotoTheme.current
     Surface(
         modifier = modifier
             .defaultMinSize(minHeight = 44.dp)
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(8.dp),
-        color = TftSurfaceElevated,
-        border = BorderStroke(1.dp, TitaniumBorder)
+        color = motoTheme.surfaceElevated,
+        border = BorderStroke(1.dp, motoTheme.border)
     ) {
         Row(
             modifier = Modifier
@@ -500,13 +530,13 @@ private fun QuickLogButton(
             Icon(
                 imageVector = icon,
                 contentDescription = label,
-                tint = RacingAmberPrimary,
+                tint = motoTheme.primary,
                 modifier = Modifier.size(16.dp)
             )
             Spacer(modifier = Modifier.width(4.dp))
             Text(
                 text = label,
-                color = Color.White,
+                color = motoTheme.textPrimary,
                 fontWeight = FontWeight.Bold,
                 fontSize = 12.sp,
                 maxLines = 1,
@@ -525,13 +555,14 @@ private fun BentoGridCard(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
+    val motoTheme = LocalMotoTheme.current
     Surface(
         modifier = modifier
             .defaultMinSize(minHeight = 96.dp)
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(10.dp),
-        color = TftSurfaceDark,
-        border = BorderStroke(1.dp, TitaniumBorder)
+        color = motoTheme.surface,
+        border = BorderStroke(1.dp, motoTheme.border)
     ) {
         Column(
             modifier = Modifier
@@ -553,7 +584,7 @@ private fun BentoGridCard(
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowForward,
                     contentDescription = null,
-                    tint = Color.DarkGray,
+                    tint = motoTheme.textMuted.copy(alpha = 0.6f),
                     modifier = Modifier.size(14.dp)
                 )
             }
@@ -561,7 +592,7 @@ private fun BentoGridCard(
             Column {
                 Text(
                     text = title,
-                    color = Color.White,
+                    color = motoTheme.textPrimary,
                     fontWeight = FontWeight.Bold,
                     fontSize = 13.sp,
                     maxLines = 2,
@@ -569,7 +600,7 @@ private fun BentoGridCard(
                 )
                 Text(
                     text = subtitle,
-                    color = Color.Gray,
+                    color = motoTheme.textMuted,
                     fontSize = 11.sp,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis

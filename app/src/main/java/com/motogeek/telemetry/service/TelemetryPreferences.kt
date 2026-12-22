@@ -16,6 +16,7 @@ import com.motogeek.telemetry.domain.routing.GeoUtils
 import com.motogeek.telemetry.domain.routing.PreferredRoadSegment
 import com.motogeek.telemetry.domain.sync.DriveSyncScheduler
 import com.motogeek.telemetry.domain.sync.SettingsSyncMerge
+import com.motogeek.telemetry.ui.theme.MotoThemeType
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -70,6 +71,9 @@ data class SettingsSnapshot(
     val dvrHomeWifiSsid: String = "",
     val dvrTpmsSwapped: Boolean = false,
     val dvrAutoSaveRecordVideos: Boolean = BuildConfig.IS_DVR_LAUNCHER,
+    val dvrAutoStitchWindowMin: Int = 120,
+    val dvrGoogleMapsTravelMode: String = "l",
+    val dvrAutoResumeEnabled: Boolean = true,
     val autoStartOnBluetooth: Boolean = true,
     val autoSwitchCarOnAndroidAuto: Boolean = true,
     val autoPauseSpeedKmh: Double = 1.5,
@@ -86,6 +90,7 @@ data class SettingsSnapshot(
     val orientationLock: OrientationLockMode = OrientationLockMode.AUTO,
     val keepScreenOnDuringRide: Boolean = true,
     val themeMode: ThemeMode = ThemeMode.NIGHT,
+    val appBikeThemeOverride: String = "AUTO",
     val simulationModeEnabled: Boolean = false,
     val crashDetectionEnabled: Boolean = false,
     val sosContactNumber: String = "",
@@ -115,6 +120,9 @@ data class SettingsSnapshot(
     val poiOfflineDownloadRadiusKm: Int = 25,
     val selectedMotoTypesJson: String = "[]",
     val preferredRoadsJson: String = "[]",
+    val maintenanceNotificationsEnabled: Boolean = true,
+    val notificationsOnlyWhenAppOpen: Boolean = false,
+    val maintenanceTaskSnoozeUntilJson: String = "{}",
     val lastKnownGpsLat: Double = Double.NaN,
     val lastKnownGpsLon: Double = Double.NaN
 )
@@ -166,6 +174,9 @@ class TelemetryPreferences(context: Context) {
                     ds[stringPreferencesKey("dvrHomeWifiSsid")] = snap.dvrHomeWifiSsid
                     ds[booleanPreferencesKey("dvrTpmsSwapped")] = snap.dvrTpmsSwapped
                     ds[booleanPreferencesKey("dvrAutoSaveRecordVideos")] = snap.dvrAutoSaveRecordVideos
+                    ds[intPreferencesKey("dvrAutoStitchWindowMin")] = snap.dvrAutoStitchWindowMin
+                    ds[stringPreferencesKey("dvrGoogleMapsTravelMode")] = snap.dvrGoogleMapsTravelMode
+                    ds[booleanPreferencesKey("dvrAutoResumeEnabled")] = snap.dvrAutoResumeEnabled
                     ds[booleanPreferencesKey("autoStartOnBluetooth")] = snap.autoStartOnBluetooth
                     ds[booleanPreferencesKey("autoSwitchCarOnAndroidAuto")] = snap.autoSwitchCarOnAndroidAuto
                     ds[doublePreferencesKey("autoPauseSpeedKmh")] = snap.autoPauseSpeedKmh
@@ -182,6 +193,7 @@ class TelemetryPreferences(context: Context) {
                     ds[stringPreferencesKey("orientationLock")] = snap.orientationLock.code
                     ds[booleanPreferencesKey("keepScreenOnDuringRide")] = snap.keepScreenOnDuringRide
                     ds[stringPreferencesKey("themeMode")] = snap.themeMode.code
+                    ds[stringPreferencesKey("appBikeThemeOverride")] = snap.appBikeThemeOverride
                     ds[booleanPreferencesKey("simulationModeEnabled")] = snap.simulationModeEnabled
                     ds[booleanPreferencesKey("crashDetectionEnabled")] = snap.crashDetectionEnabled
                     ds[stringPreferencesKey("sosContactNumber")] = snap.sosContactNumber
@@ -207,6 +219,9 @@ class TelemetryPreferences(context: Context) {
                     ds[intPreferencesKey("poiOfflineDownloadRadiusKm")] = snap.poiOfflineDownloadRadiusKm
                     ds[stringPreferencesKey("selectedMotoTypesJson")] = snap.selectedMotoTypesJson
                     ds[stringPreferencesKey("preferredRoadsJson")] = snap.preferredRoadsJson
+                    ds[booleanPreferencesKey("maintenanceNotificationsEnabled")] = snap.maintenanceNotificationsEnabled
+                    ds[booleanPreferencesKey("notificationsOnlyWhenAppOpen")] = snap.notificationsOnlyWhenAppOpen
+                    ds[stringPreferencesKey("maintenanceTaskSnoozeUntilJson")] = snap.maintenanceTaskSnoozeUntilJson
                 }
             } catch (_: Exception) {
             }
@@ -288,6 +303,31 @@ class TelemetryPreferences(context: Context) {
         get() = prefs.getBoolean("dvrAutoSaveRecordVideos", BuildConfig.IS_DVR_LAUNCHER)
         set(value) {
             prefs.edit().putBoolean("dvrAutoSaveRecordVideos", value).apply()
+            notifyUpdated()
+        }
+
+    var dvrAutoStitchWindowMin: Int
+        get() = prefs.getInt("dvrAutoStitchWindowMin", DEFAULT_DVR_AUTO_STITCH_WINDOW_MIN)
+            .coerceIn(MIN_DVR_AUTO_STITCH_WINDOW_MIN, MAX_DVR_AUTO_STITCH_WINDOW_MIN)
+        set(value) {
+            prefs.edit().putInt(
+                "dvrAutoStitchWindowMin",
+                value.coerceIn(MIN_DVR_AUTO_STITCH_WINDOW_MIN, MAX_DVR_AUTO_STITCH_WINDOW_MIN)
+            ).apply()
+            notifyUpdated()
+        }
+
+    var dvrGoogleMapsTravelMode: String
+        get() = sanitizeDvrGoogleMapsTravelMode(prefs.getString("dvrGoogleMapsTravelMode", "l"))
+        set(value) {
+            prefs.edit().putString("dvrGoogleMapsTravelMode", sanitizeDvrGoogleMapsTravelMode(value)).apply()
+            notifyUpdated()
+        }
+
+    var dvrAutoResumeEnabled: Boolean
+        get() = prefs.getBoolean("dvrAutoResumeEnabled", true)
+        set(value) {
+            prefs.edit().putBoolean("dvrAutoResumeEnabled", value).apply()
             notifyUpdated()
         }
 
@@ -419,6 +459,13 @@ class TelemetryPreferences(context: Context) {
         get() = ThemeMode.fromCode(prefs.getString("themeMode", ThemeMode.NIGHT.code))
         set(value) { prefs.edit().putString("themeMode", value.code).apply(); notifyUpdated() }
 
+    var appBikeThemeOverride: String
+        get() = sanitizeBikeThemeOverride(prefs.getString("appBikeThemeOverride", "AUTO"))
+        set(value) {
+            prefs.edit().putString("appBikeThemeOverride", sanitizeBikeThemeOverride(value)).apply()
+            notifyUpdated()
+        }
+
     var simulationModeEnabled: Boolean
         get() = prefs.getBoolean("simulationModeEnabled", false)
         set(value) { prefs.edit().putBoolean("simulationModeEnabled", value).apply(); notifyUpdated() }
@@ -530,6 +577,18 @@ class TelemetryPreferences(context: Context) {
     var preferredRoadsJson: String
         get() = prefs.getString("preferredRoadsJson", "[]")?.ifBlank { "[]" } ?: "[]"
         set(value) { prefs.edit().putString("preferredRoadsJson", value.ifBlank { "[]" }).apply(); notifyUpdated() }
+
+    var maintenanceNotificationsEnabled: Boolean
+        get() = prefs.getBoolean("maintenanceNotificationsEnabled", true)
+        set(value) { prefs.edit().putBoolean("maintenanceNotificationsEnabled", value).apply(); notifyUpdated() }
+
+    var notificationsOnlyWhenAppOpen: Boolean
+        get() = prefs.getBoolean("notificationsOnlyWhenAppOpen", false)
+        set(value) { prefs.edit().putBoolean("notificationsOnlyWhenAppOpen", value).apply(); notifyUpdated() }
+
+    var maintenanceTaskSnoozeUntilJson: String
+        get() = prefs.getString("maintenanceTaskSnoozeUntilJson", "{}")?.ifBlank { "{}" } ?: "{}"
+        set(value) { prefs.edit().putString("maintenanceTaskSnoozeUntilJson", value.ifBlank { "{}" }).apply(); notifyUpdated() }
 
     val lastKnownGpsLat: Double
         get() {
@@ -665,6 +724,9 @@ class TelemetryPreferences(context: Context) {
         dvrHomeWifiSsid = dvrHomeWifiSsid,
         dvrTpmsSwapped = dvrTpmsSwapped,
         dvrAutoSaveRecordVideos = dvrAutoSaveRecordVideos,
+        dvrAutoStitchWindowMin = dvrAutoStitchWindowMin,
+        dvrGoogleMapsTravelMode = dvrGoogleMapsTravelMode,
+        dvrAutoResumeEnabled = dvrAutoResumeEnabled,
         autoStartOnBluetooth = autoStartOnBluetooth,
         autoSwitchCarOnAndroidAuto = autoSwitchCarOnAndroidAuto,
         autoPauseSpeedKmh = autoPauseSpeedKmh,
@@ -681,6 +743,7 @@ class TelemetryPreferences(context: Context) {
         orientationLock = orientationLock,
         keepScreenOnDuringRide = keepScreenOnDuringRide,
         themeMode = themeMode,
+        appBikeThemeOverride = appBikeThemeOverride,
         simulationModeEnabled = simulationModeEnabled,
         crashDetectionEnabled = crashDetectionEnabled,
         sosContactNumber = sosContactNumber,
@@ -710,6 +773,9 @@ class TelemetryPreferences(context: Context) {
         poiOfflineDownloadRadiusKm = poiOfflineDownloadRadiusKm,
         selectedMotoTypesJson = selectedMotoTypesJson,
         preferredRoadsJson = preferredRoadsJson,
+        maintenanceNotificationsEnabled = maintenanceNotificationsEnabled,
+        notificationsOnlyWhenAppOpen = notificationsOnlyWhenAppOpen,
+        maintenanceTaskSnoozeUntilJson = maintenanceTaskSnoozeUntilJson,
         lastKnownGpsLat = lastKnownGpsLat,
         lastKnownGpsLon = lastKnownGpsLon
     )
@@ -774,7 +840,10 @@ class TelemetryPreferences(context: Context) {
         "autoShowPoiCategoriesJson" to JsonPrimitive(autoShowPoiCategoriesJson),
         "autoShowPoiRadiusMeters" to JsonPrimitive(autoShowPoiRadiusMeters),
         "poiCacheMaxMb" to JsonPrimitive(poiCacheMaxMb),
-        "poiOfflineDownloadRadiusKm" to JsonPrimitive(poiOfflineDownloadRadiusKm)
+        "poiOfflineDownloadRadiusKm" to JsonPrimitive(poiOfflineDownloadRadiusKm),
+        "maintenanceNotificationsEnabled" to JsonPrimitive(maintenanceNotificationsEnabled),
+        "notificationsOnlyWhenAppOpen" to JsonPrimitive(notificationsOnlyWhenAppOpen),
+        "maintenanceTaskSnoozeUntilJson" to JsonPrimitive(maintenanceTaskSnoozeUntilJson)
     ).filterKeys { it in SettingsSyncMerge.SYNCED_SETTINGS_KEYS }
 
     fun applySyncedSettings(values: Map<String, JsonElement>) {
@@ -811,7 +880,9 @@ class TelemetryPreferences(context: Context) {
                     "showMapBuildings",
                     "showMapPois",
                     "showMapContours",
-                    "showMapLabels" -> boolVal?.let { editor.putBoolean(key, it) }
+                    "showMapLabels",
+                    "maintenanceNotificationsEnabled",
+                    "notificationsOnlyWhenAppOpen" -> boolVal?.let { editor.putBoolean(key, it) }
                     "autoPauseSpeedKmh" -> doubleVal?.let { v ->
                         val safe = v.takeIf { it.isFinite() && it >= 0.0 } ?: 1.5
                         editor.putLong(key, java.lang.Double.doubleToRawLongBits(safe))
@@ -831,6 +902,7 @@ class TelemetryPreferences(context: Context) {
                     "preferredRoadsJson",
                     "mapsforgeDisabledOverlaysJson",
                     "autoShowPoiCategoriesJson" -> str?.let { editor.putString(key, it.ifBlank { "[]" }) }
+                    "maintenanceTaskSnoozeUntilJson" -> str?.let { editor.putString(key, it.ifBlank { "{}" }) }
                     "bluetoothBindingsJson" -> str?.let { raw ->
                         val safe = if (raw.isBlank()) {
                             "[]"
@@ -865,6 +937,18 @@ class TelemetryPreferences(context: Context) {
 
     companion object {
         const val DEFAULT_ROUTE_COLOR_HEX = "#00E5FF"
+        const val DEFAULT_DVR_AUTO_STITCH_WINDOW_MIN = 120
+        const val MIN_DVR_AUTO_STITCH_WINDOW_MIN = 5
+        const val MAX_DVR_AUTO_STITCH_WINDOW_MIN = 720
+
+        fun sanitizeDvrGoogleMapsTravelMode(raw: String?): String =
+            if (raw?.trim()?.lowercase() == "d") "d" else "l"
+
+        fun sanitizeBikeThemeOverride(raw: String?): String {
+            val upper = raw?.trim()?.uppercase().orEmpty()
+            if (upper.isEmpty() || upper == "AUTO") return "AUTO"
+            return MotoThemeType.fromCode(upper)?.code ?: "AUTO"
+        }
         val VALID_MAP_COLOR_PRESETS = setOf(
             "DEFAULT", "DARK_NIGHT", "HIGH_CONTRAST", "TOPO_WARM", "MOTO_AMBER", "CUSTOM"
         )

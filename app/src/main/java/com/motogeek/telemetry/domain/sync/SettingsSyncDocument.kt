@@ -65,7 +65,10 @@ object SettingsSyncMerge {
         "autoShowPoiCategoriesJson",
         "autoShowPoiRadiusMeters",
         "poiCacheMaxMb",
-        "poiOfflineDownloadRadiusKm"
+        "poiOfflineDownloadRadiusKm",
+        "maintenanceNotificationsEnabled",
+        "notificationsOnlyWhenAppOpen",
+        "maintenanceTaskSnoozeUntilJson"
     )
 
     val DEVICE_LOCAL_SETTINGS_KEYS: Set<String> = setOf(
@@ -83,13 +86,17 @@ object SettingsSyncMerge {
         "dvrHomeWifiSsid",
         "dvrTpmsSwapped",
         "dvrAutoSaveRecordVideos",
+        "dvrAutoStitchWindowMin",
+        "dvrGoogleMapsTravelMode",
+        "dvrAutoResumeEnabled",
         "useSdCardForMaps",
         "orientationLock",
         "hasChosenInitialLanguage",
         "simulationModeEnabled",
         "lastKnownGpsLat",
         "lastKnownGpsLon",
-        "manualLeanOffsetDeg"
+        "manualLeanOffsetDeg",
+        "appBikeThemeOverride"
     )
 
     fun merge(left: SettingsSyncDocument, right: SettingsSyncDocument): SettingsSyncDocument {
