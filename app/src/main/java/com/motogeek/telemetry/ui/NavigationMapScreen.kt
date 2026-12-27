@@ -3167,14 +3167,25 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                         }
 
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            if (navState.hasIntermediateWaypoint) {
+                                Text(
+                                    text = navState.nextWaypointName.ifBlank { tr("Next waypoint", "Ďalší bod", "จุดแวะถัดไป") },
+                                    color = overlayPalette.accentAmber,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 120.dp)
+                                )
+                            }
                             Text(
-                                text = UnitFormatter.formatDistance(navState.remainingDistanceMeters / 1000.0, settings.distanceUnit),
+                                text = UnitFormatter.formatDistance(navState.effectiveNextWaypointDistanceMeters / 1000.0, settings.distanceUnit),
                                 color = overlayPalette.accentCyan,
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold,
                                 fontFamily = FontFamily.Monospace
                             )
-                            val etaMin = (navState.remainingDurationSeconds / 60L).coerceAtLeast(1L)
+                            val etaMin = (navState.effectiveNextWaypointDurationSeconds / 60L).coerceAtLeast(1L)
                             Text(
                                 tr("ETA $etaMin min", "ETA $etaMin min", "ถึงใน $etaMin นาที"),
                                 color = overlayPalette.accentEmerald,
@@ -6625,13 +6636,24 @@ private fun PortraitNavBottomPanel(
                 )
             }
             Column(horizontalAlignment = Alignment.End) {
+                if (navState.hasIntermediateWaypoint) {
+                    Text(
+                        text = navState.nextWaypointName.ifBlank { tr("Next waypoint", "Ďalší bod", "จุดแวะถัดไป") },
+                        color = motoTheme.primary,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 120.dp)
+                    )
+                }
                 Text(
-                    text = UnitFormatter.formatDistance(navState.remainingDistanceMeters / 1000.0, settings.distanceUnit),
+                    text = UnitFormatter.formatDistance(navState.effectiveNextWaypointDistanceMeters / 1000.0, settings.distanceUnit),
                     color = motoTheme.secondary,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold
                 )
-                val etaMin = (navState.remainingDurationSeconds / 60L).coerceAtLeast(0L)
+                val etaMin = (navState.effectiveNextWaypointDurationSeconds / 60L).coerceAtLeast(0L)
                 Text(
                     tr("ETA $etaMin min", "ETA $etaMin min", "ถึงใน $etaMin นาที"),
                     color = ApexEmeraldGreen,

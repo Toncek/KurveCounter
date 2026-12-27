@@ -783,6 +783,8 @@ class KurveAppCoordinator private constructor(context: Context) {
             var lastActiveProfileCode = ""
             var lastCanSkipWaypoint = false
             var lastShowOffRouteOptions = false
+            var lastNextWaypointIndex = -1
+            var lastNextWaypointName = ""
 
             combine(
                 liveTelemetryState,
@@ -900,6 +902,8 @@ class KurveAppCoordinator private constructor(context: Context) {
                     nav.currentRoutePointIndex != lastRoutePointIndex ||
                     nav.canSkipNextWaypoint != lastCanSkipWaypoint ||
                     nav.showOffRouteOptions != lastShowOffRouteOptions ||
+                    nav.nextWaypointIndex != lastNextWaypointIndex ||
+                    nav.nextWaypointName != lastNextWaypointName ||
                     settings.voiceGuidanceMuted != lastVoiceMuted ||
                     settings.defaultRoutingProfile != lastActiveProfileCode ||
                     nextInstText != lastInstructionText ||
@@ -948,7 +952,11 @@ class KurveAppCoordinator private constructor(context: Context) {
                     lowFuelAlertText = lowFuelAlertText,
                     sharpCurveAlertText = sharpCurveAlertText,
                     destinationLat = nav.routePoints.lastOrNull()?.latitude,
-                    destinationLon = nav.routePoints.lastOrNull()?.longitude
+                    destinationLon = nav.routePoints.lastOrNull()?.longitude,
+                    nextWaypointName = nav.nextWaypointName,
+                    hasIntermediateWaypoint = nav.hasIntermediateWaypoint,
+                    distanceToNextWaypointMeters = nav.distanceToNextWaypointMeters,
+                    durationToNextWaypointSeconds = nav.durationToNextWaypointSeconds
                 )
 
                 hasPublishedOnce = true
@@ -971,6 +979,8 @@ class KurveAppCoordinator private constructor(context: Context) {
                 lastActiveProfileCode = settings.defaultRoutingProfile
                 lastCanSkipWaypoint = nav.canSkipNextWaypoint
                 lastShowOffRouteOptions = nav.showOffRouteOptions
+                lastNextWaypointIndex = nav.nextWaypointIndex
+                lastNextWaypointName = nav.nextWaypointName
 
                 CarNavigationBridge.publishSnapshot(carSnap)
             }

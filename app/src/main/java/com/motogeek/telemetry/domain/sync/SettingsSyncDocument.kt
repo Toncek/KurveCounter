@@ -96,7 +96,8 @@ object SettingsSyncMerge {
         "lastKnownGpsLat",
         "lastKnownGpsLon",
         "manualLeanOffsetDeg",
-        "appBikeThemeOverride"
+        "appBikeThemeOverride",
+        "obd2TransportMode"
     )
 
     fun merge(left: SettingsSyncDocument, right: SettingsSyncDocument): SettingsSyncDocument {

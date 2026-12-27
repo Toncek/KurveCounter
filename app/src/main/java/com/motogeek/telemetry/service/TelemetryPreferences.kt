@@ -91,6 +91,7 @@ data class SettingsSnapshot(
     val keepScreenOnDuringRide: Boolean = true,
     val themeMode: ThemeMode = ThemeMode.NIGHT,
     val appBikeThemeOverride: String = "AUTO",
+    val obd2TransportMode: String = com.motogeek.telemetry.domain.ble.Obd2TransportMode.AUTO.code,
     val simulationModeEnabled: Boolean = false,
     val crashDetectionEnabled: Boolean = false,
     val sosContactNumber: String = "",
@@ -194,6 +195,7 @@ class TelemetryPreferences(context: Context) {
                     ds[booleanPreferencesKey("keepScreenOnDuringRide")] = snap.keepScreenOnDuringRide
                     ds[stringPreferencesKey("themeMode")] = snap.themeMode.code
                     ds[stringPreferencesKey("appBikeThemeOverride")] = snap.appBikeThemeOverride
+                    ds[stringPreferencesKey("obd2TransportMode")] = snap.obd2TransportMode
                     ds[booleanPreferencesKey("simulationModeEnabled")] = snap.simulationModeEnabled
                     ds[booleanPreferencesKey("crashDetectionEnabled")] = snap.crashDetectionEnabled
                     ds[stringPreferencesKey("sosContactNumber")] = snap.sosContactNumber
@@ -463,6 +465,16 @@ class TelemetryPreferences(context: Context) {
         get() = sanitizeBikeThemeOverride(prefs.getString("appBikeThemeOverride", "AUTO"))
         set(value) {
             prefs.edit().putString("appBikeThemeOverride", sanitizeBikeThemeOverride(value)).apply()
+            notifyUpdated()
+        }
+
+    var obd2TransportMode: String
+        get() = com.motogeek.telemetry.domain.ble.Obd2TransportMode.fromCode(
+            prefs.getString("obd2TransportMode", com.motogeek.telemetry.domain.ble.Obd2TransportMode.AUTO.code)
+        ).code
+        set(value) {
+            val normalized = com.motogeek.telemetry.domain.ble.Obd2TransportMode.fromCode(value).code
+            prefs.edit().putString("obd2TransportMode", normalized).apply()
             notifyUpdated()
         }
 
@@ -744,6 +756,7 @@ class TelemetryPreferences(context: Context) {
         keepScreenOnDuringRide = keepScreenOnDuringRide,
         themeMode = themeMode,
         appBikeThemeOverride = appBikeThemeOverride,
+        obd2TransportMode = obd2TransportMode,
         simulationModeEnabled = simulationModeEnabled,
         crashDetectionEnabled = crashDetectionEnabled,
         sosContactNumber = sosContactNumber,

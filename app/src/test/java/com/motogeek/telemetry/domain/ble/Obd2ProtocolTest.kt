@@ -366,4 +366,83 @@ class Obd2ProtocolTest {
         assertEquals(Obd2ShiftLightLevel.REDLINE, Obd2Protocol.classifyShiftLight(9500))
         assertEquals(Obd2ShiftLightLevel.REDLINE, Obd2Protocol.classifyShiftLight(10500))
     }
+
+    @Test
+    fun testTransportModeParsing() {
+        assertEquals(Obd2TransportMode.AUTO, Obd2TransportMode.fromCode(null))
+        assertEquals(Obd2TransportMode.AUTO, Obd2TransportMode.fromCode("unknown"))
+        assertEquals(Obd2TransportMode.AUTO, Obd2TransportMode.fromCode("auto"))
+        assertEquals(Obd2TransportMode.BLE_ONLY, Obd2TransportMode.fromCode("BLE_ONLY"))
+        assertEquals(Obd2TransportMode.BLE_ONLY, Obd2TransportMode.fromCode(" ble_only "))
+        assertEquals(Obd2TransportMode.SPP_ONLY, Obd2TransportMode.fromCode("SPP_ONLY"))
+    }
+
+    @Test
+    fun testBleAndSppCoexistenceScoring() {
+        // BLE-only device must never be chosen for Classic SPP
+        assertNull(
+            Obd2Protocol.selectPreferredSppDeviceScore(
+                name = "IOS-Vlink",
+                isBleOnlyDeviceType = true,
+                isPreferredAddress = true
+            )
+        )
+        // Non-OBD device excluded from both
+        assertNull(
+            Obd2Protocol.selectPreferredSppDeviceScore(
+                name = "VIMOTO V8S",
+                isBleOnlyDeviceType = false,
+                isPreferredAddress = true
+            )
+        )
+        assertNull(
+            Obd2Protocol.selectPreferredBleDeviceScore(
+                name = "VIMOTO V8S",
+                serviceUuids = emptyList(),
+                isPreferredAddress = false
+            )
+        )
+
+        // SPP prefers Android-Vlink over IOS-Vlink (when dual-mode)
+        val androidSpp = Obd2Protocol.selectPreferredSppDeviceScore("Android-Vlink", isBleOnlyDeviceType = false, isPreferredAddress = false)!!
+        val iosSpp = Obd2Protocol.selectPreferredSppDeviceScore("IOS-Vlink", isBleOnlyDeviceType = false, isPreferredAddress = false)!!
+        assertTrue(androidSpp > iosSpp)
+
+        // BLE prefers IOS-Vlink and BLE OBD UUIDs (000018f0 / e7810a71), and strongly boosts preferred MAC
+        val iosBle = Obd2Protocol.selectPreferredBleDeviceScore(
+            name = "IOS-Vlink",
+            serviceUuids = listOf("000018f0-0000-1000-8000-00805f9b34fb"),
+            isPreferredAddress = false
+        )!!
+        val androidBle = Obd2Protocol.selectPreferredBleDeviceScore(
+            name = "Android-Vlink",
+            serviceUuids = emptyList(),
+            isPreferredAddress = false
+        )!!
+        val unnamedVlinkerUuid = Obd2Protocol.selectPreferredBleDeviceScore(
+            name = "",
+            serviceUuids = listOf("e7810a71-73ae-499d-8c15-faa9aef0c3f2"),
+            isPreferredAddress = false
+        )
+        val rememberedBle = Obd2Protocol.selectPreferredBleDeviceScore(
+            name = "IOS-Vlink",
+            serviceUuids = listOf("000018f0-0000-1000-8000-00805f9b34fb"),
+            isPreferredAddress = true
+        )!!
+        assertTrue(iosBle > androidBle)
+        assertNotNull(unnamedVlinkerUuid)
+        assertTrue(rememberedBle > iosBle + 500)
+
+        assertTrue(Obd2Protocol.isObdBleServiceUuid("000018F0-0000-1000-8000-00805F9B34FB"))
+        assertTrue(Obd2Protocol.isObdBleServiceUuid("E7810A71-73AE-499D-8C15-FAA9AEF0C3F2"))
+        assertFalse(Obd2Protocol.isObdBleServiceUuid("0000110B-0000-1000-8000-00805F9B34FB"))
+    }
+
+    @Test
+    fun testA2dpAwarePollingIntervals() {
+        assertEquals(450L to 45L, Obd2Protocol.resolveObdPollingIntervalsMs(isA2dpAudioActive = true, isClassicSpp = true))
+        assertEquals(180L to 0L, Obd2Protocol.resolveObdPollingIntervalsMs(isA2dpAudioActive = false, isClassicSpp = true))
+        assertEquals(180L to 0L, Obd2Protocol.resolveObdPollingIntervalsMs(isA2dpAudioActive = true, isClassicSpp = false))
+        assertEquals(180L to 0L, Obd2Protocol.resolveObdPollingIntervalsMs(isA2dpAudioActive = false, isClassicSpp = false))
+    }
 }

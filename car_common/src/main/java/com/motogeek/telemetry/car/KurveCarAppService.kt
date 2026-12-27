@@ -611,14 +611,19 @@ class CarMainNavigationScreen(
     private fun updateClusterTripAndNotification(snap: CarNavSnapshot) {
         val locCtx = localizedCarContext(carContext, snap.languageCode)
         val step = buildStep(snap, locCtx, R.string.car_continue)
-        val dist = CarDistanceFormatter.toCarDistance(snap.remainingDistanceMeters)
-        val remSec = snap.remainingDurationSeconds.coerceAtLeast(1L)
+        val dist = CarDistanceFormatter.toCarDistance(snap.effectiveRemainingDistanceMeters())
+        val remSec = snap.effectiveRemainingDurationSeconds().coerceAtLeast(1L)
         val eta = ZonedDateTime.now().plusSeconds(remSec)
         val estimate = TravelEstimate.Builder(dist, eta)
             .setRemainingTimeSeconds(remSec)
             .build()
+        val destName = if (snap.hasIntermediateWaypoint) {
+            snap.nextWaypointName.ifBlank { snap.routeTitle.ifBlank { locCtx.getString(R.string.car_destination) } }
+        } else {
+            snap.routeTitle.ifBlank { locCtx.getString(R.string.car_destination) }
+        }
         val dest = Destination.Builder()
-            .setName(snap.routeTitle.ifBlank { locCtx.getString(R.string.car_destination) })
+            .setName(destName)
             .build()
         val stepEstimate = TravelEstimate.Builder(
             CarDistanceFormatter.toCarDistance(snap.distanceToNextManeuverMeters),
@@ -679,14 +684,14 @@ class CarMainNavigationScreen(
             routingBuilder.build()
         }
 
-        val remSec = snap.remainingDurationSeconds.coerceAtLeast(1L)
+        val remSec = snap.effectiveRemainingDurationSeconds().coerceAtLeast(1L)
         val eta = ZonedDateTime.now().plusSeconds(remSec)
         val timeColor = if (snap.isOffRoute || snap.showOffRouteOptions || snap.isRecalculating || !snap.lowFuelAlertText.isNullOrBlank()) {
             CarColor.YELLOW
         } else {
             CarColor.GREEN
         }
-        val destEstimate = TravelEstimate.Builder(CarDistanceFormatter.toCarDistance(snap.remainingDistanceMeters), eta)
+        val destEstimate = TravelEstimate.Builder(CarDistanceFormatter.toCarDistance(snap.effectiveRemainingDistanceMeters()), eta)
             .setRemainingTimeSeconds(remSec)
             .setRemainingTimeColor(timeColor)
             .build()
@@ -1577,7 +1582,10 @@ object CarNavigationNotificationHelper {
         }
         val locCtx = localizedCarContext(context, snap.languageCode)
         val title = snap.nextInstructionText.ifBlank { snap.routeTitle.ifBlank { locCtx.getString(R.string.car_app_title) } }
-        val text = CarDistanceFormatter.formatNotificationSummary(snap.remainingDistanceMeters, snap.remainingDurationSeconds)
+        val text = CarDistanceFormatter.formatNotificationSummary(
+            snap.effectiveRemainingDistanceMeters(),
+            snap.effectiveRemainingDurationSeconds()
+        )
         val signature = "$title|$text|${snap.turnType}"
         val now = SystemClock.uptimeMillis()
         if (signature == lastSignature && (now - lastPostedAtMs) < MIN_UPDATE_INTERVAL_MS) {

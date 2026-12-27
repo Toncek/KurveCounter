@@ -487,4 +487,43 @@ class CarCommonUnitTest {
         assertTrue(geoJson.contains("""{"type":"Feature","properties":{"color":"#FFB300"},"geometry":{"type":"LineString","coordinates":[[17.14,48.14],[17.16,48.16]]}}"""))
         assertTrue(geoJson.contains("""{"type":"Feature","properties":{"color":"#FF5722"},"geometry":{"type":"LineString","coordinates":[[17.16,48.16],[17.18,48.18]]}}"""))
     }
+
+    @Test
+    fun carNavSnapshotAndSignaturePreferNextIntermediateWaypoint() {
+        val withIntermediate = CarNavSnapshot(
+            isNavigating = true,
+            routeTitle = "Alpine Loop",
+            remainingDistanceMeters = 120_000.0,
+            remainingDurationSeconds = 7_200L,
+            nextWaypointName = "Lookout",
+            hasIntermediateWaypoint = true,
+            distanceToNextWaypointMeters = 25_400.0,
+            durationToNextWaypointSeconds = 1_500L
+        )
+        assertEquals(25_400.0, withIntermediate.effectiveRemainingDistanceMeters(), 1e-6)
+        assertEquals(1_500L, withIntermediate.effectiveRemainingDurationSeconds())
+
+        val sigIntermediate = CarTemplateSignature.from(withIntermediate, isDarkMode = true)
+        assertEquals(25_400, sigIntermediate.remainingDistanceBucket)
+        assertEquals(25L, sigIntermediate.remainingMinutes)
+        assertEquals("Lookout", sigIntermediate.nextWaypointName)
+
+        val finalLeg = withIntermediate.copy(
+            hasIntermediateWaypoint = false,
+            nextWaypointName = "Destination"
+        )
+        assertEquals(120_000.0, finalLeg.effectiveRemainingDistanceMeters(), 1e-6)
+        assertEquals(7_200L, finalLeg.effectiveRemainingDurationSeconds())
+
+        val sigFinal = CarTemplateSignature.from(finalLeg, isDarkMode = true)
+        assertEquals(120_000, sigFinal.remainingDistanceBucket)
+        assertEquals(120L, sigFinal.remainingMinutes)
+        assertEquals("", sigFinal.nextWaypointName)
+        assertNotEquals(sigIntermediate, sigFinal)
+
+        val invalidIntermediate = withIntermediate.copy(
+            distanceToNextWaypointMeters = Double.NaN
+        )
+        assertEquals(120_000.0, invalidIntermediate.effectiveRemainingDistanceMeters(), 1e-6)
+    }
 }

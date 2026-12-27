@@ -131,7 +131,7 @@ class SettingsSyncMergeTest {
             SettingsSyncMerge.SYNCED_SETTINGS_KEYS.intersect(SettingsSyncMerge.DEVICE_LOCAL_SETTINGS_KEYS)
         )
         assertEquals(54, SettingsSyncMerge.SYNCED_SETTINGS_KEYS.size)
-        assertEquals(25, SettingsSyncMerge.DEVICE_LOCAL_SETTINGS_KEYS.size)
+        assertEquals(26, SettingsSyncMerge.DEVICE_LOCAL_SETTINGS_KEYS.size)
 
         val mixed = buildMap {
             put("distanceUnit", JsonPrimitive("MI"))

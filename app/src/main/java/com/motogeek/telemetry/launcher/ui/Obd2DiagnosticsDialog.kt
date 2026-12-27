@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.motogeek.telemetry.BuildConfig
 import com.motogeek.telemetry.domain.ble.BleObd2Reading
 import com.motogeek.telemetry.domain.ble.BleTelemetryManager
 import com.motogeek.telemetry.domain.ble.BleTelemetrySnapshot
@@ -54,6 +55,7 @@ import com.motogeek.telemetry.domain.ble.Obd2ConnectionState
 import com.motogeek.telemetry.domain.ble.Obd2DtcCode
 import com.motogeek.telemetry.domain.ble.Obd2EngineThermalState
 import com.motogeek.telemetry.domain.ble.Obd2Protocol
+import com.motogeek.telemetry.domain.ble.Obd2TransportMode
 import com.motogeek.telemetry.ui.components.FittedMetricText
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -165,6 +167,33 @@ fun Obd2DiagnosticsDialog(
                         onResetPeaks = { bleTelemetryManager.resetTripPeaks() }
                     )
 
+                    ObdTransportModeRow(
+                        selectedMode = bleState.obdTransportMode,
+                        onSelectMode = { mode -> bleTelemetryManager.setTransportMode(mode) }
+                    )
+
+                    val showSppAudioWarning =
+                        (bleState.obdConnectionState == Obd2ConnectionState.CONNECTED &&
+                            obd2?.transportType.equals("SPP", ignoreCase = true)) ||
+                            (BuildConfig.IS_DVR_LAUNCHER && bleState.obdTransportMode == Obd2TransportMode.SPP_ONLY)
+                    if (showSppAudioWarning) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(ObdAmber.copy(alpha = 0.16f))
+                                .border(1.dp, ObdAmber.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
+                                .padding(horizontal = 10.dp, vertical = 7.dp)
+                        ) {
+                            Text(
+                                text = "Using Classic SPP — if BT music headphones disconnect, switch to BLE ONLY (IOS-Vlink) & unpair Android-Vlink in Android BT settings.",
+                                color = Color(0xFFFFE599),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+
                     Column(
                         modifier = Modifier
                             .weight(1f)
@@ -227,8 +256,11 @@ private fun ObdDialogHeader(
         Obd2ConnectionState.DISCONNECTED -> Triple("WAITING KEY ON", ObdAmber, Color.Black)
     }
 
-    val adapterName = obd2?.adapterName?.takeIf { it.isNotBlank() } ?: "Android-Vlink"
-    val transport = obd2?.transportType?.takeIf { it.isNotBlank() } ?: "SPP"
+    val defaultAdapter = if (bleState.obdTransportMode == Obd2TransportMode.BLE_ONLY) "IOS-Vlink" else "Android-Vlink"
+    val adapterName = obd2?.adapterName?.takeIf { it.isNotBlank() } ?: defaultAdapter
+    val transportRaw = obd2?.transportType?.takeIf { it.isNotBlank() }
+        ?: if (bleState.obdTransportMode == Obd2TransportMode.BLE_ONLY) "BLE" else "SPP"
+    val transport = if (transportRaw.equals("BLE", ignoreCase = true)) "BLE (Music-Safe)" else transportRaw
     val protocol = obd2?.protocolName?.takeIf { it.isNotBlank() } ?: "--"
     val firmware = obd2?.adapterFirmware?.takeIf { it.isNotBlank() } ?: "--"
     val pidCount = obd2?.supportedPids?.size ?: 0
@@ -408,6 +440,42 @@ private fun ObdActionButton(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
+    }
+}
+
+@Composable
+private fun ObdTransportModeRow(
+    selectedMode: Obd2TransportMode,
+    onSelectMode: (Obd2TransportMode) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Obd2TransportMode.entries.forEach { mode ->
+            val isSelected = mode == selectedMode
+            val container = if (isSelected) ObdYellow else ObdTileBg
+            val textColor = if (isSelected) Color.Black else Color.White
+            Button(
+                onClick = { onSelectMode(mode) },
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 40.dp),
+                shape = RoundedCornerShape(9.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = container),
+                border = BorderStroke(1.dp, if (isSelected) ObdYellow else ObdBorder),
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = mode.label,
+                    color = textColor,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
     }
 }
 
