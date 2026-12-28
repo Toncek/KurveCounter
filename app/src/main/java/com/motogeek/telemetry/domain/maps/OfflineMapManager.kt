@@ -3367,7 +3367,7 @@ class OfflineMapManager(private val context: Context) {
                 code = "LA", nameEn = "Laos", nameSk = "Laos", region = "Asia",
                 mapsforgeV5Url = "https://download.mapsforge.org/maps/v5/asia/laos.map",
                 north = 22.50, south = 13.91, east = 107.69, west = 100.09,
-                brouterSegments = listOf("E100_N15.rd5", "E100_N20.rd5"),
+                brouterSegments = listOf("E100_N15.rd5", "E100_N20.rd5", "E105_N10.rd5", "E105_N15.rd5", "E105_N20.rd5"),
                 nameTh = "ลาว"
             ),
             CountryMapSpec(

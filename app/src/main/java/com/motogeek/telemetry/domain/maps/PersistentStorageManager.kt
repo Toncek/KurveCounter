@@ -5,6 +5,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import com.motogeek.telemetry.service.TelemetryPreferences
@@ -30,6 +31,8 @@ object PersistentStorageManager {
     private const val MEDIASTORE_RELATIVE_PATH = "Download/KurveCounter/OfflineMaps"
     private const val MIN_VALID_SQLITE_BYTES = 4096L
     private val SQLITE_HEADER_BYTES = "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII)
+    private val MAPSFORGE_HEADER_BYTES = "mapsforge binary OSM".toByteArray(Charsets.US_ASCII)
+    private const val STAGED_OFFLINE_RELATIVE_DIR = "KurveCounter/OfflineMaps/staged"
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -832,4 +835,83 @@ object PersistentStorageManager {
             false
         }
     }
+
+    internal fun hasValidMapsforgeHeader(file: File): Boolean {
+        return try {
+            if (!file.exists() || !file.isFile || file.length() < MAPSFORGE_HEADER_BYTES.size) return false
+            val buf = ByteArray(MAPSFORGE_HEADER_BYTES.size)
+            FileInputStream(file).use { input ->
+                var readTotal = 0
+                while (readTotal < buf.size) {
+                    val read = input.read(buf, readTotal, buf.size - readTotal)
+                    if (read <= 0) break
+                    readTotal += read
+                }
+                readTotal == buf.size && Arrays.equals(buf, MAPSFORGE_HEADER_BYTES)
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /**
+     * Atomically imports staged offline `.map` (header-validated), `.rd5`, and `lookups.dat`
+     * files into the app's persistent map/routing directories and removes each imported source file.
+     */
+    fun importStagedOfflineFilesFromDir(
+        stagedDir: File,
+        mapsforgeDir: File,
+        brouterSegmentsDir: File,
+        brouterProfilesDir: File
+    ): Int {
+        if (!stagedDir.exists() || !stagedDir.isDirectory) return 0
+        val files = stagedDir.listFiles()?.filter { it.isFile && it.length() > 0L }.orEmpty()
+        var importedCount = 0
+        for (src in files) {
+            val lower = src.name.lowercase()
+            val targetDir = when {
+                lower.endsWith(".map") -> {
+                    if (!hasValidMapsforgeHeader(src)) continue
+                    mapsforgeDir
+                }
+                lower.endsWith(".rd5") -> brouterSegmentsDir
+                lower == "lookups.dat" -> brouterProfilesDir
+                else -> continue
+            }
+            targetDir.mkdirs()
+            val dest = File(targetDir, if (lower == "lookups.dat") "lookups.dat" else src.name)
+            val tmp = File(targetDir, "${dest.name}.part")
+            val copied = runCatching {
+                src.inputStream().use { input ->
+                    FileOutputStream(tmp).use { output ->
+                        input.copyTo(output)
+                        output.fd.sync()
+                    }
+                }
+                if (dest.exists()) dest.delete()
+                if (!tmp.renameTo(dest)) {
+                    tmp.copyTo(dest, overwrite = true)
+                    tmp.delete()
+                }
+                src.delete()
+                true
+            }.getOrElse {
+                runCatching { tmp.delete() }
+                false
+            }
+            if (copied) importedCount++
+        }
+        return importedCount
+    }
+
+    fun importStagedOfflineFilesFromPublicDownloads(context: Context): Int = runCatching {
+        @Suppress("DEPRECATION")
+        val downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        val stagedDir = File(downloads, STAGED_OFFLINE_RELATIVE_DIR)
+        val mapsforgeDir = File(mapsRootDir(context), "mapsforge")
+        val brouterDir = brouterRootDir(context)
+        val brouterSegmentsDir = File(brouterDir, "segments4")
+        val brouterProfilesDir = File(brouterDir, "profiles2")
+        importStagedOfflineFilesFromDir(stagedDir, mapsforgeDir, brouterSegmentsDir, brouterProfilesDir)
+    }.getOrDefault(0)
 }

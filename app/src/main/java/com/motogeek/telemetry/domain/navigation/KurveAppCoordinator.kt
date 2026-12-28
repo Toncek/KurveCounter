@@ -162,6 +162,13 @@ class KurveAppCoordinator private constructor(context: Context) {
         startNavigationAndCarFeed()
         startObdOdometerAutoSync()
         startObdErrorAutoTracking()
+        scope.launch(Dispatchers.IO) {
+            val imported = com.motogeek.telemetry.domain.maps.PersistentStorageManager
+                .importStagedOfflineFilesFromPublicDownloads(appContext)
+            if (imported > 0) {
+                runCatching { offlineMapManager.resolveActiveMapsforgeTileUrl(MapVisualTheme.DAY) }
+            }
+        }
     }
 
     fun reloadPassiveOverlays() {
