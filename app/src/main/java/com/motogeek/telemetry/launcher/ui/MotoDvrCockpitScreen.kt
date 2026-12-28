@@ -150,6 +150,7 @@ private data class DvrMapPaneModel(
     val maneuverInstruction: String,
     val etaDist: String,
     val etaTime: String,
+    val etaTargetLabel: String = "",
     val osmPoiPins: List<PoiResultItem> = emptyList()
 )
 
@@ -681,9 +682,12 @@ private fun rememberDvrMapPaneModel(
             ?: navState.routeName.ifBlank { "Follow route" }
     } else ""
     val etaDist = if (navState.isNavigating) {
-        UnitFormatter.formatDistance(navState.remainingDistanceMeters / 1000.0, settings.distanceUnit)
+        UnitFormatter.formatDistance(navState.effectiveNextWaypointDistanceMeters / 1000.0, settings.distanceUnit)
     } else ""
-    val etaTime = if (navState.isNavigating) formatEtaRemaining(navState.remainingDurationSeconds) else ""
+    val etaTime = if (navState.isNavigating) formatEtaRemaining(navState.effectiveNextWaypointDurationSeconds) else ""
+    val etaTargetLabel = if (navState.isNavigating && navState.hasIntermediateWaypoint) {
+        navState.nextWaypointName.takeIf { it.isNotBlank() } ?: "WP"
+    } else ""
     val cachedSelectedPois = rememberDvrCachedSelectedPois(
         osmFreeSearchClient = osmFreeSearchClient,
         autoShowPoiCategoriesJson = settings.autoShowPoiCategoriesJson,
@@ -724,6 +728,7 @@ private fun rememberDvrMapPaneModel(
         maneuverInstruction = maneuverInstruction,
         etaDist = etaDist,
         etaTime = etaTime,
+        etaTargetLabel = etaTargetLabel,
         osmPoiPins = osmPoiPins
     )
 }
@@ -1396,7 +1401,8 @@ private fun MotoDvrMapPane(
                     .padding(horizontal = mm.h(1.4f), vertical = mm.v(1.4f)),
                 mm = mm,
                 etaDist = model.etaDist,
-                etaTime = model.etaTime
+                etaTime = model.etaTime,
+                etaTargetLabel = model.etaTargetLabel
             )
 
             actions.onStopKurveNav?.let { stopNav ->
@@ -1514,7 +1520,8 @@ private fun MotoDvrBottomLeftEtaPill(
     modifier: Modifier,
     mm: PhysicalMmScaler,
     etaDist: String,
-    etaTime: String
+    etaTime: String,
+    etaTargetLabel: String = ""
 ) {
     val motoTheme = LocalMotoTheme.current
     Row(
@@ -1526,6 +1533,22 @@ private fun MotoDvrBottomLeftEtaPill(
         horizontalArrangement = Arrangement.spacedBy(mm.h(0.9f)),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        if (etaTargetLabel.isNotBlank()) {
+            Text(
+                text = "→ $etaTargetLabel",
+                color = motoTheme.primary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = mm.h(14f))
+            )
+            Text(
+                text = "•",
+                color = motoTheme.textMuted,
+                fontSize = 12.sp
+            )
+        }
         Text(
             text = etaDist,
             color = motoTheme.secondary,

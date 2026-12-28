@@ -304,19 +304,20 @@ data class CarTemplateSignature(
     val isVoiceMuted: Boolean = false,
     val showOffRouteOptions: Boolean = false,
     val canSkipWaypoint: Boolean = false,
-    val activeProfileCode: String = "MOTO_TWISTY"
+    val activeProfileCode: String = "MOTO_TWISTY",
+    val nextWaypointName: String = ""
 ) {
     companion object {
         fun from(snapshot: CarNavSnapshot, isDarkMode: Boolean): CarTemplateSignature {
             val safeManeuverM = snapshot.distanceToNextManeuverMeters.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
-            val safeRemM = snapshot.remainingDistanceMeters.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+            val safeRemM = snapshot.effectiveRemainingDistanceMeters().takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
             val maneuverBucket = if (safeManeuverM >= 1000.0) {
                 (safeManeuverM / 100.0).roundToInt() * 100
             } else {
                 (safeManeuverM / 10.0).roundToInt() * 10
             }
             val remainingBucket = (safeRemM / 100.0).roundToInt() * 100
-            val remMinutes = (snapshot.remainingDurationSeconds.coerceAtLeast(0L) / 60L)
+            val remMinutes = (snapshot.effectiveRemainingDurationSeconds().coerceAtLeast(0L) / 60L)
             return CarTemplateSignature(
                 isNavigating = snapshot.isNavigating,
                 isSimulationMode = snapshot.isSimulationMode,
@@ -335,7 +336,8 @@ data class CarTemplateSignature(
                 isVoiceMuted = snapshot.isVoiceMuted,
                 showOffRouteOptions = snapshot.showOffRouteOptions,
                 canSkipWaypoint = snapshot.canSkipWaypoint,
-                activeProfileCode = snapshot.activeProfileCode
+                activeProfileCode = snapshot.activeProfileCode,
+                nextWaypointName = if (snapshot.hasIntermediateWaypoint) snapshot.nextWaypointName else ""
             )
         }
     }

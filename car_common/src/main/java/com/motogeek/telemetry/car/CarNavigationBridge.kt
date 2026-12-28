@@ -86,8 +86,26 @@ data class CarNavSnapshot(
     val lowFuelAlertText: String? = null,
     val sharpCurveAlertText: String? = null,
     val destinationLat: Double? = null,
-    val destinationLon: Double? = null
-)
+    val destinationLon: Double? = null,
+    val nextWaypointName: String = "",
+    val hasIntermediateWaypoint: Boolean = false,
+    val distanceToNextWaypointMeters: Double = 0.0,
+    val durationToNextWaypointSeconds: Long = 0L
+) {
+    fun effectiveRemainingDistanceMeters(): Double =
+        if (hasIntermediateWaypoint && distanceToNextWaypointMeters.isFinite() && distanceToNextWaypointMeters >= 0.0) {
+            distanceToNextWaypointMeters
+        } else {
+            remainingDistanceMeters
+        }
+
+    fun effectiveRemainingDurationSeconds(): Long =
+        if (hasIntermediateWaypoint) {
+            durationToNextWaypointSeconds.coerceAtLeast(0L)
+        } else {
+            remainingDurationSeconds
+        }
+}
 
 interface CarNavigationDelegate {
     fun onCarSessionStarted()

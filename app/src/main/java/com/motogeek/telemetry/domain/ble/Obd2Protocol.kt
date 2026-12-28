@@ -13,6 +13,17 @@ enum class Obd2ConnectionState {
     ERROR
 }
 
+enum class Obd2TransportMode(val code: String, val label: String) {
+    AUTO("AUTO", "AUTO (BLE 1st)"),
+    BLE_ONLY("BLE_ONLY", "BLE ONLY"),
+    SPP_ONLY("SPP_ONLY", "CLASSIC SPP");
+
+    companion object {
+        fun fromCode(code: String?): Obd2TransportMode =
+            entries.firstOrNull { it.code.equals(code?.trim(), ignoreCase = true) } ?: AUTO
+    }
+}
+
 enum class Obd2BatteryHealth {
     UNKNOWN,
     CHARGING_OK,
@@ -171,6 +182,71 @@ object Obd2Protocol {
         if (name.isNullOrBlank()) return false
         val lower = name.lowercase(Locale.US)
         return OBD_ADAPTER_KEYWORDS.any { lower.contains(it) }
+    }
+
+    val BLE_OBD_SERVICE_PREFIXES: List<String> = listOf(
+        "000018f0",
+        "0000fff0",
+        "0000ffe0",
+        VLINKER_BLE_SERVICE_PREFIX
+    )
+
+    fun isObdBleServiceUuid(uuidString: String?): Boolean {
+        if (uuidString.isNullOrBlank()) return false
+        val lower = uuidString.lowercase(Locale.US)
+        return BLE_OBD_SERVICE_PREFIXES.any { lower.startsWith(it) }
+    }
+
+    fun isBleHintAdapterName(name: String?): Boolean {
+        if (!isObdAdapterName(name)) return false
+        val lower = name!!.lowercase(Locale.US)
+        return lower.contains("ios-vlink") ||
+            lower.contains("-ios") ||
+            lower.contains("ble") ||
+            lower.contains("ios")
+    }
+
+    fun isClassicHintAdapterName(name: String?): Boolean {
+        if (name.isNullOrBlank()) return false
+        val lower = name.lowercase(Locale.US)
+        return lower.contains("android-vlink") || lower.contains("-android")
+    }
+
+    fun selectPreferredSppDeviceScore(
+        name: String?,
+        isBleOnlyDeviceType: Boolean,
+        isPreferredAddress: Boolean
+    ): Int? {
+        if (isBleOnlyDeviceType || !isObdAdapterName(name)) return null
+        return adapterPriority(name) +
+            (if (isPreferredAddress) 1_000 else 0) +
+            (if (isClassicHintAdapterName(name)) 50 else 0) -
+            (if (isBleHintAdapterName(name)) 40 else 0)
+    }
+
+    fun selectPreferredBleDeviceScore(
+        name: String?,
+        serviceUuids: Collection<String>,
+        isPreferredAddress: Boolean
+    ): Int? {
+        val matchesService = serviceUuids.any { isObdBleServiceUuid(it) }
+        if (!isObdAdapterName(name) && !matchesService) return null
+        return (if (isPreferredAddress) 1_000 else 0) +
+            adapterPriority(name) +
+            (if (matchesService) 80 else 0) +
+            (if (isBleHintAdapterName(name)) 60 else 0) -
+            (if (isClassicHintAdapterName(name)) 30 else 0)
+    }
+
+    fun resolveObdPollingIntervalsMs(
+        isA2dpAudioActive: Boolean,
+        isClassicSpp: Boolean
+    ): Pair<Long, Long> {
+        return if (isClassicSpp && isA2dpAudioActive) {
+            450L to 45L
+        } else {
+            180L to 0L
+        }
     }
 
     fun adapterPriority(name: String?): Int {

@@ -93,8 +93,27 @@ data class ActiveNavigationUiState(
     val trip1Km: Double = 0.0,
     val trip2Km: Double = 0.0,
     val lastError: String? = null,
-    val isDirectBeeline: Boolean = false
-)
+    val isDirectBeeline: Boolean = false,
+    val nextWaypointName: String = "",
+    val nextWaypointIndex: Int = 0,
+    val hasIntermediateWaypoint: Boolean = false,
+    val distanceToNextWaypointMeters: Double = 0.0,
+    val durationToNextWaypointSeconds: Long = 0L
+) {
+    val effectiveNextWaypointDistanceMeters: Double
+        get() = if (hasIntermediateWaypoint && distanceToNextWaypointMeters.isFinite() && distanceToNextWaypointMeters >= 0.0) {
+            distanceToNextWaypointMeters
+        } else {
+            remainingDistanceMeters
+        }
+
+    val effectiveNextWaypointDurationSeconds: Long
+        get() = if (hasIntermediateWaypoint) {
+            durationToNextWaypointSeconds.coerceAtLeast(0L)
+        } else {
+            remainingDurationSeconds
+        }
+}
 
 /**
  * Live Navigation Engine + ActiveNavigationStateEntity Persistence & Restart Recovery + GPX Recording Link.
@@ -126,11 +145,13 @@ class ActiveNavigationController(
     @Volatile
     private var originalPlannedTerrainSegments: List<RouteTerrainSegment> = emptyList()
     @Volatile
+    private var waypointRouteIndices: IntArray = IntArray(0)
+    @Volatile
     private var lastRouteProgressIndex: Int = 0
     @Volatile
-    private var lastPersistAtMs: Long = 0L
-    @Volatile
     private var lastPersistedProgressIndex: Int = 0
+    @Volatile
+    private var lastPersistAtMs: Long = 0L
     @Volatile
     private var restoredOffTrackFloorMeters: Double = 0.0
     private var offRouteMutedUntilMs: Long = 0L
@@ -152,6 +173,10 @@ class ActiveNavigationController(
             restoredOffTrackFloorMeters = 80.0
             originalPlannedPoints = restored.originalPlannedPoints
             originalPlannedTerrainSegments = restored.originalPlannedTerrainSegments
+            waypointRouteIndices = NavigationWaypointProgress.mapWaypointsToRouteIndices(
+                restored.uiState.waypoints,
+                restored.uiState.routePoints
+            )
             lastRouteProgressIndex = restored.lastRouteProgressIndex
             lastPersistedProgressIndex = restored.lastRouteProgressIndex
             val localizedInstructions = RouteInstructionLocalization.localizeList(restored.uiState.instructions, lang)
@@ -193,6 +218,19 @@ class ActiveNavigationController(
             originalPlannedTerrainSegments = segs
             lastRouteProgressIndex = fastKurve.lastRouteProgressIndex.coerceIn(0, pts.lastIndex)
             lastPersistedProgressIndex = lastRouteProgressIndex
+            val wpIndices = NavigationWaypointProgress.mapWaypointsToRouteIndices(wps, pts)
+            waypointRouteIndices = wpIndices
+            val wpIdx = if (wps.size > 1) 1 else 0
+            val totalDur = (totalDist / 16.6).toLong().coerceAtLeast(1L)
+            val nextWp = NavigationWaypointProgress.compute(
+                waypoints = wps,
+                currentWaypointIndex = wpIdx,
+                routePoints = pts,
+                currentRoutePointIndex = lastRouteProgressIndex,
+                totalRemainingDistanceMeters = totalDist,
+                totalRemainingDurationSeconds = totalDur,
+                precomputedWaypointRouteIndices = wpIndices
+            )
             restoredOffTrackFloorMeters = 80.0
             offRouteMutedUntilMs = 0L
             offRouteDetectedAtMs = 0L
@@ -203,7 +241,7 @@ class ActiveNavigationController(
                 routeName = fastKurve.destLabel,
                 activeProfileCode = profileCode,
                 waypoints = wps,
-                currentWaypointIndex = if (wps.size > 1) 1 else 0,
+                currentWaypointIndex = wpIdx,
                 routePoints = pts,
                 currentRoutePointIndex = lastRouteProgressIndex,
                 terrainSegments = segs,
@@ -212,7 +250,12 @@ class ActiveNavigationController(
                 nextInstruction = instructions.firstOrNull(),
                 distanceToNextManeuverMeters = instructions.firstOrNull()?.distanceToNextMeters ?: totalDist,
                 remainingDistanceMeters = totalDist,
-                remainingDurationSeconds = (totalDist / 16.6).toLong().coerceAtLeast(1L)
+                remainingDurationSeconds = totalDur,
+                nextWaypointName = nextWp.targetWaypointName,
+                nextWaypointIndex = nextWp.targetWaypointIndex,
+                hasIntermediateWaypoint = nextWp.isIntermediateWaypoint,
+                distanceToNextWaypointMeters = nextWp.distanceMeters,
+                durationToNextWaypointSeconds = nextWp.durationSeconds
             )
             return@withLock
         }
@@ -231,6 +274,8 @@ class ActiveNavigationController(
         )
         originalPlannedPoints = pts
         originalPlannedTerrainSegments = restoredTerrainSegments
+        val wpIndices = NavigationWaypointProgress.mapWaypointsToRouteIndices(waypoints, pts)
+        waypointRouteIndices = wpIndices
         lastRouteProgressIndex = 0
         lastPersistedProgressIndex = 0
         restoredOffTrackFloorMeters = 80.0
@@ -243,6 +288,17 @@ class ActiveNavigationController(
             AppLang.TH -> "เส้นทางที่กู้คืน"
             AppLang.EN -> "Restored Route"
         }
+        val safeWpIdx = saved.currentWaypointIndex.coerceIn(0, maxOf(0, waypoints.size - 1))
+        val totalDur = (totalDist / 16.6).toLong().coerceAtLeast(1L)
+        val nextWp = NavigationWaypointProgress.compute(
+            waypoints = waypoints,
+            currentWaypointIndex = safeWpIdx,
+            routePoints = pts,
+            currentRoutePointIndex = 0,
+            totalRemainingDistanceMeters = totalDist,
+            totalRemainingDurationSeconds = totalDur,
+            precomputedWaypointRouteIndices = wpIndices
+        )
         val fallbackState = ActiveNavigationUiState(
             isNavigating = true,
             routeId = saved.routeId,
@@ -250,7 +306,7 @@ class ActiveNavigationController(
             vehicleId = saved.vehicleId,
             activeProfileCode = saved.activeRoutingProfile,
             waypoints = waypoints,
-            currentWaypointIndex = saved.currentWaypointIndex.coerceIn(0, maxOf(0, waypoints.size - 1)),
+            currentWaypointIndex = safeWpIdx,
             routePoints = pts,
             terrainSegments = restoredTerrainSegments,
             terrainBreakdown = restoredTerrainBreakdown,
@@ -258,7 +314,12 @@ class ActiveNavigationController(
             nextInstruction = instructions.firstOrNull(),
             distanceToNextManeuverMeters = instructions.firstOrNull()?.distanceToNextMeters ?: totalDist,
             remainingDistanceMeters = totalDist,
-            remainingDurationSeconds = (totalDist / 16.6).toLong().coerceAtLeast(1L)
+            remainingDurationSeconds = totalDur,
+            nextWaypointName = nextWp.targetWaypointName,
+            nextWaypointIndex = nextWp.targetWaypointIndex,
+            hasIntermediateWaypoint = nextWp.isIntermediateWaypoint,
+            distanceToNextWaypointMeters = nextWp.distanceMeters,
+            durationToNextWaypointSeconds = nextWp.durationSeconds
         )
         _state.value = fallbackState
         if (fallbackState.routePoints.size >= 2) {
@@ -309,6 +370,18 @@ class ActiveNavigationController(
         val localizedInstructions = RouteInstructionLocalization.localizeList(route.instructions, lang)
         originalPlannedPoints = route.points
         originalPlannedTerrainSegments = resolvedTerrainSegments
+        val wpIndices = NavigationWaypointProgress.mapWaypointsToRouteIndices(navWaypoints, route.points)
+        waypointRouteIndices = wpIndices
+        val initialWpIdx = if (navWaypoints.size > 1) 1 else 0
+        val nextWp = NavigationWaypointProgress.compute(
+            waypoints = navWaypoints,
+            currentWaypointIndex = initialWpIdx,
+            routePoints = route.points,
+            currentRoutePointIndex = 0,
+            totalRemainingDistanceMeters = route.distanceMeters,
+            totalRemainingDurationSeconds = route.durationSeconds,
+            precomputedWaypointRouteIndices = wpIndices
+        )
         lastRouteProgressIndex = 0
         restoredOffTrackFloorMeters = 0.0
         offRouteMutedUntilMs = 0L
@@ -322,7 +395,7 @@ class ActiveNavigationController(
             vehicleId = vehicleId,
             activeProfileCode = route.profileCode,
             waypoints = navWaypoints,
-            currentWaypointIndex = if (navWaypoints.size > 1) 1 else 0,
+            currentWaypointIndex = initialWpIdx,
             routePoints = route.points,
             terrainSegments = resolvedTerrainSegments,
             terrainBreakdown = resolvedTerrainBreakdown,
@@ -331,6 +404,11 @@ class ActiveNavigationController(
             distanceToNextManeuverMeters = localizedInstructions.firstOrNull()?.distanceToNextMeters ?: route.distanceMeters,
             remainingDistanceMeters = route.distanceMeters,
             remainingDurationSeconds = route.durationSeconds,
+            nextWaypointName = nextWp.targetWaypointName,
+            nextWaypointIndex = nextWp.targetWaypointIndex,
+            hasIntermediateWaypoint = nextWp.isIntermediateWaypoint,
+            distanceToNextWaypointMeters = nextWp.distanceMeters,
+            durationToNextWaypointSeconds = nextWp.durationSeconds,
             isDirectBeeline = route.isDirectBeeline
         )
         persistState()
@@ -345,6 +423,7 @@ class ActiveNavigationController(
         offRouteMutedUntilMs = 0L
         originalPlannedPoints = emptyList()
         originalPlannedTerrainSegments = emptyList()
+        waypointRouteIndices = IntArray(0)
         lastRouteProgressIndex = 0
         lastPersistedProgressIndex = 0
         restoredOffTrackFloorMeters = 0.0
@@ -418,18 +497,37 @@ class ActiveNavigationController(
             val localizedInstructions = RouteInstructionLocalization.localizeList(newRoute.instructions, lang)
             originalPlannedPoints = newRoute.points
             originalPlannedTerrainSegments = resolvedTerrainSegments
+            val wpIndices = NavigationWaypointProgress.mapWaypointsToRouteIndices(updatedWaypoints, newRoute.points)
+            waypointRouteIndices = wpIndices
+            val nextWp = NavigationWaypointProgress.compute(
+                waypoints = updatedWaypoints,
+                currentWaypointIndex = current.currentWaypointIndex,
+                routePoints = newRoute.points,
+                currentRoutePointIndex = 0,
+                totalRemainingDistanceMeters = newRoute.distanceMeters,
+                totalRemainingDurationSeconds = newRoute.durationSeconds,
+                currentLat = currentLat,
+                currentLon = currentLon,
+                precomputedWaypointRouteIndices = wpIndices
+            )
             lastRouteProgressIndex = 0
             lastSpokenInstructionIndex = -1
             _state.update {
                 it.copy(
                     isRecalculating = false,
                     routePoints = newRoute.points,
+                    currentRoutePointIndex = 0,
                     terrainSegments = resolvedTerrainSegments,
                     terrainBreakdown = resolvedTerrainBreakdown,
                     instructions = localizedInstructions,
                     nextInstruction = localizedInstructions.firstOrNull(),
                     remainingDistanceMeters = newRoute.distanceMeters,
                     remainingDurationSeconds = newRoute.durationSeconds,
+                    nextWaypointName = nextWp.targetWaypointName,
+                    nextWaypointIndex = nextWp.targetWaypointIndex,
+                    hasIntermediateWaypoint = nextWp.isIntermediateWaypoint,
+                    distanceToNextWaypointMeters = nextWp.distanceMeters,
+                    durationToNextWaypointSeconds = nextWp.durationSeconds,
                     lastError = null,
                     isDirectBeeline = newRoute.isDirectBeeline
                 )
@@ -521,26 +619,65 @@ class ActiveNavigationController(
         val totalRouteMeters = computePolylineLengthMeters(cur.routePoints)
         val traveledMeters = (totalRouteMeters - remainingDistM).coerceAtLeast(0.0)
 
-        // Advance waypoint if within 45m
-        var wpIdx = cur.currentWaypointIndex
+        // Ensure monotonic waypoint-to-route mapping is ready and advance reached/passed waypoints
+        var wpRouteIndices = waypointRouteIndices
+        if (wpRouteIndices.size != cur.waypoints.size) {
+            wpRouteIndices = NavigationWaypointProgress.mapWaypointsToRouteIndices(cur.waypoints, cur.routePoints)
+            waypointRouteIndices = wpRouteIndices
+        }
+        val isOnRouteNow = offTrackM <= effectiveOffTrackThresholdMeters
+        var wpIdx = cur.currentWaypointIndex.coerceIn(0, maxOf(0, cur.waypoints.size - 1))
         var updatedWaypoints = cur.waypoints
         var reachedDestination = false
         var waypointAdvanced = false
-        val activeWp = updatedWaypoints.getOrNull(wpIdx)
-        if (activeWp != null && !activeWp.isReached) {
+        while (wpIdx < updatedWaypoints.lastIndex) {
+            val activeWp = updatedWaypoints[wpIdx]
+            if (activeWp.isReached) {
+                wpIdx++
+                continue
+            }
             val distToWp = GeoUtils.distanceMeters(lat, lon, activeWp.latitude, activeWp.longitude)
+            val wpRouteIdx = wpRouteIndices.getOrElse(wpIdx) { 0 }
+            if (NavigationWaypointProgress.shouldAdvanceIntermediateWaypoint(
+                    waypoint = activeWp,
+                    waypointRouteIndex = wpRouteIdx,
+                    currentRoutePointIndex = nearestIdx,
+                    routePoints = cur.routePoints,
+                    distanceToWaypointMeters = distToWp,
+                    isOnRoute = isOnRouteNow
+                )
+            ) {
+                updatedWaypoints = updatedWaypoints.mapIndexed { i, wp ->
+                    if (i == wpIdx) wp.copy(isReached = true) else wp
+                }
+                waypointAdvanced = true
+                wpIdx++
+            } else {
+                break
+            }
+        }
+        val finalWp = updatedWaypoints.getOrNull(wpIdx)
+        if (finalWp != null && !finalWp.isReached && wpIdx == updatedWaypoints.lastIndex) {
+            val distToWp = GeoUtils.distanceMeters(lat, lon, finalWp.latitude, finalWp.longitude)
             if (distToWp <= 45.0) {
                 updatedWaypoints = updatedWaypoints.mapIndexed { i, wp ->
                     if (i == wpIdx) wp.copy(isReached = true) else wp
                 }
                 waypointAdvanced = true
-                if (wpIdx < updatedWaypoints.size - 1) {
-                    wpIdx++
-                } else {
-                    reachedDestination = true
-                }
+                reachedDestination = true
             }
         }
+        val nextWpProgress = NavigationWaypointProgress.compute(
+            waypoints = updatedWaypoints,
+            currentWaypointIndex = wpIdx,
+            routePoints = cur.routePoints,
+            currentRoutePointIndex = nearestIdx,
+            totalRemainingDistanceMeters = remainingDistM,
+            totalRemainingDurationSeconds = remainingDurSec,
+            currentLat = lat,
+            currentLon = lon,
+            precomputedWaypointRouteIndices = wpRouteIndices
+        )
 
         // O(instructions) lookup using distanceFromStartMeters instead of O(instructions * points) geometry scans
         val lang = AppLang.fromCode(prefs.appLanguageCode)
@@ -587,6 +724,11 @@ class ActiveNavigationController(
                     distanceToNextManeuverMeters = 0.0,
                     remainingDistanceMeters = 0.0,
                     remainingDurationSeconds = 0L,
+                    nextWaypointName = updatedWaypoints.lastOrNull()?.name.orEmpty(),
+                    nextWaypointIndex = wpIdx,
+                    hasIntermediateWaypoint = false,
+                    distanceToNextWaypointMeters = 0.0,
+                    durationToNextWaypointSeconds = 0L,
                     passiveTrackAlertName = passiveAlertName,
                     passiveTrackAlertMeters = passiveAlertDist
                 )
@@ -675,6 +817,11 @@ class ActiveNavigationController(
                 distanceToNextManeuverMeters = distToInst,
                 remainingDistanceMeters = remainingDistM,
                 remainingDurationSeconds = remainingDurSec,
+                nextWaypointName = nextWpProgress.targetWaypointName,
+                nextWaypointIndex = nextWpProgress.targetWaypointIndex,
+                hasIntermediateWaypoint = nextWpProgress.isIntermediateWaypoint,
+                distanceToNextWaypointMeters = nextWpProgress.distanceMeters,
+                durationToNextWaypointSeconds = nextWpProgress.durationSeconds,
                 fuelRangeWarning = fuelWarning,
                 sharpCurveAlert = curveAlert,
                 passiveTrackAlertName = passiveAlertName,
@@ -731,11 +878,28 @@ class ActiveNavigationController(
             val updatedWps = cur.waypoints.mapIndexed { i, wp ->
                 if (i == idx) wp.copy(isReached = true) else wp
             }
+            val nextIdx = idx + 1
+            val nextWp = NavigationWaypointProgress.compute(
+                waypoints = updatedWps,
+                currentWaypointIndex = nextIdx,
+                routePoints = cur.routePoints,
+                currentRoutePointIndex = cur.currentRoutePointIndex,
+                totalRemainingDistanceMeters = cur.remainingDistanceMeters,
+                totalRemainingDurationSeconds = cur.remainingDurationSeconds,
+                currentLat = currentLat,
+                currentLon = currentLon,
+                precomputedWaypointRouteIndices = waypointRouteIndices.takeIf { it.size == updatedWps.size }
+            )
             _state.update {
                 it.copy(
                     waypoints = updatedWps,
-                    currentWaypointIndex = idx + 1,
-                    canSkipNextWaypoint = (idx + 1) < updatedWps.lastIndex,
+                    currentWaypointIndex = nextIdx,
+                    canSkipNextWaypoint = nextIdx < updatedWps.lastIndex,
+                    nextWaypointName = nextWp.targetWaypointName,
+                    nextWaypointIndex = nextWp.targetWaypointIndex,
+                    hasIntermediateWaypoint = nextWp.isIntermediateWaypoint,
+                    distanceToNextWaypointMeters = nextWp.distanceMeters,
+                    durationToNextWaypointSeconds = nextWp.durationSeconds,
                     showOffRouteOptions = false,
                     offRouteAutoRecalcSecondsLeft = null
                 )
@@ -862,6 +1026,19 @@ class ActiveNavigationController(
                 16.6
             }
             val totalDur = (totalDist / avgSpeedMs).toLong().coerceAtLeast(1L)
+            val wpIndices = NavigationWaypointProgress.mapWaypointsToRouteIndices(cur.waypoints, stitched)
+            waypointRouteIndices = wpIndices
+            val nextWp = NavigationWaypointProgress.compute(
+                waypoints = cur.waypoints,
+                currentWaypointIndex = cur.currentWaypointIndex,
+                routePoints = stitched,
+                currentRoutePointIndex = 0,
+                totalRemainingDistanceMeters = totalDist,
+                totalRemainingDurationSeconds = totalDur,
+                currentLat = currentLat,
+                currentLon = currentLon,
+                precomputedWaypointRouteIndices = wpIndices
+            )
             lastRouteProgressIndex = 0
             lastSpokenInstructionIndex = -1
             _state.update {
@@ -876,6 +1053,11 @@ class ActiveNavigationController(
                     distanceToNextManeuverMeters = instructions.firstOrNull()?.distanceToNextMeters ?: totalDist,
                     remainingDistanceMeters = totalDist,
                     remainingDurationSeconds = totalDur,
+                    nextWaypointName = nextWp.targetWaypointName,
+                    nextWaypointIndex = nextWp.targetWaypointIndex,
+                    hasIntermediateWaypoint = nextWp.isIntermediateWaypoint,
+                    distanceToNextWaypointMeters = nextWp.distanceMeters,
+                    durationToNextWaypointSeconds = nextWp.durationSeconds,
                     missedTrackPointLat = null,
                     missedTrackPointLon = null,
                     lastError = null
@@ -910,6 +1092,19 @@ class ActiveNavigationController(
             val localizedInstructions = RouteInstructionLocalization.localizeList(route.instructions, lang)
             originalPlannedPoints = route.points
             originalPlannedTerrainSegments = resolvedTerrainSegments
+            val wpIndices = NavigationWaypointProgress.mapWaypointsToRouteIndices(cur.waypoints, route.points)
+            waypointRouteIndices = wpIndices
+            val nextWp = NavigationWaypointProgress.compute(
+                waypoints = cur.waypoints,
+                currentWaypointIndex = cur.currentWaypointIndex,
+                routePoints = route.points,
+                currentRoutePointIndex = 0,
+                totalRemainingDistanceMeters = route.distanceMeters,
+                totalRemainingDurationSeconds = route.durationSeconds,
+                currentLat = lat,
+                currentLon = lon,
+                precomputedWaypointRouteIndices = wpIndices
+            )
             lastRouteProgressIndex = 0
             lastSpokenInstructionIndex = -1
             _state.update {
@@ -924,6 +1119,11 @@ class ActiveNavigationController(
                     distanceToNextManeuverMeters = localizedInstructions.firstOrNull()?.distanceToNextMeters ?: route.distanceMeters,
                     remainingDistanceMeters = route.distanceMeters,
                     remainingDurationSeconds = route.durationSeconds,
+                    nextWaypointName = nextWp.targetWaypointName,
+                    nextWaypointIndex = nextWp.targetWaypointIndex,
+                    hasIntermediateWaypoint = nextWp.isIntermediateWaypoint,
+                    distanceToNextWaypointMeters = nextWp.distanceMeters,
+                    durationToNextWaypointSeconds = nextWp.durationSeconds,
                     missedTrackPointLat = null,
                     missedTrackPointLon = null,
                     lastError = null,

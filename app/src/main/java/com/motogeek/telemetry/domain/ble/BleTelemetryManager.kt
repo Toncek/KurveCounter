@@ -19,10 +19,15 @@ import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.content.pm.PackageManager
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.os.Build
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.motogeek.telemetry.BuildConfig
+import com.motogeek.telemetry.service.TelemetryPreferences
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -40,6 +45,9 @@ import java.io.IOException
 import java.lang.ref.WeakReference
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 data class BleTpmsReading(
     val wheelLabel: String, // "FL", "FR", "RL", "RR"
@@ -102,21 +110,30 @@ data class BleTelemetrySnapshot(
     val obdStatusDetail: String? = null,
     val obdPaused: Boolean = false,
     val lastDtcScanAtMs: Long? = null,
-    val lastClearDtcResult: String? = null
+    val lastClearDtcResult: String? = null,
+    val obdTransportMode: Obd2TransportMode = Obd2TransportMode.AUTO,
+    val a2dpAudioConnected: Boolean = false
 )
 
 /**
- * Dual-mode BLE + Bluetooth Classic SPP (RFCOMM) Telemetry Manager for TPMS beacons
- * and ELM327 / Vgate vLinker OBD-II adapters.
+ * Dual-mode BLE-first + Bluetooth Classic SPP (RFCOMM) Telemetry Manager for TPMS beacons
+ * and ELM327 / Vgate vLinker OBD-II adapters with A2DP headphone coexistence safeguards.
  */
 class BleTelemetryManager(private val context: Context) {
-    private val _snapshot = MutableStateFlow(BleTelemetrySnapshot())
+    private val protocolPrefs by lazy {
+        context.getSharedPreferences(PROTOCOL_PREFS_NAME, Context.MODE_PRIVATE)
+    }
+
+    @Volatile
+    private var transportMode: Obd2TransportMode =
+        Obd2TransportMode.fromCode(TelemetryPreferences(context).obd2TransportMode)
+
+    private val _snapshot = MutableStateFlow(BleTelemetrySnapshot(obdTransportMode = transportMode))
     val snapshot: StateFlow<BleTelemetrySnapshot> = _snapshot.asStateFlow()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val gattLock = Any()
     private val sppLock = Any()
-    private val obdBufferLock = Any()
     private val autoConnectLock = Any()
 
     private var scanner: BluetoothLeScanner? = null
@@ -126,19 +143,20 @@ class BleTelemetryManager(private val context: Context) {
     @Volatile
     private var obdGatt: BluetoothGatt? = null
     @Volatile
-    private var obdWriteChar: BluetoothGattCharacteristic? = null
-    private var obdPollJob: Job? = null
-    private var descriptorFallbackJob: Job? = null
-    private var obdConsecutiveFailures: Int = 0
-    private var obdNextReconnectAllowedAtMs: Long = 0L
-    private val obdBuffer = StringBuilder()
+    private var activeBleChunks: Channel<String>? = null
+    @Volatile
+    private var activeBleConnected: CompletableDeferred<Boolean>? = null
+    @Volatile
+    private var activeBleReady: CompletableDeferred<Boolean>? = null
+    @Volatile
+    private var activeBleWriteAck: CompletableDeferred<Boolean>? = null
 
     private enum class ActiveObdMode {
         STANDARD_OBD2,
         SUZUKI_SDS
     }
 
-    private data class SppNegotiationResult(
+    private data class ObdNegotiationResult(
         val mode: ActiveObdMode,
         val supportedPids: Set<Int>,
         val protocolName: String?
@@ -157,7 +175,15 @@ class BleTelemetryManager(private val context: Context) {
     private var clearDtcRequested: Boolean = false
     @Volatile
     private var preferredDeviceAddress: String? = null
-    private var sppFailureCount: Int = 0
+    @Volatile
+    private var lastBleObdAddress: String? = protocolPrefs.getString(KEY_LAST_BLE_OBD_ADDRESS, null)
+        ?.takeIf { it.isNotBlank() }
+    @Volatile
+    private var lastBleObdName: String? = protocolPrefs.getString(KEY_LAST_BLE_OBD_NAME, null)
+        ?.takeIf { it.isNotBlank() }
+    @Volatile
+    private var discoveredBleCandidate: Pair<BluetoothDevice, String>? = null
+    private var reconnectFailureCount: Int = 0
 
     init {
         activeInstance = WeakReference(this)
@@ -264,17 +290,34 @@ class BleTelemetryManager(private val context: Context) {
                 return
             }
             obdAutoConnectJob = scope.launch {
-                runSppAutoConnectLoop()
+                runObdAutoConnectLoop()
             }
         }
+    }
+
+    fun setTransportMode(mode: Obd2TransportMode) {
+        TelemetryPreferences(context).obd2TransportMode = mode.code
+        transportMode = mode
+        reconnectFailureCount = 0
+        discoveredBleCandidate = null
+        closeSppSocket()
+        closeBleGatt()
+        _snapshot.update {
+            it.copy(
+                obdTransportMode = mode,
+                obdStatusDetail = "Switching OBD-II to ${mode.label}..."
+            )
+        }
+        if (!obdPausedFlag) {
+            startObd2AutoConnect()
+        }
+        reconnectSignal.trySend(Unit)
     }
 
     fun pauseObd2() {
         obdPausedFlag = true
         closeSppSocket()
-        synchronized(gattLock) {
-            cleanupObdGattLocked()
-        }
+        closeBleGatt()
         _snapshot.update {
             it.copy(
                 obdPaused = true,
@@ -299,12 +342,9 @@ class BleTelemetryManager(private val context: Context) {
 
     fun reconnectObd2Now() {
         obdPausedFlag = false
-        sppFailureCount = 0
-        synchronized(gattLock) {
-            obdConsecutiveFailures = 0
-            obdNextReconnectAllowedAtMs = 0L
-        }
+        reconnectFailureCount = 0
         closeSppSocket()
+        closeBleGatt()
         _snapshot.update {
             it.copy(
                 obdPaused = false,
@@ -355,14 +395,13 @@ class BleTelemetryManager(private val context: Context) {
 
     fun notifyBluetoothDeviceConnected(name: String?, address: String?) {
         if (!Obd2Protocol.isObdAdapterName(name)) return
+        if (transportMode == Obd2TransportMode.BLE_ONLY && Obd2Protocol.isClassicHintAdapterName(name)) {
+            return
+        }
         if (!address.isNullOrBlank()) {
             preferredDeviceAddress = address
         }
-        sppFailureCount = 0
-        synchronized(gattLock) {
-            obdConsecutiveFailures = 0
-            obdNextReconnectAllowedAtMs = 0L
-        }
+        reconnectFailureCount = 0
         if (!obdPausedFlag) {
             startObd2AutoConnect()
             reconnectSignal.trySend(Unit)
@@ -376,11 +415,8 @@ class BleTelemetryManager(private val context: Context) {
             obdAutoConnectJob = null
         }
         closeSppSocket()
-        synchronized(gattLock) {
-            obdConsecutiveFailures = 0
-            obdNextReconnectAllowedAtMs = 0L
-            cleanupObdGattLocked()
-        }
+        closeBleGatt()
+        reconnectFailureCount = 0
         _snapshot.update {
             it.copy(
                 obdConnectionState = Obd2ConnectionState.DISCONNECTED,
@@ -400,10 +436,82 @@ class BleTelemetryManager(private val context: Context) {
     }
 
     @SuppressLint("MissingPermission")
-    private suspend fun runSppAutoConnectLoop() {
+    private fun closeBleGatt() {
+        val gatt: BluetoothGatt?
+        val chunks: Channel<String>?
+        val connected: CompletableDeferred<Boolean>?
+        val ready: CompletableDeferred<Boolean>?
+        val writeAck: CompletableDeferred<Boolean>?
+        synchronized(gattLock) {
+            gatt = obdGatt
+            obdGatt = null
+            chunks = activeBleChunks
+            activeBleChunks = null
+            connected = activeBleConnected
+            activeBleConnected = null
+            ready = activeBleReady
+            activeBleReady = null
+            writeAck = activeBleWriteAck
+            activeBleWriteAck = null
+        }
+        connected?.complete(false)
+        ready?.complete(false)
+        writeAck?.complete(false)
+        chunks?.close()
+        try {
+            gatt?.disconnect()
+            gatt?.close()
+        } catch (_: Exception) {}
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun isA2dpConnected(): Boolean {
+        val audioConnected = try {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            am?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)?.any {
+                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
+            } == true
+        } catch (_: Exception) {
+            false
+        }
+        if (audioConnected) return true
+        if (!hasBtConnectPermission()) return false
+        return try {
+            getBluetoothAdapter()?.getProfileConnectionState(BluetoothProfile.A2DP) ==
+                BluetoothProfile.STATE_CONNECTED
+        } catch (_: SecurityException) {
+            false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun isA2dpConnecting(): Boolean {
+        if (!hasBtConnectPermission()) return false
+        return try {
+            getBluetoothAdapter()?.getProfileConnectionState(BluetoothProfile.A2DP) ==
+                BluetoothProfile.STATE_CONNECTING
+        } catch (_: SecurityException) {
+            false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun updateA2dpConnectedFlag(connected: Boolean) {
+        if (_snapshot.value.a2dpAudioConnected != connected) {
+            _snapshot.update { it.copy(a2dpAudioConnected = connected) }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private suspend fun runObdAutoConnectLoop() {
         while (scope.isActive) {
+            updateA2dpConnectedFlag(isA2dpConnected())
             if (obdPausedFlag) {
                 closeSppSocket()
+                closeBleGatt()
                 _snapshot.update {
                     it.copy(
                         obdPaused = true,
@@ -438,8 +546,95 @@ class BleTelemetryManager(private val context: Context) {
                 continue
             }
 
-            if (obdGatt != null) {
-                delay(2_000L)
+            val mode = transportMode
+            var ranSession = false
+
+            // 1. BLE-first phase (music-safe: never touches Classic BR/EDR A2DP link)
+            if (mode == Obd2TransportMode.AUTO || mode == Obd2TransportMode.BLE_ONLY) {
+                val pendingCandidate = discoveredBleCandidate
+                discoveredBleCandidate = null
+                if (pendingCandidate != null && !obdPausedFlag && scope.isActive) {
+                    ranSession = connectAndRunBleSession(
+                        device = pendingCandidate.first,
+                        deviceName = pendingCandidate.second,
+                        connectTimeoutMs = BLE_SCAN_CONNECT_TIMEOUT_MS
+                    )
+                }
+
+                if (!ranSession && !obdPausedFlag && scope.isActive) {
+                    val savedAddr = lastBleObdAddress
+                    if (!savedAddr.isNullOrBlank()) {
+                        val savedDev = try {
+                            adapter.getRemoteDevice(savedAddr)
+                        } catch (_: IllegalArgumentException) {
+                            null
+                        }
+                        if (savedDev != null) {
+                            val label = safeDeviceName(savedDev)?.takeIf { it.isNotBlank() }
+                                ?: lastBleObdName
+                                ?: savedAddr
+                            ranSession = connectAndRunBleSession(
+                                device = savedDev,
+                                deviceName = label,
+                                connectTimeoutMs = BLE_DIRECT_CONNECT_TIMEOUT_MS
+                            )
+                        }
+                    }
+                }
+
+                if (!ranSession && !obdPausedFlag && scope.isActive && hasBlePermissions()) {
+                    _snapshot.update {
+                        it.copy(
+                            obdConnectionState = Obd2ConnectionState.CONNECTING,
+                            obdStatusDetail = "Scanning BLE OBD-II..."
+                        )
+                    }
+                    val scanned = findBleObdDevice(adapter, BLE_SCAN_DURATION_MS)
+                    if (scanned != null && !obdPausedFlag && scope.isActive) {
+                        ranSession = connectAndRunBleSession(
+                            device = scanned.first,
+                            deviceName = scanned.second,
+                            connectTimeoutMs = BLE_SCAN_CONNECT_TIMEOUT_MS
+                        )
+                    }
+                }
+
+                if (ranSession || mode == Obd2TransportMode.BLE_ONLY ||
+                    (BuildConfig.IS_DVR_LAUNCHER && lastBleObdAddress != null)
+                ) {
+                    if (!obdPausedFlag && scope.isActive) {
+                        if (!ranSession) {
+                            _snapshot.update {
+                                it.copy(
+                                    obdConnectionState = Obd2ConnectionState.DISCONNECTED,
+                                    obdStatusDetail = if (mode == Obd2TransportMode.BLE_ONLY) {
+                                        "Waiting for BLE OBD-II (Key ON)"
+                                    } else {
+                                        "Waiting for ignition (Key ON)"
+                                    }
+                                )
+                            }
+                        }
+                        val backoffMs = BACKOFF_SCHEDULE_MS[
+                            reconnectFailureCount.coerceIn(0, BACKOFF_SCHEDULE_MS.lastIndex)
+                        ]
+                        reconnectFailureCount =
+                            (reconnectFailureCount + 1).coerceAtMost(BACKOFF_SCHEDULE_MS.lastIndex)
+                        withTimeoutOrNull(backoffMs) { reconnectSignal.receive() }
+                    }
+                    continue
+                }
+            }
+
+            // 2. Classic SPP fallback / SPP_ONLY phase (with A2DP handshake guard & pacing)
+            if (isA2dpConnecting()) {
+                _snapshot.update {
+                    it.copy(
+                        obdConnectionState = Obd2ConnectionState.DISCONNECTED,
+                        obdStatusDetail = "Waiting for BT audio handshake..."
+                    )
+                }
+                withTimeoutOrNull(4_000L) { reconnectSignal.receive() }
                 continue
             }
 
@@ -450,18 +645,34 @@ class BleTelemetryManager(private val context: Context) {
             }
 
             val targetDevice = bonded
-                .filter { Obd2Protocol.isObdAdapterName(safeDeviceName(it)) }
-                .maxByOrNull { dev ->
+                .mapNotNull { dev ->
                     val name = safeDeviceName(dev)
-                    val addrBonus = if (!preferredDeviceAddress.isNullOrBlank() && dev.address == preferredDeviceAddress) 1_000 else 0
-                    addrBonus + Obd2Protocol.adapterPriority(name)
+                    val isBleOnly = try {
+                        dev.type == BluetoothDevice.DEVICE_TYPE_LE
+                    } catch (_: SecurityException) {
+                        false
+                    }
+                    val isPreferred = !preferredDeviceAddress.isNullOrBlank() &&
+                        dev.address == preferredDeviceAddress
+                    val score = Obd2Protocol.selectPreferredSppDeviceScore(
+                        name = name,
+                        isBleOnlyDeviceType = isBleOnly,
+                        isPreferredAddress = isPreferred
+                    )
+                    if (score != null) dev to score else null
                 }
+                .maxByOrNull { it.second }
+                ?.first
 
             if (targetDevice == null) {
                 _snapshot.update {
                     it.copy(
                         obdConnectionState = Obd2ConnectionState.DISCONNECTED,
-                        obdStatusDetail = "No paired OBD-II adapter"
+                        obdStatusDetail = if (mode == Obd2TransportMode.SPP_ONLY) {
+                            "No paired Classic SPP OBD-II"
+                        } else {
+                            "No OBD-II adapter found"
+                        }
                     )
                 }
                 withTimeoutOrNull(10_000L) { reconnectSignal.receive() }
@@ -472,18 +683,20 @@ class BleTelemetryManager(private val context: Context) {
             _snapshot.update {
                 it.copy(
                     obdConnectionState = Obd2ConnectionState.CONNECTING,
-                    obdStatusDetail = "Connecting to $deviceName..."
+                    obdStatusDetail = "Connecting SPP to $deviceName..."
                 )
             }
 
             var socket: BluetoothSocket? = null
             try {
                 try {
-                    adapter.cancelDiscovery()
+                    if (adapter.isDiscovering) {
+                        adapter.cancelDiscovery()
+                    }
                 } catch (_: Exception) {}
 
                 socket = connectSppSocket(targetDevice)
-                if (obdPausedFlag || !scope.isActive) {
+                if (obdPausedFlag || !scope.isActive || transportMode == Obd2TransportMode.BLE_ONLY) {
                     try { socket.close() } catch (_: Exception) {}
                     continue
                 }
@@ -491,23 +704,24 @@ class BleTelemetryManager(private val context: Context) {
                 synchronized(sppLock) {
                     sppSocket = socket
                 }
-                sppFailureCount = 0
+                reconnectFailureCount = 0
                 _snapshot.update {
                     it.copy(
                         obdConnectionState = Obd2ConnectionState.INITIALIZING,
-                        obdStatusDetail = "Initializing $deviceName..."
+                        obdStatusDetail = "Initializing $deviceName (SPP)..."
                     )
                 }
 
                 runSppSession(socket, deviceName)
 
-                // Session ended cleanly or due to socket disconnect (Key OFF)
                 _snapshot.update {
                     it.copy(
                         obdConnectionState = if (obdPausedFlag) Obd2ConnectionState.PAUSED else Obd2ConnectionState.DISCONNECTED,
                         obdStatusDetail = if (obdPausedFlag) "OBD-II paused" else "Waiting for ignition (Key ON)"
                     )
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (_: SecurityException) {
                 _snapshot.update {
                     it.copy(
@@ -532,10 +746,439 @@ class BleTelemetryManager(private val context: Context) {
             }
 
             if (!obdPausedFlag && scope.isActive) {
-                val backoffMs = SPP_BACKOFF_SCHEDULE_MS[sppFailureCount.coerceIn(0, SPP_BACKOFF_SCHEDULE_MS.lastIndex)]
-                sppFailureCount = (sppFailureCount + 1).coerceAtMost(SPP_BACKOFF_SCHEDULE_MS.lastIndex)
+                val backoffMs = BACKOFF_SCHEDULE_MS[
+                    reconnectFailureCount.coerceIn(0, BACKOFF_SCHEDULE_MS.lastIndex)
+                ]
+                reconnectFailureCount =
+                    (reconnectFailureCount + 1).coerceAtMost(BACKOFF_SCHEDULE_MS.lastIndex)
                 withTimeoutOrNull(backoffMs) { reconnectSignal.receive() }
             }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private suspend fun findBleObdDevice(
+        adapter: BluetoothAdapter,
+        scanDurationMs: Long
+    ): Pair<BluetoothDevice, String>? {
+        if (!hasBlePermissions()) return null
+        val leScanner = adapter.bluetoothLeScanner ?: return null
+        val matchDeferred = CompletableDeferred<Pair<BluetoothDevice, String>?>()
+        val settings = ScanSettings.Builder()
+            .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+            .build()
+        val cb = object : ScanCallback() {
+            override fun onScanResult(callbackType: Int, result: ScanResult) {
+                val device = result.device ?: return
+                val record = result.scanRecord
+                val name = safeDeviceName(device)?.takeIf { it.isNotBlank() }
+                    ?: record?.deviceName.orEmpty()
+                val serviceUuids = record?.serviceUuids.orEmpty()
+                    .map { it.uuid.toString().lowercase(Locale.US) }
+                val score = Obd2Protocol.selectPreferredBleDeviceScore(
+                    name = name,
+                    serviceUuids = serviceUuids,
+                    isPreferredAddress = device.address == lastBleObdAddress
+                ) ?: return
+                if (score >= 0) {
+                    matchDeferred.complete(device to name.ifBlank { device.address })
+                }
+            }
+
+            override fun onScanFailed(errorCode: Int) {
+                matchDeferred.complete(null)
+            }
+        }
+        return try {
+            leScanner.startScan(emptyList<ScanFilter>(), settings, cb)
+            withTimeoutOrNull(scanDurationMs) { matchDeferred.await() }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            null
+        } finally {
+            try {
+                leScanner.stopScan(cb)
+            } catch (_: Exception) {}
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private suspend fun connectAndRunBleSession(
+        device: BluetoothDevice,
+        deviceName: String,
+        connectTimeoutMs: Long
+    ): Boolean {
+        if (!hasBtConnectPermission() || obdPausedFlag) return false
+
+        closeBleGatt()
+        val connectedDeferred = CompletableDeferred<Boolean>()
+        val readyDeferred = CompletableDeferred<Boolean>()
+        val bleChunks = Channel<String>(Channel.UNLIMITED)
+        val mtuHandled = AtomicBoolean(false)
+        val discoveredOnce = AtomicBoolean(false)
+        val negotiatedMtu = AtomicInteger(23)
+        val rxChar = AtomicReference<BluetoothGattCharacteristic?>(null)
+        val txChar = AtomicReference<BluetoothGattCharacteristic?>(null)
+        var mtuFallbackJob: Job? = null
+        var descriptorFallbackJob: Job? = null
+        var gattRef: BluetoothGatt? = null
+
+        _snapshot.update {
+            it.copy(
+                obdConnectionState = Obd2ConnectionState.CONNECTING,
+                obdStatusDetail = "Connecting BLE ($deviceName)..."
+            )
+        }
+
+        val callback = object : BluetoothGattCallback() {
+            override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
+                if (obdGatt !== gatt) {
+                    if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                        try { gatt.close() } catch (_: Exception) {}
+                    }
+                    return
+                }
+                if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
+                    connectedDeferred.complete(true)
+                    _snapshot.update {
+                        it.copy(
+                            obdConnectionState = Obd2ConnectionState.INITIALIZING,
+                            obdStatusDetail = "Negotiating BLE MTU ($deviceName)..."
+                        )
+                    }
+                    val requested = try {
+                        gatt.requestMtu(247)
+                    } catch (_: Exception) {
+                        false
+                    }
+                    if (!requested) {
+                        if (mtuHandled.compareAndSet(false, true)) {
+                            try { gatt.discoverServices() } catch (_: SecurityException) {
+                                readyDeferred.complete(false)
+                            }
+                        }
+                    } else {
+                        mtuFallbackJob?.cancel()
+                        mtuFallbackJob = scope.launch {
+                            delay(1_200L)
+                            if (obdGatt === gatt && mtuHandled.compareAndSet(false, true)) {
+                                try { gatt.discoverServices() } catch (_: SecurityException) {
+                                    readyDeferred.complete(false)
+                                }
+                            }
+                        }
+                    }
+                } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                    connectedDeferred.complete(false)
+                    readyDeferred.complete(false)
+                    activeBleWriteAck?.complete(false)
+                    bleChunks.close()
+                }
+            }
+
+            override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
+                if (obdGatt !== gatt) return
+                mtuFallbackJob?.cancel()
+                if (status == BluetoothGatt.GATT_SUCCESS) {
+                    negotiatedMtu.set(mtu.coerceIn(23, 512))
+                }
+                if (mtuHandled.compareAndSet(false, true)) {
+                    try {
+                        gatt.discoverServices()
+                    } catch (_: SecurityException) {
+                        readyDeferred.complete(false)
+                    }
+                }
+            }
+
+            override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
+                if (obdGatt !== gatt || !discoveredOnce.compareAndSet(false, true)) return
+                if (status != BluetoothGatt.GATT_SUCCESS) {
+                    readyDeferred.complete(false)
+                    return
+                }
+                val service = gatt.services.firstOrNull { svc ->
+                    Obd2Protocol.isObdBleServiceUuid(svc.uuid.toString())
+                }
+                if (service == null) {
+                    Log.w(TAG, "No supported OBD BLE GATT service on $deviceName")
+                    readyDeferred.complete(false)
+                    return
+                }
+
+                val rxPrefixes = listOf("00002af0", "0000fff1", "0000ffe1")
+                val txPrefixes = listOf("00002af1", "0000fff2", "0000ffe1")
+                val notifyMask = BluetoothGattCharacteristic.PROPERTY_NOTIFY or
+                    BluetoothGattCharacteristic.PROPERTY_INDICATE
+                val writeMask = BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE or
+                    BluetoothGattCharacteristic.PROPERTY_WRITE
+
+                val notifyCandidates = service.characteristics.filter { (it.properties and notifyMask) != 0 }
+                val writeCandidates = service.characteristics.filter { (it.properties and writeMask) != 0 }
+
+                val selectedRx = rxPrefixes.firstNotNullOfOrNull { prefix ->
+                    notifyCandidates.firstOrNull { it.uuid.toString().lowercase(Locale.US).startsWith(prefix) }
+                } ?: notifyCandidates.firstOrNull()
+                val selectedTx = txPrefixes.firstNotNullOfOrNull { prefix ->
+                    writeCandidates.firstOrNull { it.uuid.toString().lowercase(Locale.US).startsWith(prefix) }
+                } ?: writeCandidates.firstOrNull()
+
+                if (selectedRx == null || selectedTx == null) {
+                    Log.w(TAG, "Missing RX/TX GATT characteristics on $deviceName")
+                    readyDeferred.complete(false)
+                    return
+                }
+
+                rxChar.set(selectedRx)
+                txChar.set(selectedTx)
+                try {
+                    gatt.setCharacteristicNotification(selectedRx, true)
+                    val cccd = selectedRx.getDescriptor(CCCD_UUID)
+                    if (cccd != null) {
+                        val value = if ((selectedRx.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0) {
+                            BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                        } else {
+                            BluetoothGattDescriptor.ENABLE_INDICATION_VALUE
+                        }
+                        if (writeCccdDescriptor(gatt, cccd, value)) {
+                            descriptorFallbackJob?.cancel()
+                            descriptorFallbackJob = scope.launch {
+                                delay(DESCRIPTOR_WRITE_TIMEOUT_MS)
+                                if (obdGatt === gatt) {
+                                    readyDeferred.complete(true)
+                                }
+                            }
+                            return
+                        }
+                    }
+                    readyDeferred.complete(true)
+                } catch (_: SecurityException) {
+                    readyDeferred.complete(false)
+                }
+            }
+
+            override fun onDescriptorWrite(
+                gatt: BluetoothGatt,
+                descriptor: BluetoothGattDescriptor,
+                status: Int
+            ) {
+                if (obdGatt !== gatt || descriptor.uuid != CCCD_UUID) return
+                descriptorFallbackJob?.cancel()
+                readyDeferred.complete(status == BluetoothGatt.GATT_SUCCESS || rxChar.get() != null)
+            }
+
+            override fun onCharacteristicWrite(
+                gatt: BluetoothGatt,
+                characteristic: BluetoothGattCharacteristic,
+                status: Int
+            ) {
+                if (obdGatt !== gatt) return
+                activeBleWriteAck?.complete(status == BluetoothGatt.GATT_SUCCESS)
+            }
+
+            override fun onCharacteristicChanged(
+                gatt: BluetoothGatt,
+                characteristic: BluetoothGattCharacteristic,
+                value: ByteArray
+            ) {
+                if (obdGatt !== gatt) return
+                bleChunks.trySend(value.toString(Charsets.US_ASCII))
+            }
+
+            @Suppress("DEPRECATION")
+            override fun onCharacteristicChanged(
+                gatt: BluetoothGatt,
+                characteristic: BluetoothGattCharacteristic
+            ) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU || obdGatt !== gatt) return
+                val chunk = characteristic.value?.toString(Charsets.US_ASCII).orEmpty()
+                if (chunk.isNotEmpty()) {
+                    bleChunks.trySend(chunk)
+                }
+            }
+        }
+
+        try {
+            val gatt = try {
+                device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE)
+            } catch (_: SecurityException) {
+                return false
+            } catch (_: Exception) {
+                return false
+            } ?: return false
+
+            gattRef = gatt
+            synchronized(gattLock) {
+                obdGatt = gatt
+                activeBleChunks = bleChunks
+                activeBleConnected = connectedDeferred
+                activeBleReady = readyDeferred
+            }
+
+            val isConnected = withTimeoutOrNull(connectTimeoutMs) { connectedDeferred.await() } == true
+            if (!isConnected || obdPausedFlag || !scope.isActive) {
+                return false
+            }
+
+            val isReady = withTimeoutOrNull(BLE_READY_TIMEOUT_MS) { readyDeferred.await() } == true
+            val resolvedTxChar = txChar.get()
+            if (!isReady || obdPausedFlag || !scope.isActive || resolvedTxChar == null) {
+                return false
+            }
+
+            val effectiveName = safeDeviceName(device)?.takeIf { it.isNotBlank() } ?: deviceName
+            lastBleObdAddress = device.address
+            lastBleObdName = effectiveName
+            protocolPrefs.edit()
+                .putString(KEY_LAST_BLE_OBD_ADDRESS, device.address)
+                .putString(KEY_LAST_BLE_OBD_NAME, effectiveName)
+                .apply()
+            reconnectFailureCount = 0
+
+            _snapshot.update {
+                it.copy(
+                    obdConnectionState = Obd2ConnectionState.INITIALIZING,
+                    obdStatusDetail = "Initializing $effectiveName (BLE)..."
+                )
+            }
+
+            val writeType = if ((resolvedTxChar.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0) {
+                BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+            } else {
+                BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+            }
+            val writeAckTimeoutMs = if (writeType == BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE) 150L else 450L
+
+            suspend fun bleWrite(cmd: String) {
+                val payload = (cmd + "\r").toByteArray(Charsets.US_ASCII)
+                val chunkSize = (negotiatedMtu.get() - 3).coerceAtLeast(20)
+                var offset = 0
+                while (offset < payload.size) {
+                    if (obdGatt !== gatt || bleChunks.isClosedForReceive) {
+                        throw IOException("BLE GATT closed during write")
+                    }
+                    val end = (offset + chunkSize).coerceAtMost(payload.size)
+                    val chunk = payload.copyOfRange(offset, end)
+                    val ack = CompletableDeferred<Boolean>()
+                    activeBleWriteAck = ack
+                    val dispatched = try {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            gatt.writeCharacteristic(resolvedTxChar, chunk, writeType) == BluetoothStatusCodes.SUCCESS
+                        } else {
+                            @Suppress("DEPRECATION")
+                            resolvedTxChar.writeType = writeType
+                            @Suppress("DEPRECATION")
+                            resolvedTxChar.value = chunk
+                            @Suppress("DEPRECATION")
+                            gatt.writeCharacteristic(resolvedTxChar)
+                        }
+                    } catch (_: Exception) {
+                        false
+                    }
+                    if (!dispatched) {
+                        activeBleWriteAck = null
+                        throw IOException("BLE writeCharacteristic failed")
+                    }
+                    withTimeoutOrNull(writeAckTimeoutMs) { ack.await() }
+                    activeBleWriteAck = null
+                    offset = end
+                }
+            }
+
+            suspend fun bleQuery(cmd: String, timeoutMs: Long): String {
+                while (bleChunks.tryReceive().isSuccess) {
+                    // Drain stale bytes before issuing next command
+                }
+                bleWrite(cmd)
+
+                val sb = StringBuilder()
+                val deadline = System.currentTimeMillis() + timeoutMs
+                while (true) {
+                    val remaining = deadline - System.currentTimeMillis()
+                    if (remaining <= 0L) break
+                    val chunkResult = withTimeoutOrNull(remaining) {
+                        bleChunks.receiveCatching()
+                    } ?: break
+                    if (chunkResult.isClosed) {
+                        throw IOException("BLE stream closed")
+                    }
+                    val chunk = chunkResult.getOrNull() ?: break
+                    sb.append(chunk)
+                    if (chunk.contains('>')) break
+                }
+                return sb.toString()
+            }
+
+            runObdSession(
+                query = ::bleQuery,
+                deviceName = effectiveName,
+                transportType = "BLE",
+                isActiveSession = { obdGatt === gatt && !bleChunks.isClosedForReceive },
+                isClassicSpp = false
+            )
+
+            _snapshot.update {
+                it.copy(
+                    obdConnectionState = if (obdPausedFlag) Obd2ConnectionState.PAUSED else Obd2ConnectionState.DISCONNECTED,
+                    obdStatusDetail = if (obdPausedFlag) "OBD-II paused" else "Waiting for ignition (Key ON)"
+                )
+            }
+            return true
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: IOException) {
+            _snapshot.update {
+                it.copy(
+                    obdConnectionState = if (obdPausedFlag) Obd2ConnectionState.PAUSED else Obd2ConnectionState.DISCONNECTED,
+                    obdStatusDetail = if (obdPausedFlag) "OBD-II paused" else "Waiting for ignition (Key ON)"
+                )
+            }
+            return true
+        } finally {
+            mtuFallbackJob?.cancel()
+            descriptorFallbackJob?.cancel()
+            activeBleWriteAck?.complete(false)
+            bleChunks.close()
+            synchronized(gattLock) {
+                if (obdGatt === gattRef) {
+                    obdGatt = null
+                }
+                if (activeBleChunks === bleChunks) {
+                    activeBleChunks = null
+                }
+                if (activeBleConnected === connectedDeferred) {
+                    activeBleConnected = null
+                }
+                if (activeBleReady === readyDeferred) {
+                    activeBleReady = null
+                }
+                activeBleWriteAck = null
+            }
+            try {
+                gattRef?.disconnect()
+                gattRef?.close()
+            } catch (_: Exception) {}
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun writeCccdDescriptor(
+        gatt: BluetoothGatt,
+        cccd: BluetoothGattDescriptor,
+        value: ByteArray
+    ): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                gatt.writeDescriptor(cccd, value) == BluetoothStatusCodes.SUCCESS
+            } else {
+                @Suppress("DEPRECATION")
+                cccd.value = value
+                @Suppress("DEPRECATION")
+                gatt.writeDescriptor(cccd)
+            }
+        } catch (_: Exception) {
+            false
         }
     }
 
@@ -579,7 +1222,7 @@ class BleTelemetryManager(private val context: Context) {
             }
         }
 
-        suspend fun query(cmd: String, timeoutMs: Long = 550L): String {
+        suspend fun query(cmd: String, timeoutMs: Long): String {
             while (responseChunks.tryReceive().isSuccess) {
                 // Drain stale bytes before issuing next command
             }
@@ -606,156 +1249,196 @@ class BleTelemetryManager(private val context: Context) {
         }
 
         try {
-            Log.i(TAG, "SPP session started for $deviceName")
-            var firmware: String? = null
-            for (cmd in Obd2Protocol.INIT_COMMANDS) {
-                val timeout = if (cmd == "ATZ") 900L else 500L
-                val resp = query(cmd, timeout)
-                if (cmd == "ATZ") {
-                    firmware = Obd2Protocol.normalizeHexPayload(resp)
-                        .firstOrNull { !it.equals("ATZ", ignoreCase = true) && !it.equals("OK", ignoreCase = true) }
-                }
-            }
-
-            val atiResp = query("ATI", 500L)
-            val atiLine = Obd2Protocol.normalizeHexPayload(atiResp)
-                .firstOrNull { !it.equals("ATI", ignoreCase = true) && !it.equals("OK", ignoreCase = true) }
-            if (!atiLine.isNullOrBlank()) {
-                firmware = atiLine
-            }
-            Log.i(TAG, "Adapter ATI/firmware: ${firmware ?: summarizeRaw(atiResp)}")
-
-            val negotiation = negotiateProtocolSpp(::query)
-            var activeMode = negotiation.mode
-            var supportedPids = negotiation.supportedPids
-
-            updateObd2Metadata(
-                adapterName = deviceName,
+            runObdSession(
+                query = ::query,
+                deviceName = deviceName,
                 transportType = "SPP",
-                adapterFirmware = firmware,
-                protocolName = negotiation.protocolName
+                isActiveSession = { sppSocket === socket },
+                isClassicSpp = true
             )
-            if (supportedPids.isNotEmpty()) {
-                updateSupportedPids(supportedPids)
-            }
-
-            if (activeMode == ActiveObdMode.SUZUKI_SDS || supportedPids.isNotEmpty()) {
-                runInitialDiagnosticScanSpp(::query, activeMode)
-            }
-
-            _snapshot.update {
-                it.copy(
-                    obdConnectionState = Obd2ConnectionState.CONNECTED,
-                    obdStatusDetail = "Connected ($deviceName)"
-                )
-            }
-
-            var healthIndex = 0
-            var lastHealthPollMs = 0L
-            var lastWaitAtrvMs = System.currentTimeMillis()
-            var lastDiscoveryRetryMs = System.currentTimeMillis()
-
-            while (scope.isActive && !obdPausedFlag && sppSocket === socket) {
-                if (clearDtcRequested) {
-                    clearDtcRequested = false
-                    handleClearDtcsSpp(::query, activeMode)
-                }
-
-                if (dtcRescanRequested) {
-                    dtcRescanRequested = false
-                    if (activeMode == ActiveObdMode.SUZUKI_SDS || supportedPids.isNotEmpty()) {
-                        scanDtcsSpp(::query, activeMode)
-                    }
-                }
-
-                val now = System.currentTimeMillis()
-                if (activeMode == ActiveObdMode.SUZUKI_SDS) {
-                    val sdsResp = query("2108", 1_000L)
-                    Obd2Protocol.parseSuzukiSds2108Frame(sdsResp)?.let { reading ->
-                        mergeObd2Reading(reading)
-                    }
-                    val pollNow = System.currentTimeMillis()
-                    if (pollNow - lastHealthPollMs >= 3_000L) {
-                        lastHealthPollMs = pollNow
-                        val rvResp = query("ATRV", 500L)
-                        Obd2Protocol.parseBatteryVoltage(rvResp)?.let { v ->
-                            mergeObd2Reading(BleObd2Reading(batteryVoltageV = v))
-                        }
-                    }
-                    delay(SUZUKI_SDS_POLL_INTERVAL_MS)
-                    continue
-                }
-
-                if (supportedPids.isEmpty()) {
-                    if (now - lastDiscoveryRetryMs >= 8_000L) {
-                        lastDiscoveryRetryMs = now
-                        val retry = negotiateProtocolSpp(::query)
-                        activeMode = retry.mode
-                        supportedPids = retry.supportedPids
-                        updateObd2Metadata(
-                            adapterName = deviceName,
-                            transportType = "SPP",
-                            adapterFirmware = firmware,
-                            protocolName = retry.protocolName
-                        )
-                        if (supportedPids.isNotEmpty()) {
-                            updateSupportedPids(supportedPids)
-                        }
-                        if (activeMode == ActiveObdMode.SUZUKI_SDS || supportedPids.isNotEmpty()) {
-                            runInitialDiagnosticScanSpp(::query, activeMode)
-                        }
-                        lastWaitAtrvMs = System.currentTimeMillis()
-                    } else if (now - lastWaitAtrvMs >= 2_000L) {
-                        lastWaitAtrvMs = now
-                        val rvResp = query("ATRV", 500L)
-                        Obd2Protocol.parseBatteryVoltage(rvResp)?.let { v ->
-                            mergeObd2Reading(BleObd2Reading(batteryVoltageV = v))
-                        }
-                    }
-                    delay(250L)
-                    continue
-                }
-
-                val fastCommands = FAST_PID_COMMANDS.filter { (pid, _) -> pid in supportedPids }
-                    .ifEmpty { listOf(0x0C to "010C") }
-
-                for ((_, cmd) in fastCommands) {
-                    if (obdPausedFlag || !scope.isActive) break
-                    val resp = query(cmd, 650L)
-                    applyMode01RawResponse(resp)
-                }
-
-                val pollNow = System.currentTimeMillis()
-                if (pollNow - lastHealthPollMs >= HEALTH_POLL_INTERVAL_MS) {
-                    lastHealthPollMs = pollNow
-                    val healthCommands = HEALTH_PID_COMMANDS.filter { (pid, _) ->
-                        pid == null || pid in supportedPids
-                    }
-                    if (healthCommands.isNotEmpty()) {
-                        val (_, cmd) = healthCommands[healthIndex % healthCommands.size]
-                        healthIndex = (healthIndex + 1) % healthCommands.size
-                        val resp = query(cmd, 650L)
-                        if (cmd == "ATRV") {
-                            Obd2Protocol.parseBatteryVoltage(resp)?.let { v ->
-                                mergeObd2Reading(BleObd2Reading(batteryVoltageV = v))
-                            }
-                        } else {
-                            applyMode01RawResponse(resp)
-                        }
-                    }
-                }
-
-                delay(FAST_POLL_INTERVAL_MS)
-            }
         } finally {
             readerJob.cancel()
+        }
+    }
+
+    private suspend fun runObdSession(
+        query: suspend (String, Long) -> String,
+        deviceName: String,
+        transportType: String,
+        isActiveSession: () -> Boolean,
+        isClassicSpp: Boolean
+    ) {
+        Log.i(TAG, "$transportType session started for $deviceName")
+        var firmware: String? = null
+        for (cmd in Obd2Protocol.INIT_COMMANDS) {
+            val timeout = if (cmd == "ATZ") 900L else 500L
+            val resp = query(cmd, timeout)
+            if (cmd == "ATZ") {
+                firmware = Obd2Protocol.normalizeHexPayload(resp)
+                    .firstOrNull { !it.equals("ATZ", ignoreCase = true) && !it.equals("OK", ignoreCase = true) }
+            }
+        }
+
+        val atiResp = query("ATI", 500L)
+        val atiLine = Obd2Protocol.normalizeHexPayload(atiResp)
+            .firstOrNull { !it.equals("ATI", ignoreCase = true) && !it.equals("OK", ignoreCase = true) }
+        if (!atiLine.isNullOrBlank()) {
+            firmware = atiLine
+        }
+        Log.i(TAG, "Adapter ($transportType) ATI/firmware: ${firmware ?: summarizeRaw(atiResp)}")
+
+        val negotiation = negotiateProtocol(query)
+        var activeMode = negotiation.mode
+        var supportedPids = negotiation.supportedPids
+
+        updateObd2Metadata(
+            adapterName = deviceName,
+            transportType = transportType,
+            adapterFirmware = firmware,
+            protocolName = negotiation.protocolName
+        )
+        if (supportedPids.isNotEmpty()) {
+            updateSupportedPids(supportedPids)
+        }
+
+        if (activeMode == ActiveObdMode.SUZUKI_SDS || supportedPids.isNotEmpty()) {
+            runInitialDiagnosticScan(query, activeMode)
+        }
+
+        _snapshot.update {
+            it.copy(
+                obdConnectionState = Obd2ConnectionState.CONNECTED,
+                obdStatusDetail = "Connected ($deviceName • $transportType)"
+            )
+        }
+
+        var healthIndex = 0
+        var lastHealthPollMs = 0L
+        var lastWaitAtrvMs = System.currentTimeMillis()
+        var lastDiscoveryRetryMs = System.currentTimeMillis()
+        var consecutiveBlankResponses = 0
+
+        suspend fun checkedQuery(cmd: String, timeoutMs: Long): String {
+            val resp = query(cmd, timeoutMs)
+            if (resp.isBlank()) {
+                consecutiveBlankResponses++
+                if (consecutiveBlankResponses >= MAX_CONSECUTIVE_BLANK_RESPONSES) {
+                    throw IOException("$transportType OBD stream stalled")
+                }
+            } else {
+                consecutiveBlankResponses = 0
+            }
+            return resp
+        }
+
+        while (scope.isActive && !obdPausedFlag && isActiveSession()) {
+            val a2dpActive = isA2dpConnected()
+            updateA2dpConnectedFlag(a2dpActive)
+            val (cycleDelayMs, interCmdDelayMs) = Obd2Protocol.resolveObdPollingIntervalsMs(
+                isA2dpAudioActive = a2dpActive,
+                isClassicSpp = isClassicSpp
+            )
+
+            if (clearDtcRequested) {
+                clearDtcRequested = false
+                handleClearDtcs(::checkedQuery, activeMode)
+            }
+
+            if (dtcRescanRequested) {
+                dtcRescanRequested = false
+                if (activeMode == ActiveObdMode.SUZUKI_SDS || supportedPids.isNotEmpty()) {
+                    scanDtcs(::checkedQuery, activeMode)
+                }
+            }
+
+            val now = System.currentTimeMillis()
+            if (activeMode == ActiveObdMode.SUZUKI_SDS) {
+                val sdsResp = checkedQuery("2108", 1_000L)
+                Obd2Protocol.parseSuzukiSds2108Frame(sdsResp)?.let { reading ->
+                    mergeObd2Reading(reading)
+                }
+                val pollNow = System.currentTimeMillis()
+                if (pollNow - lastHealthPollMs >= 3_000L) {
+                    lastHealthPollMs = pollNow
+                    val rvResp = checkedQuery("ATRV", 500L)
+                    Obd2Protocol.parseBatteryVoltage(rvResp)?.let { v ->
+                        mergeObd2Reading(BleObd2Reading(batteryVoltageV = v))
+                    }
+                }
+                delay(maxOf(SUZUKI_SDS_POLL_INTERVAL_MS, cycleDelayMs))
+                continue
+            }
+
+            if (supportedPids.isEmpty()) {
+                if (now - lastDiscoveryRetryMs >= 8_000L) {
+                    lastDiscoveryRetryMs = now
+                    val retry = negotiateProtocol(query)
+                    activeMode = retry.mode
+                    supportedPids = retry.supportedPids
+                    updateObd2Metadata(
+                        adapterName = deviceName,
+                        transportType = transportType,
+                        adapterFirmware = firmware,
+                        protocolName = retry.protocolName
+                    )
+                    if (supportedPids.isNotEmpty()) {
+                        updateSupportedPids(supportedPids)
+                    }
+                    if (activeMode == ActiveObdMode.SUZUKI_SDS || supportedPids.isNotEmpty()) {
+                        runInitialDiagnosticScan(query, activeMode)
+                    }
+                    lastWaitAtrvMs = System.currentTimeMillis()
+                } else if (now - lastWaitAtrvMs >= 2_000L) {
+                    lastWaitAtrvMs = now
+                    val rvResp = checkedQuery("ATRV", 500L)
+                    Obd2Protocol.parseBatteryVoltage(rvResp)?.let { v ->
+                        mergeObd2Reading(BleObd2Reading(batteryVoltageV = v))
+                    }
+                }
+                delay(maxOf(250L, cycleDelayMs))
+                continue
+            }
+
+            val fastCommands = FAST_PID_COMMANDS.filter { (pid, _) -> pid in supportedPids }
+                .ifEmpty { listOf(0x0C to "010C") }
+
+            for ((_, cmd) in fastCommands) {
+                if (obdPausedFlag || !scope.isActive || !isActiveSession()) break
+                val resp = checkedQuery(cmd, 650L)
+                applyMode01RawResponse(resp)
+                if (interCmdDelayMs > 0L) {
+                    delay(interCmdDelayMs)
+                }
+            }
+
+            val pollNow = System.currentTimeMillis()
+            if (pollNow - lastHealthPollMs >= HEALTH_POLL_INTERVAL_MS) {
+                lastHealthPollMs = pollNow
+                val healthCommands = HEALTH_PID_COMMANDS.filter { (pid, _) ->
+                    pid == null || pid in supportedPids
+                }
+                if (healthCommands.isNotEmpty()) {
+                    val (_, cmd) = healthCommands[healthIndex % healthCommands.size]
+                    healthIndex = (healthIndex + 1) % healthCommands.size
+                    val resp = checkedQuery(cmd, 650L)
+                    if (cmd == "ATRV") {
+                        Obd2Protocol.parseBatteryVoltage(resp)?.let { v ->
+                            mergeObd2Reading(BleObd2Reading(batteryVoltageV = v))
+                        }
+                    } else {
+                        applyMode01RawResponse(resp)
+                    }
+                }
+            }
+
+            delay(cycleDelayMs)
         }
     }
 
     private fun summarizeRaw(raw: String): String =
         raw.replace('\r', ' ').replace('\n', ' ').replace(Regex("\\s+"), " ").trim().take(80)
 
-    private suspend fun negotiateProtocolSpp(query: suspend (String, Long) -> String): SppNegotiationResult {
+    private suspend fun negotiateProtocol(query: suspend (String, Long) -> String): ObdNegotiationResult {
         val rvResp = query("ATRV", 500L)
         Obd2Protocol.parseBatteryVoltage(rvResp)?.let { v ->
             mergeObd2Reading(BleObd2Reading(batteryVoltageV = v))
@@ -766,8 +1449,7 @@ class BleTelemetryManager(private val context: Context) {
             "ATSP7" to 2_500L,
             "ATSP5" to 4_500L
         )
-        val prefs = context.getSharedPreferences(PROTOCOL_PREFS_NAME, Context.MODE_PRIVATE)
-        val cachedProto = prefs.getString(KEY_LAST_PROTOCOL_CMD, null)
+        val cachedProto = protocolPrefs.getString(KEY_LAST_PROTOCOL_CMD, null)
             ?.takeIf { cmd -> standardProbes.any { it.first == cmd } }
         val orderedProbes = if (cachedProto != null) {
             val cachedEntry = standardProbes.first { it.first == cachedProto }
@@ -782,11 +1464,11 @@ class BleTelemetryManager(private val context: Context) {
             Log.i(TAG, "Probe $protoCmd -> 0100: ${summarizeRaw(resp)}")
             val p00 = Obd2Protocol.parseSupportedPids(resp, 0x00)
             if (p00.isNotEmpty()) {
-                prefs.edit().putString(KEY_LAST_PROTOCOL_CMD, protoCmd).apply()
-                val discovered = expandSupportedPidsSpp(p00, query)
-                val protocolLine = queryProtocolNameSpp(query)
+                protocolPrefs.edit().putString(KEY_LAST_PROTOCOL_CMD, protoCmd).apply()
+                val discovered = expandSupportedPids(p00, query)
+                val protocolLine = queryProtocolName(query)
                 Log.i(TAG, "Locked STANDARD_OBD2 ($protoCmd): ATDP=$protocolLine, supportedPids=${discovered.size}")
-                return SppNegotiationResult(
+                return ObdNegotiationResult(
                     mode = ActiveObdMode.STANDARD_OBD2,
                     supportedPids = discovered,
                     protocolName = protocolLine
@@ -805,7 +1487,7 @@ class BleTelemetryManager(private val context: Context) {
         if (sdsReading != null) {
             mergeObd2Reading(sdsReading)
             Log.i(TAG, "Locked SUZUKI_SDS (KWP2000)")
-            return SppNegotiationResult(
+            return ObdNegotiationResult(
                 mode = ActiveObdMode.SUZUKI_SDS,
                 supportedPids = emptySet(),
                 protocolName = "SUZUKI SDS (KWP2000)"
@@ -822,20 +1504,20 @@ class BleTelemetryManager(private val context: Context) {
         Log.i(TAG, "Probe ATSP0 (10s) -> 0100: ${summarizeRaw(autoResp)}")
         val autoP00 = Obd2Protocol.parseSupportedPids(autoResp, 0x00)
         val discoveredAuto = if (autoP00.isNotEmpty()) {
-            expandSupportedPidsSpp(autoP00, query)
+            expandSupportedPids(autoP00, query)
         } else {
             emptySet()
         }
-        val protocolLine = queryProtocolNameSpp(query)
+        val protocolLine = queryProtocolName(query)
         Log.i(TAG, "Fallback ATSP0: ATDP=$protocolLine, supportedPids=${discoveredAuto.size}")
-        return SppNegotiationResult(
+        return ObdNegotiationResult(
             mode = ActiveObdMode.STANDARD_OBD2,
             supportedPids = discoveredAuto,
             protocolName = protocolLine
         )
     }
 
-    private suspend fun queryProtocolNameSpp(query: suspend (String, Long) -> String): String? {
+    private suspend fun queryProtocolName(query: suspend (String, Long) -> String): String? {
         val atdpResp = query("ATDP", 500L)
         val protocolLine = Obd2Protocol.normalizeHexPayload(atdpResp)
             .firstOrNull { !it.equals("ATDP", ignoreCase = true) && !it.equals("OK", ignoreCase = true) }
@@ -843,7 +1525,7 @@ class BleTelemetryManager(private val context: Context) {
         return protocolLine
     }
 
-    private suspend fun expandSupportedPidsSpp(
+    private suspend fun expandSupportedPids(
         p00: Set<Int>,
         query: suspend (String, Long) -> String
     ): Set<Int> {
@@ -872,11 +1554,11 @@ class BleTelemetryManager(private val context: Context) {
         return discovered
     }
 
-    private suspend fun runInitialDiagnosticScanSpp(
+    private suspend fun runInitialDiagnosticScan(
         query: suspend (String, Long) -> String,
         mode: ActiveObdMode
     ) {
-        scanDtcsSpp(query, mode)
+        scanDtcs(query, mode)
         if (mode == ActiveObdMode.STANDARD_OBD2) {
             val vinResp = query("0902", 1_200L)
             Obd2Protocol.parseVinResponse(vinResp)?.let { vin ->
@@ -889,7 +1571,7 @@ class BleTelemetryManager(private val context: Context) {
         }
     }
 
-    private suspend fun scanDtcsSpp(
+    private suspend fun scanDtcs(
         query: suspend (String, Long) -> String,
         mode: ActiveObdMode
     ) {
@@ -916,7 +1598,7 @@ class BleTelemetryManager(private val context: Context) {
         applyDtcUpdate(milStatus, stored, pending)
     }
 
-    private suspend fun handleClearDtcsSpp(
+    private suspend fun handleClearDtcs(
         query: suspend (String, Long) -> String,
         mode: ActiveObdMode
     ) {
@@ -930,68 +1612,22 @@ class BleTelemetryManager(private val context: Context) {
         val clearCmd = if (mode == ActiveObdMode.SUZUKI_SDS) "14" else "04"
         val clearResp = query(clearCmd, 1_200L)
         Log.i(TAG, "Clear DTCs ($clearCmd): ${summarizeRaw(clearResp)}")
-        scanDtcsSpp(query, mode)
+        scanDtcs(query, mode)
         _snapshot.update {
             it.copy(lastClearDtcResult = "DTCs cleared")
         }
     }
 
     @SuppressLint("MissingPermission")
-    private fun handleGattDisconnected(gatt: BluetoothGatt) {
-        synchronized(gattLock) {
-            if (obdGatt !== gatt) {
-                try {
-                    gatt.close()
-                } catch (_: Exception) {}
-                return
-            }
-            recordFailureBackoffLocked()
-            cleanupObdGattLocked()
-        }
-        if (sppSocket == null) {
-            _snapshot.update {
-                it.copy(
-                    obdConnectionState = if (obdPausedFlag) Obd2ConnectionState.PAUSED else Obd2ConnectionState.DISCONNECTED,
-                    obdStatusDetail = if (obdPausedFlag) "OBD-II paused" else "Waiting for ignition (Key ON)"
-                )
-            }
-        }
-    }
-
-    private fun recordFailureBackoffLocked() {
-        obdConsecutiveFailures = (obdConsecutiveFailures + 1).coerceAtMost(5)
-        val backoffMs = (RECONNECT_BASE_BACKOFF_MS shl (obdConsecutiveFailures - 1).coerceAtMost(4))
-            .coerceAtMost(RECONNECT_MAX_BACKOFF_MS)
-        obdNextReconnectAllowedAtMs = System.currentTimeMillis() + backoffMs
-    }
-
-    @SuppressLint("MissingPermission")
-    private fun cleanupObdGattLocked() {
-        descriptorFallbackJob?.cancel()
-        descriptorFallbackJob = null
-        obdPollJob?.cancel()
-        obdPollJob = null
-        obdWriteChar = null
-        val gatt = obdGatt
-        obdGatt = null
-        synchronized(obdBufferLock) {
-            obdBuffer.clear()
-        }
-        try {
-            gatt?.disconnect()
-            gatt?.close()
-        } catch (_: Exception) {}
-    }
-
-    @SuppressLint("MissingPermission")
     private fun parseScanResult(result: ScanResult) {
-        val name = safeDeviceName(result.device).orEmpty()
         val record = result.scanRecord ?: return
+        val resolvedName = safeDeviceName(result.device)?.takeIf { it.isNotBlank() }
+            ?: record.deviceName.orEmpty()
         if (!BuildConfig.IS_DVR_LAUNCHER) {
             val mfg = record.manufacturerSpecificData
-            if (mfg != null && mfg.size() > 0 && (name.contains("TPMS", true) || mfg.keyAt(0) == 0x0100)) {
+            if (mfg != null && mfg.size() > 0 && (resolvedName.contains("TPMS", true) || mfg.keyAt(0) == 0x0100)) {
                 mfg.valueAt(0)?.let { bytes ->
-                    parseTpmsBeaconBytes(bytes, name)?.let { reading ->
+                    parseTpmsBeaconBytes(bytes, resolvedName)?.let { reading ->
                         _snapshot.update { current ->
                             val updated = if (reading.wheelLabel.startsWith("F", true)) {
                                 current.copy(frontTpms = reading)
@@ -1005,333 +1641,19 @@ class BleTelemetryManager(private val context: Context) {
             }
         }
         val serviceUuids = record.serviceUuids.orEmpty().map { it.uuid.toString().lowercase(Locale.US) }
-        val looksLikeObd2 = Obd2Protocol.isObdAdapterName(name) ||
-            serviceUuids.any {
-                it.startsWith("0000fff0") ||
-                    it.startsWith("0000ffe0") ||
-                    it.startsWith("000018f0") ||
-                    it.startsWith(Obd2Protocol.VLINKER_BLE_SERVICE_PREFIX)
-            }
-        if (looksLikeObd2 && !obdPausedFlag && sppSocket == null && obdGatt == null && result.device != null &&
-            System.currentTimeMillis() >= obdNextReconnectAllowedAtMs
+        val looksLikeObd2 = Obd2Protocol.selectPreferredBleDeviceScore(
+            name = resolvedName,
+            serviceUuids = serviceUuids,
+            isPreferredAddress = result.device?.address == lastBleObdAddress
+        ) != null
+        if (looksLikeObd2 && !obdPausedFlag && transportMode != Obd2TransportMode.SPP_ONLY &&
+            sppSocket == null && obdGatt == null && result.device != null
         ) {
-            connectObd2Device(result.device)
-        }
-    }
-
-    @SuppressLint("MissingPermission")
-    private fun connectObd2Device(device: BluetoothDevice) {
-        if (!hasBlePermissions() || obdPausedFlag || sppSocket != null) return
-        val deviceName = safeDeviceName(device) ?: device.address
-        synchronized(gattLock) {
-            if (obdGatt != null || System.currentTimeMillis() < obdNextReconnectAllowedAtMs) return
-            _snapshot.update {
-                it.copy(
-                    obdConnectionState = Obd2ConnectionState.CONNECTING,
-                    obdStatusDetail = "Connecting BLE ($deviceName)..."
-                )
-            }
-            try {
-                val gatt = device.connectGatt(context, false, object : BluetoothGattCallback() {
-                    override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
-                        if (obdGatt !== gatt) {
-                            if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                                try { gatt.close() } catch (_: Exception) {}
-                            }
-                            return
-                        }
-                        if (newState == BluetoothProfile.STATE_CONNECTED) {
-                            synchronized(gattLock) {
-                                obdConsecutiveFailures = 0
-                                obdNextReconnectAllowedAtMs = 0L
-                            }
-                            _snapshot.update {
-                                it.copy(
-                                    obdConnectionState = Obd2ConnectionState.INITIALIZING,
-                                    obdStatusDetail = "Discovering BLE services..."
-                                )
-                            }
-                            try { gatt.discoverServices() } catch (_: SecurityException) {}
-                        } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                            handleGattDisconnected(gatt)
-                        }
-                    }
-
-                    override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
-                        if (status != BluetoothGatt.GATT_SUCCESS || obdGatt !== gatt) return
-                        val service = gatt.services.firstOrNull { svc ->
-                            val id = svc.uuid.toString().lowercase(Locale.US)
-                            id.startsWith("0000fff0") ||
-                                id.startsWith("0000ffe0") ||
-                                id.startsWith("000018f0") ||
-                                id.startsWith(Obd2Protocol.VLINKER_BLE_SERVICE_PREFIX)
-                        } ?: return
-                        val notifyChar = service.characteristics.firstOrNull {
-                            (it.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0
-                        }
-                        val writeChar = service.characteristics.firstOrNull {
-                            (it.properties and (BluetoothGattCharacteristic.PROPERTY_WRITE or BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE)) != 0
-                        }
-                        obdWriteChar = writeChar
-                        updateObd2Metadata(
-                            adapterName = deviceName,
-                            transportType = "BLE",
-                            adapterFirmware = null,
-                            protocolName = null
-                        )
-                        if (notifyChar != null) {
-                            try {
-                                gatt.setCharacteristicNotification(notifyChar, true)
-                                val cccd = notifyChar.getDescriptor(CCCD_UUID)
-                                if (cccd != null && writeCccdDescriptor(gatt, cccd)) {
-                                    descriptorFallbackJob?.cancel()
-                                    descriptorFallbackJob = scope.launch {
-                                        delay(DESCRIPTOR_WRITE_TIMEOUT_MS)
-                                        if (obdGatt === gatt && obdPollJob?.isActive != true) {
-                                            startObd2Polling(gatt, deviceName)
-                                        }
-                                    }
-                                    return
-                                }
-                            } catch (_: SecurityException) {}
-                        }
-                        startObd2Polling(gatt, deviceName)
-                    }
-
-                    override fun onDescriptorWrite(
-                        gatt: BluetoothGatt,
-                        descriptor: BluetoothGattDescriptor,
-                        status: Int
-                    ) {
-                        if (obdGatt !== gatt || descriptor.uuid != CCCD_UUID) return
-                        descriptorFallbackJob?.cancel()
-                        descriptorFallbackJob = null
-                        if (obdPollJob?.isActive != true) {
-                            startObd2Polling(gatt, deviceName)
-                        }
-                    }
-
-                    override fun onCharacteristicChanged(
-                        gatt: BluetoothGatt,
-                        characteristic: BluetoothGattCharacteristic,
-                        value: ByteArray
-                    ) {
-                        if (obdGatt !== gatt) return
-                        handleObd2Chunk(value.toString(Charsets.US_ASCII))
-                    }
-
-                    @Suppress("DEPRECATION")
-                    override fun onCharacteristicChanged(
-                        gatt: BluetoothGatt,
-                        characteristic: BluetoothGattCharacteristic
-                    ) {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU || obdGatt !== gatt) return
-                        val chunk = characteristic.value?.toString(Charsets.US_ASCII).orEmpty()
-                        handleObd2Chunk(chunk)
-                    }
-                })
-                if (gatt != null) {
-                    obdGatt = gatt
-                } else {
-                    recordFailureBackoffLocked()
-                }
-            } catch (_: SecurityException) {}
-        }
-    }
-
-    @SuppressLint("MissingPermission")
-    private fun writeCccdDescriptor(gatt: BluetoothGatt, cccd: BluetoothGattDescriptor): Boolean {
-        return try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                gatt.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) == BluetoothStatusCodes.SUCCESS
+            discoveredBleCandidate = result.device to resolvedName.ifBlank { result.device.address }
+            if (obdAutoConnectJob?.isActive == true) {
+                reconnectSignal.trySend(Unit)
             } else {
-                @Suppress("DEPRECATION")
-                cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-                @Suppress("DEPRECATION")
-                gatt.writeDescriptor(cccd)
-            }
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    @SuppressLint("MissingPermission")
-    private fun startObd2Polling(gatt: BluetoothGatt, deviceName: String) {
-        if (obdGatt !== gatt) return
-        obdPollJob?.cancel()
-        obdPollJob = scope.launch {
-            for (cmd in Obd2Protocol.INIT_COMMANDS) {
-                if (!isActive || obdGatt !== gatt) return@launch
-                sendObdCommand(gatt, "$cmd\r")
-                delay(if (cmd == "ATZ") 900L else 250L)
-            }
-            sendObdCommand(gatt, "ATSP0\r")
-            delay(250L)
-            sendObdCommand(gatt, "0100\r")
-            delay(800L)
-            sendObdCommand(gatt, "0101\r")
-            delay(400L)
-            sendObdCommand(gatt, "03\r")
-            delay(600L)
-            sendObdCommand(gatt, "07\r")
-            delay(600L)
-            sendObdCommand(gatt, "01A6\r")
-            delay(400L)
-
-            _snapshot.update {
-                it.copy(
-                    obdConnectionState = Obd2ConnectionState.CONNECTED,
-                    obdStatusDetail = "Connected BLE ($deviceName)"
-                )
-            }
-
-            var healthIndex = 0
-            var lastHealthPollMs = 0L
-            while (isActive && obdGatt === gatt && !obdPausedFlag) {
-                if (clearDtcRequested) {
-                    clearDtcRequested = false
-                    val currentRpm = _snapshot.value.obd2?.engineRpm ?: 0
-                    if (currentRpm > 0) {
-                        _snapshot.update { it.copy(lastClearDtcResult = "Stop engine (0 RPM) before clearing DTCs") }
-                    } else {
-                        sendObdCommand(gatt, "04\r")
-                        delay(700L)
-                        sendObdCommand(gatt, "0101\r")
-                        delay(400L)
-                        sendObdCommand(gatt, "03\r")
-                        delay(500L)
-                        sendObdCommand(gatt, "07\r")
-                        delay(500L)
-                        _snapshot.update { it.copy(lastClearDtcResult = "DTCs cleared") }
-                    }
-                }
-                if (dtcRescanRequested) {
-                    dtcRescanRequested = false
-                    sendObdCommand(gatt, "0101\r")
-                    delay(400L)
-                    sendObdCommand(gatt, "03\r")
-                    delay(500L)
-                    sendObdCommand(gatt, "07\r")
-                    delay(500L)
-                }
-
-                for ((_, cmd) in FAST_PID_COMMANDS) {
-                    if (!isActive || obdGatt !== gatt) break
-                    sendObdCommand(gatt, "$cmd\r")
-                    delay(180L)
-                }
-
-                val now = System.currentTimeMillis()
-                if (now - lastHealthPollMs >= HEALTH_POLL_INTERVAL_MS) {
-                    lastHealthPollMs = now
-                    val (_, cmd) = HEALTH_PID_COMMANDS[healthIndex % HEALTH_PID_COMMANDS.size]
-                    healthIndex = (healthIndex + 1) % HEALTH_PID_COMMANDS.size
-                    sendObdCommand(gatt, "$cmd\r")
-                    delay(250L)
-                }
-            }
-        }
-    }
-
-    @SuppressLint("MissingPermission")
-    private fun sendObdCommand(gatt: BluetoothGatt, cmd: String) {
-        val ch = obdWriteChar ?: return
-        val bytes = cmd.toByteArray(Charsets.US_ASCII)
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                val writeType = if ((ch.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0) {
-                    BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
-                } else {
-                    BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-                }
-                gatt.writeCharacteristic(ch, bytes, writeType)
-            } else {
-                @Suppress("DEPRECATION")
-                ch.value = bytes
-                @Suppress("DEPRECATION")
-                gatt.writeCharacteristic(ch)
-            }
-        } catch (_: Exception) {}
-    }
-
-    private fun handleObd2Chunk(chunk: String) {
-        if (chunk.isEmpty()) return
-        val completedResponses = mutableListOf<String>()
-        synchronized(obdBufferLock) {
-            obdBuffer.append(chunk)
-            var start = 0
-            for (i in 0 until obdBuffer.length) {
-                if (obdBuffer[i] == '>') {
-                    val frame = obdBuffer.substring(start, i).trim()
-                    if (frame.isNotEmpty()) {
-                        completedResponses.add(frame)
-                    }
-                    start = i + 1
-                }
-            }
-            if (start > 0) {
-                obdBuffer.delete(0, start)
-            }
-            // Fallback for single-line adapters that end lines with \r/\n without '>'
-            if (start == 0) {
-                val text = obdBuffer.toString()
-                if ((text.endsWith('\r') || text.endsWith('\n')) &&
-                    !text.contains(":") &&
-                    !text.contains("43") &&
-                    !text.contains("47") &&
-                    !text.contains("49")
-                ) {
-                    val trimmed = text.trim()
-                    if (trimmed.isNotEmpty()) {
-                        completedResponses.add(trimmed)
-                    }
-                    obdBuffer.clear()
-                }
-            }
-            if (obdBuffer.length > 2048) {
-                obdBuffer.clear()
-            }
-        }
-
-        completedResponses.forEach { raw ->
-            processRawObd2Response(raw)
-        }
-    }
-
-    private fun processRawObd2Response(raw: String) {
-        Obd2Protocol.parseBatteryVoltage(raw)?.let { v ->
-            mergeObd2Reading(BleObd2Reading(batteryVoltageV = v))
-        }
-        applyMode01RawResponse(raw)
-
-        val p00 = Obd2Protocol.parseSupportedPids(raw, 0x00)
-        val p20 = Obd2Protocol.parseSupportedPids(raw, 0x20)
-        val p40 = Obd2Protocol.parseSupportedPids(raw, 0x40)
-        val p60 = Obd2Protocol.parseSupportedPids(raw, 0x60)
-        val p80 = Obd2Protocol.parseSupportedPids(raw, 0x80)
-        val pA0 = Obd2Protocol.parseSupportedPids(raw, 0xA0)
-        val allDiscovered = p00 + p20 + p40 + p60 + p80 + pA0
-        if (allDiscovered.isNotEmpty()) {
-            updateSupportedPids(allDiscovered)
-        }
-
-        val lines = Obd2Protocol.normalizeHexPayload(raw)
-        val firstBytes = lines.firstNotNullOfOrNull { Obd2Protocol.extractHexBytes(it).takeIf { b -> b.isNotEmpty() } }
-        if (firstBytes != null) {
-            when (firstBytes[0]) {
-                0x43 -> {
-                    val stored = Obd2Protocol.parseDtcResponse(raw, isPending = false)
-                    applyDtcUpdate(milStatus = null, storedDtcs = stored, pendingDtcs = null)
-                }
-                0x47 -> {
-                    val pending = Obd2Protocol.parseDtcResponse(raw, isPending = true)
-                    applyDtcUpdate(milStatus = null, storedDtcs = null, pendingDtcs = pending)
-                }
-                0x49 -> {
-                    Obd2Protocol.parseVinResponse(raw)?.let { vin ->
-                        mergeObd2Reading(BleObd2Reading(vin = vin))
-                    }
-                }
+                startObd2AutoConnect()
             }
         }
     }
@@ -1535,14 +1857,18 @@ class BleTelemetryManager(private val context: Context) {
         private const val TAG = "BleTelemetry"
         private const val PROTOCOL_PREFS_NAME = "obd2_protocol_prefs"
         private const val KEY_LAST_PROTOCOL_CMD = "last_protocol_cmd"
+        private const val KEY_LAST_BLE_OBD_ADDRESS = "last_ble_obd_address"
+        private const val KEY_LAST_BLE_OBD_NAME = "last_ble_obd_name"
         private const val SCAN_TIMEOUT_MS = 30_000L
+        private const val BLE_SCAN_DURATION_MS = 5_500L
+        private const val BLE_DIRECT_CONNECT_TIMEOUT_MS = 4_500L
+        private const val BLE_SCAN_CONNECT_TIMEOUT_MS = 8_000L
+        private const val BLE_READY_TIMEOUT_MS = 6_000L
         private const val DESCRIPTOR_WRITE_TIMEOUT_MS = 1_500L
-        private const val RECONNECT_BASE_BACKOFF_MS = 2_000L
-        private const val RECONNECT_MAX_BACKOFF_MS = 30_000L
-        private const val FAST_POLL_INTERVAL_MS = 180L
+        private const val MAX_CONSECUTIVE_BLANK_RESPONSES = 8
         private const val SUZUKI_SDS_POLL_INTERVAL_MS = 250L
         private const val HEALTH_POLL_INTERVAL_MS = 1_200L
-        private val SPP_BACKOFF_SCHEDULE_MS = longArrayOf(4_000L, 8_000L, 15_000L, 25_000L)
+        private val BACKOFF_SCHEDULE_MS = longArrayOf(4_000L, 8_000L, 15_000L, 25_000L)
         private val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
 
         private val FAST_PID_COMMANDS: List<Pair<Int, String>> = listOf(

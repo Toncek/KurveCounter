@@ -160,6 +160,14 @@ object ActiveNavigationSessionRestoreHelper {
         val routeTitle = snapshot.routeName.ifBlank {
             safeWaypoints.lastOrNull()?.name?.ifBlank { "Restored Route" } ?: "Restored Route"
         }
+        val nextWp = NavigationWaypointProgress.compute(
+            waypoints = safeWaypoints,
+            currentWaypointIndex = safeWpIndex,
+            routePoints = routePts,
+            currentRoutePointIndex = progressIdx,
+            totalRemainingDistanceMeters = remainingDist,
+            totalRemainingDurationSeconds = remainingDur
+        )
 
         val uiState = ActiveNavigationUiState(
             isNavigating = true,
@@ -170,6 +178,7 @@ object ActiveNavigationSessionRestoreHelper {
             waypoints = safeWaypoints,
             currentWaypointIndex = safeWpIndex,
             routePoints = routePts,
+            currentRoutePointIndex = progressIdx,
             terrainSegments = terrainSegments,
             terrainBreakdown = terrainBreakdown,
             instructions = instructions,
@@ -177,6 +186,11 @@ object ActiveNavigationSessionRestoreHelper {
             distanceToNextManeuverMeters = distToNext,
             remainingDistanceMeters = remainingDist,
             remainingDurationSeconds = remainingDur,
+            nextWaypointName = nextWp.targetWaypointName,
+            nextWaypointIndex = nextWp.targetWaypointIndex,
+            hasIntermediateWaypoint = nextWp.isIntermediateWaypoint,
+            distanceToNextWaypointMeters = nextWp.distanceMeters,
+            durationToNextWaypointSeconds = nextWp.durationSeconds,
             trip1Km = snapshot.trip1Km.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0,
             trip2Km = snapshot.trip2Km.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0,
             isDirectBeeline = snapshot.isDirectBeeline
