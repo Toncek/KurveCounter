@@ -388,13 +388,14 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
         if (!isMonitoringStandby) {
             manualLeanOffsetDeg = TelemetryPreferences(this).manualLeanOffsetDeg
         }
+        val wasStandby = isMonitoringStandby
         isMonitoringStandby = false
         accumulatedDistanceKm = 0.0
         timePausedMs = 0L
         isPaused = false
         lastLocation = null
 
-        fusionEngine.reset()
+        fusionEngine.reset(preserveCalibration = wasStandby)
         dismissCrashAlert()
         fusionEngine.setManualLeanOffset(manualLeanOffsetDeg)
 
@@ -613,6 +614,13 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
                 if (resolvedBike != null) {
                     fusionEngine.setVehicleProfile(resolvedBike.vehicleProfileType, resolvedBike.type)
                 }
+                val restoredLeftCorners = existingCorners.count { it.direction.equals("LEFT", ignoreCase = true) }
+                val restoredRightCorners = existingCorners.count { it.direction.equals("RIGHT", ignoreCase = true) }
+                fusionEngine.seedCornerCounts(
+                    total = existingCorners.size,
+                    left = restoredLeftCorners,
+                    right = restoredRightCorners
+                )
                 peakLeanTracker.reset()
                 recordDetector.reset(careerTopSpeed, careerPeakLeft, careerPeakRight, resolvedProfile)
                 recordDetectorSeeded = true
@@ -624,6 +632,8 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
                         vehicleProfileType = resolvedProfile,
                         peakLeanLeftDeg = maxLeanLeft,
                         peakLeanRightDeg = maxLeanRight,
+                        leftCorners = restoredLeftCorners,
+                        rightCorners = restoredRightCorners,
                         distanceKm = accumulatedDistanceKm,
                         calibrationStatus = if (manualLeanOffsetDeg != 0.0) "MANUAL 0° LOCKED" else "CALIBRATING POCKET MODE"
                     )
@@ -1204,6 +1214,17 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
             maxLean = max(maxLeanLeft, maxLeanRight)
         )
 
+        val reconciledLeftPeak = maxOf(
+            maxLeanLeft.takeIf { it.isFinite() } ?: 0.0,
+            recordedCorners.filter { it.direction.equals("LEFT", ignoreCase = true) }
+                .maxOfOrNull { it.apexLeanDeg.takeIf { v -> v.isFinite() } ?: 0.0 } ?: 0.0
+        )
+        val reconciledRightPeak = maxOf(
+            maxLeanRight.takeIf { it.isFinite() } ?: 0.0,
+            recordedCorners.filter { it.direction.equals("RIGHT", ignoreCase = true) }
+                .maxOfOrNull { it.apexLeanDeg.takeIf { v -> v.isFinite() } ?: 0.0 } ?: 0.0
+        )
+
         return RideSessionEntity(
             rideId = activeRideId,
             motorcycleId = motorcycleId,
@@ -1212,8 +1233,8 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
             distanceKm = accumulatedDistanceKm.takeIf { it.isFinite() } ?: 0.0,
             avgSpeedKmh = avgSpeed.takeIf { it.isFinite() } ?: 0.0,
             maxSpeedKmh = maxSpeedKmh.takeIf { it.isFinite() } ?: 0.0,
-            maxLeanLeftDeg = maxLeanLeft.takeIf { it.isFinite() } ?: 0.0,
-            maxLeanRightDeg = maxLeanRight.takeIf { it.isFinite() } ?: 0.0,
+            maxLeanLeftDeg = reconciledLeftPeak,
+            maxLeanRightDeg = reconciledRightPeak,
             maxLateralG = maxLateralG.takeIf { it.isFinite() } ?: 0.0,
             maxBrakingG = maxBrakingG.takeIf { it.isFinite() } ?: 0.0,
             maxAccelG = maxAccelG.takeIf { it.isFinite() } ?: 0.0,

@@ -4050,6 +4050,12 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
         )
     }
 
+    LaunchedEffect(showSavedRoutesSheet) {
+        if (showSavedRoutesSheet) {
+            com.motogeek.telemetry.domain.sync.DriveSyncScheduler.quickSync(context, force = true)
+        }
+    }
+
     if (showSavedRoutesSheet) {
         UnifiedSavedRoutesSheet(
             savedRoutes = savedRoutes,

@@ -169,6 +169,23 @@ class KurveAppCoordinator private constructor(context: Context) {
                 runCatching { offlineMapManager.resolveActiveMapsforgeTileUrl(MapVisualTheme.DAY) }
             }
         }
+        scope.launch(Dispatchers.IO) {
+            var lastAutoMapCheckMs = 0L
+            TelemetryForegroundService.state.collect { st ->
+                val now = System.currentTimeMillis()
+                if (now - lastAutoMapCheckMs < 30_000L) return@collect
+                val lat = st.latitude
+                val lon = st.longitude
+                if (!lat.isFinite() || !lon.isFinite() || (lat == 0.0 && lon == 0.0)) return@collect
+                lastAutoMapCheckMs = now
+                val switched = runCatching {
+                    offlineMapManager.autoSelectMapsforgeMapForLocation(lat, lon)
+                }.getOrNull()
+                if (switched != null) {
+                    runCatching { offlineMapManager.resolveActiveMapsforgeTileUrl(MapVisualTheme.DAY) }
+                }
+            }
+        }
     }
 
     fun reloadPassiveOverlays() {

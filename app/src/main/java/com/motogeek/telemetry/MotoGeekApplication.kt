@@ -25,6 +25,7 @@ class MotoGeekApplication : Application() {
         }
         com.motogeek.telemetry.domain.navigation.KurveAppCoordinator.getInstance(this)
         com.motogeek.telemetry.domain.sync.DriveSyncScheduler.observeChanges(this)
+        com.motogeek.telemetry.domain.sync.DriveSyncScheduler.registerNetworkObserver(this)
         val appContext = applicationContext
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             delay(12_000L)

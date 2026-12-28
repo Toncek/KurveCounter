@@ -69,7 +69,7 @@ class ObdErrorTrackingPolicyTest {
 
     @Test
     fun testOverheatOverchargeAndBatteryFaults() {
-        val tracker = ObdErrorTracker()
+        val tracker = ObdErrorTracker(transientPersistenceSamples = 1)
 
         val overheatAndOvercharge = tracker.evaluate(
             bikeId = "bike-1",
@@ -222,5 +222,30 @@ class ObdErrorTrackingPolicyTest {
         assertTrue(withoutGps[0].details.contains("Odo: 31250.4 km"))
         assertTrue(withoutGps[0].details.contains("Batt: 13.90V"))
         assertFalse(withoutGps[0].details.contains("GPS:"))
+    }
+
+    @Test
+    fun testTransientVoltagePersistenceHysteresisAndCooldown() {
+        val tracker = ObdErrorTracker(repeatCooldownMs = REPEAT_COOLDOWN_MS, transientPersistenceSamples = 3)
+        val overcharge = BleObd2Reading(batteryVoltageV = 15.3, batteryHealth = Obd2BatteryHealth.OVERCHARGE)
+
+        // Samples 1 & 2 -> suppressed
+        assertTrue(tracker.evaluate("dl650", 57_317.8, overcharge, nowMs = 1_000L).isEmpty())
+        assertTrue(tracker.evaluate("dl650", 57_317.8, overcharge, nowMs = 2_000L).isEmpty())
+        // Sample 3 -> emitted
+        assertEquals(1, tracker.evaluate("dl650", 57_317.8, overcharge, nowMs = 3_000L).size)
+
+        // Clears briefly and returns within 15 min -> still suppressed by strict transient cooldown
+        val normal = BleObd2Reading(batteryVoltageV = 14.1, batteryHealth = Obd2BatteryHealth.CHARGING_OK)
+        assertTrue(tracker.evaluate("dl650", 57_317.8, normal, nowMs = 4_000L).isEmpty())
+        assertTrue(tracker.evaluate("dl650", 57_317.8, overcharge, nowMs = 5_000L).isEmpty())
+        assertTrue(tracker.evaluate("dl650", 57_317.8, overcharge, nowMs = 6_000L).isEmpty())
+        assertTrue(tracker.evaluate("dl650", 57_317.8, overcharge, nowMs = 7_000L).isEmpty())
+
+        // After 15 min cooldown expires -> emitted again once 3 samples persist
+        assertEquals(
+            1,
+            tracker.evaluate("dl650", 57_317.8, overcharge, nowMs = 3_000L + REPEAT_COOLDOWN_MS + 1_000L).size
+        )
     }
 }

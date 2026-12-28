@@ -18,11 +18,16 @@ const val REPEAT_COOLDOWN_MS = 15L * 60L * 1000L
  * and logged again immediately if cleared and later re-triggered.
  */
 class ObdErrorTracker(
-    private val repeatCooldownMs: Long = REPEAT_COOLDOWN_MS
+    private val repeatCooldownMs: Long = REPEAT_COOLDOWN_MS,
+    private val transientPersistenceSamples: Int = 3
 ) {
     private val activeKeysByBike = mutableMapOf<String, MutableSet<String>>()
     private val lastLoggedAtByBike = mutableMapOf<String, MutableMap<String, Long>>()
     private val clearedKeysByBike = mutableMapOf<String, MutableSet<String>>()
+    private val streakByBike = mutableMapOf<String, MutableMap<String, Int>>()
+
+    private fun isTransientFaultKey(key: String): Boolean =
+        key.startsWith("BATTERY:") || key.startsWith("THERMAL:")
 
     @Synchronized
     fun evaluate(
@@ -33,34 +38,50 @@ class ObdErrorTracker(
         liveLon: Double? = null,
         nowMs: Long = System.currentTimeMillis()
     ): List<TrackedObdError> {
+        val prevActive = activeKeysByBike[bikeId].orEmpty()
+        val voltage = obd.batteryVoltageV ?: obd.controlModuleVoltageV
         val candidates = buildActiveFaults(
             bikeOdometerKm = bikeOdometerKm,
             obd = obd,
             liveLat = liveLat,
-            liveLon = liveLon
+            liveLon = liveLon,
+            prevActive = prevActive,
+            voltage = voltage
         )
-        val prevActive = activeKeysByBike[bikeId].orEmpty()
         val currentKeys = candidates.mapTo(linkedSetOf()) { it.key }
         val clearedKeys = clearedKeysByBike.getOrPut(bikeId) { mutableSetOf() }
+        val streaks = streakByBike.getOrPut(bikeId) { mutableMapOf() }
 
         for (prevKey in prevActive) {
             if (prevKey !in currentKeys) {
                 clearedKeys.add(prevKey)
             }
         }
+        streaks.keys.removeAll { it !in currentKeys }
 
         val lastLoggedMap = lastLoggedAtByBike.getOrPut(bikeId) { mutableMapOf() }
         val emitted = mutableListOf<TrackedObdError>()
         val seenKeys = mutableSetOf<String>()
+        val requiredSamples = transientPersistenceSamples.coerceAtLeast(1)
 
         for (err in candidates) {
             if (!seenKeys.add(err.key)) continue
+            val isTransient = isTransientFaultKey(err.key)
+            val streak = (streaks[err.key] ?: 0) + 1
+            streaks[err.key] = streak
+
             val isNotPreviouslyActive = err.key !in prevActive
             val lastLoggedAt = lastLoggedMap[err.key]
             val wasCleared = err.key in clearedKeys
             val cooldownSatisfied = lastLoggedAt == null || (nowMs - lastLoggedAt) >= repeatCooldownMs
 
-            if (isNotPreviouslyActive && (cooldownSatisfied || wasCleared)) {
+            val shouldEmit = if (isTransient) {
+                streak >= requiredSamples && cooldownSatisfied
+            } else {
+                isNotPreviouslyActive && (cooldownSatisfied || wasCleared)
+            }
+
+            if (shouldEmit) {
                 emitted.add(err)
                 lastLoggedMap[err.key] = nowMs
                 clearedKeys.remove(err.key)
@@ -75,7 +96,9 @@ class ObdErrorTracker(
         bikeOdometerKm: Double,
         obd: BleObd2Reading,
         liveLat: Double?,
-        liveLon: Double?
+        liveLon: Double?,
+        prevActive: Set<String>,
+        voltage: Double?
     ): List<TrackedObdError> {
         val faults = mutableListOf<TrackedObdError>()
 
@@ -147,10 +170,13 @@ class ObdErrorTracker(
             )
         }
 
-        val voltage = obd.batteryVoltageV ?: obd.controlModuleVoltageV
         val fmtV = voltage?.let { String.format(Locale.US, "%.2fV", it) } ?: "--V"
+        val wasOverchargeActive = "BATTERY:OVERCHARGE" in prevActive
+        val wasChargingLowActive = "BATTERY:CHARGING_LOW" in prevActive
 
-        if (obd.batteryHealth == Obd2BatteryHealth.OVERCHARGE) {
+        val isOvercharge = obd.batteryHealth == Obd2BatteryHealth.OVERCHARGE ||
+            (wasOverchargeActive && voltage != null && voltage >= 14.7)
+        if (isOvercharge) {
             faults.add(
                 TrackedObdError(
                     key = "BATTERY:OVERCHARGE",
@@ -167,13 +193,18 @@ class ObdErrorTracker(
             )
         }
 
-        if (obd.batteryHealth == Obd2BatteryHealth.CHARGING_LOW ||
-            obd.batteryHealth == Obd2BatteryHealth.KEY_ON_CRITICAL
-        ) {
+        val isChargingLow = obd.batteryHealth == Obd2BatteryHealth.CHARGING_LOW ||
+            (wasChargingLowActive && voltage != null && voltage <= 13.3)
+        if (isChargingLow || obd.batteryHealth == Obd2BatteryHealth.KEY_ON_CRITICAL) {
+            val faultHealth = if (obd.batteryHealth == Obd2BatteryHealth.KEY_ON_CRITICAL) {
+                Obd2BatteryHealth.KEY_ON_CRITICAL
+            } else {
+                Obd2BatteryHealth.CHARGING_LOW
+            }
             faults.add(
                 TrackedObdError(
-                    key = "BATTERY:${obd.batteryHealth.name}",
-                    title = "OBD Battery Fault ($fmtV, ${obd.batteryHealth.name})",
+                    key = "BATTERY:${faultHealth.name}",
+                    title = "OBD Battery Fault ($fmtV, ${faultHealth.name})",
                     details = formatForensicDetails(
                         dtcDescription = null,
                         bikeOdometerKm = bikeOdometerKm,

@@ -1240,6 +1240,69 @@ class OfflineMapManager(private val context: Context) {
         }
     }
 
+    private val mapBoundsCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, LocalMapBounds?>>()
+
+    private fun resolveMapsforgeBounds(file: File): LocalMapBounds? {
+        val stamp = file.lastModified() xor (file.length() shl 1)
+        val cached = mapBoundsCache[file.absolutePath]
+        if (cached != null && cached.first == stamp) return cached.second
+
+        val parsed = runCatching {
+            val mf = org.mapsforge.map.reader.MapFile(file)
+            try {
+                val bb = mf.boundingBox()
+                LocalMapBounds(
+                    name = file.name,
+                    south = bb.minLatitude,
+                    west = bb.minLongitude,
+                    north = bb.maxLatitude,
+                    east = bb.maxLongitude
+                )
+            } finally {
+                mf.close()
+            }
+        }.getOrNull() ?: run {
+            val slug = file.nameWithoutExtension.lowercase(Locale.US)
+            COUNTRY_CATALOG.firstOrNull {
+                it.mapsforgeV5Url.substringAfterLast('/').removeSuffix(".map").equals(slug, ignoreCase = true)
+            }?.let { spec ->
+                LocalMapBounds(
+                    name = file.name,
+                    south = spec.south,
+                    west = spec.west,
+                    north = spec.north,
+                    east = spec.east
+                )
+            }
+        }
+        mapBoundsCache[file.absolutePath] = stamp to parsed
+        return parsed
+    }
+
+    /**
+     * Automatically selects the best local Mapsforge `.map` covering `(lat, lon)` with border hysteresis.
+     * Respects explicit DISABLED state and returns the newly switched map name, or `null` if unchanged.
+     */
+    fun autoSelectMapsforgeMapForLocation(lat: Double, lon: Double): String? {
+        if (!lat.isFinite() || !lon.isFinite()) return null
+        val current = getActiveMapsforgeMapName()
+        if (current == DISABLED_SENTINEL) return null
+        val localMaps = mapsforgeDir().listFiles()
+            ?.filter { it.isFile && it.name.endsWith(".map", true) && it.length() > 0L }
+            ?.mapNotNull { resolveMapsforgeBounds(it) }
+            .orEmpty()
+        if (localMaps.isEmpty()) return null
+        val best = OfflineMapGeoSelector.selectBestMapForLocation(
+            lat = lat,
+            lon = lon,
+            maps = localMaps,
+            currentMapName = current
+        ) ?: return null
+        if (best == current) return null
+        setActiveMapsforgeMapName(best)
+        return best
+    }
+
     fun getActiveMapsforgeFile(): File? {
         val selected = getActiveMapsforgeMapName()
         if (selected == DISABLED_SENTINEL) return null

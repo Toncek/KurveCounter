@@ -82,6 +82,7 @@ class MotorcycleSensorFusionEngine(
     var isAutoStopTriggered: Boolean = false
         private set
     private var cornerStartTimeMs = 0L
+    private var lowLeanSinceMs = 0L
     private var cornerMaxLean = 0.0
     private var cornerEntrySpeed = 0.0
     private var cornerMaxBrakingG = 0.0
@@ -388,6 +389,7 @@ class MotorcycleSensorFusionEngine(
 
         when (cornerState) {
             CornerState.STRAIGHT -> {
+                lowLeanSinceMs = 0L
                 if (absLean >= 10.0) {
                     cornerState = CornerState.CORNER_CANDIDATE
                     cornerStartTimeMs = timestampMs
@@ -404,50 +406,64 @@ class MotorcycleSensorFusionEngine(
             }
             CornerState.CORNER_CANDIDATE -> {
                 updateCornerStats(rollRateDeg)
+                val minHoldMs = if (!hasHardwareGyroscope) GYROLESS_CORNER_MIN_HOLD_MS else CORNER_MIN_HOLD_MS
                 if (absLean < 6.0) {
-                    cornerState = CornerState.STRAIGHT
-                    cornerAccumulatedBearingChangeDeg = 0.0
-                } else if (timestampMs - cornerStartTimeMs >= 1200) {
-                    val hasConsistentAzimuthChange = profileType != VehicleProfileType.MOTO_OFFROAD ||
-                        abs(cornerAccumulatedBearingChangeDeg) >= OFFROAD_MIN_BEARING_CHANGE_DEG ||
-                        abs(currentGpsYawRateDegSec) >= OFFROAD_MIN_YAW_RATE_DEG_SEC
-                    if (hasConsistentAzimuthChange) {
-                        cornerState = CornerState.CONFIRMED_CORNER
+                    if (lowLeanSinceMs == 0L) lowLeanSinceMs = timestampMs
+                    if (timestampMs - lowLeanSinceMs >= CORNER_DIP_GRACE_MS) {
+                        cornerState = CornerState.STRAIGHT
+                        cornerAccumulatedBearingChangeDeg = 0.0
+                        lowLeanSinceMs = 0L
+                    }
+                } else {
+                    lowLeanSinceMs = 0L
+                    if (timestampMs - cornerStartTimeMs >= minHoldMs) {
+                        val hasConsistentAzimuthChange = profileType != VehicleProfileType.MOTO_OFFROAD ||
+                            abs(cornerAccumulatedBearingChangeDeg) >= OFFROAD_MIN_BEARING_CHANGE_DEG ||
+                            abs(currentGpsYawRateDegSec) >= OFFROAD_MIN_YAW_RATE_DEG_SEC
+                        if (hasConsistentAzimuthChange) {
+                            cornerState = CornerState.CONFIRMED_CORNER
+                        }
                     }
                 }
             }
             CornerState.CONFIRMED_CORNER -> {
                 updateCornerStats(rollRateDeg)
                 if (absLean < 6.0) {
-                    val direction = if (cornerMaxLean > 0) "RIGHT" else "LEFT"
-                    totalCorners++
-                    if (direction == "LEFT") leftCorners++ else rightCorners++
+                    if (lowLeanSinceMs == 0L) lowLeanSinceMs = timestampMs
+                    if (timestampMs - lowLeanSinceMs >= CORNER_EXIT_GRACE_MS) {
+                        val direction = if (cornerMaxLean > 0) "RIGHT" else "LEFT"
+                        totalCorners++
+                        if (direction == "LEFT") leftCorners++ else rightCorners++
 
-                    val cornerScore = min(100.0, max(0.0, (abs(cornerMaxLean) / 50.0) * 100.0))
-                        .takeIf { it.isFinite() } ?: 0.0
-                    lastCornerScore = cornerScore
-                    val apexLat = if (cornerApexLat != 0.0 || cornerApexLon != 0.0) cornerApexLat else lastLat
-                    val apexLon = if (cornerApexLat != 0.0 || cornerApexLon != 0.0) cornerApexLon else lastLon
+                        val cornerScore = min(100.0, max(0.0, (abs(cornerMaxLean) / 50.0) * 100.0))
+                            .takeIf { it.isFinite() } ?: 0.0
+                        lastCornerScore = cornerScore
+                        val apexLat = if (cornerApexLat != 0.0 || cornerApexLon != 0.0) cornerApexLat else lastLat
+                        val apexLon = if (cornerApexLat != 0.0 || cornerApexLon != 0.0) cornerApexLon else lastLon
 
-                    val event = CornerEventEntity(
-                        rideId = 0L,
-                        sequenceNumber = totalCorners,
-                        timestampMs = cornerStartTimeMs,
-                        direction = direction,
-                        entrySpeedKmh = cornerEntrySpeed.takeIf { it.isFinite() } ?: 0.0,
-                        apexLeanDeg = abs(cornerMaxLean).takeIf { it.isFinite() } ?: 0.0,
-                        peakLateralG = abs(cornerMaxLateralG).takeIf { it.isFinite() } ?: 0.0,
-                        peakBrakingG = cornerMaxBrakingG.takeIf { it.isFinite() } ?: 0.0,
-                        exitAccelG = cornerExitAccelG.takeIf { it.isFinite() } ?: 0.0,
-                        maxRollRateDegPerSec = cornerMaxRollRate.takeIf { it.isFinite() } ?: 0.0,
-                        cornerScore = cornerScore,
-                        latitude = apexLat,
-                        longitude = apexLon
-                    )
-                    cornerEventCallback(event)
+                        val event = CornerEventEntity(
+                            rideId = 0L,
+                            sequenceNumber = totalCorners,
+                            timestampMs = cornerStartTimeMs,
+                            direction = direction,
+                            entrySpeedKmh = cornerEntrySpeed.takeIf { it.isFinite() } ?: 0.0,
+                            apexLeanDeg = abs(cornerMaxLean).takeIf { it.isFinite() } ?: 0.0,
+                            peakLateralG = abs(cornerMaxLateralG).takeIf { it.isFinite() } ?: 0.0,
+                            peakBrakingG = cornerMaxBrakingG.takeIf { it.isFinite() } ?: 0.0,
+                            exitAccelG = cornerExitAccelG.takeIf { it.isFinite() } ?: 0.0,
+                            maxRollRateDegPerSec = cornerMaxRollRate.takeIf { it.isFinite() } ?: 0.0,
+                            cornerScore = cornerScore,
+                            latitude = apexLat,
+                            longitude = apexLon
+                        )
+                        cornerEventCallback(event)
 
-                    cornerState = CornerState.STRAIGHT
-                    cornerAccumulatedBearingChangeDeg = 0.0
+                        cornerState = CornerState.STRAIGHT
+                        cornerAccumulatedBearingChangeDeg = 0.0
+                        lowLeanSinceMs = 0L
+                    }
+                } else {
+                    lowLeanSinceMs = 0L
                 }
             }
         }
@@ -595,10 +611,20 @@ class MotorcycleSensorFusionEngine(
         return false
     }
 
-    fun reset() {
+    fun seedCornerCounts(total: Int, left: Int, right: Int) {
+        totalCorners = total.coerceAtLeast(0)
+        leftCorners = left.coerceAtLeast(0)
+        rightCorners = right.coerceAtLeast(0)
+    }
+
+    fun reset(preserveCalibration: Boolean = false) {
+        val keepCalibrated = preserveCalibration && calibrator.isCalibrated
+        val savedManualOffset = if (preserveCalibration) manualLeanOffsetDeg else 0.0
         accelFilter.reset()
         gyroFilter.reset()
-        calibrator.reset()
+        if (!keepCalibrated) {
+            calibrator.reset()
+        }
         decoupledObserver.reset()
 
         currentLeanAngleDeg = 0.0
@@ -617,13 +643,14 @@ class MotorcycleSensorFusionEngine(
         lastFilteredAz = 9.80665
         prevBikeAz = 9.80665
         rawEstimatedLeanDeg = 0.0
-        manualLeanOffsetDeg = 0.0
+        manualLeanOffsetDeg = savedManualOffset
 
         totalCorners = 0
         leftCorners = 0
         rightCorners = 0
 
         cornerState = CornerState.STRAIGHT
+        lowLeanSinceMs = 0L
         cornerAccumulatedBearingChangeDeg = 0.0
         isAutoPaused = false
         lastStopStartTimeMs = 0L
@@ -649,6 +676,10 @@ class MotorcycleSensorFusionEngine(
         const val TRAIL_BRAKING_MIN_LEAN_DEG = 15.0
         const val OFFROAD_MIN_BEARING_CHANGE_DEG = 10.0
         const val OFFROAD_MIN_YAW_RATE_DEG_SEC = 4.0
+        const val CORNER_MIN_HOLD_MS = 1000L
+        const val GYROLESS_CORNER_MIN_HOLD_MS = 800L
+        const val CORNER_DIP_GRACE_MS = 250L
+        const val CORNER_EXIT_GRACE_MS = 200L
         const val CAR_CORNER_ENTRY_LATERAL_G = 0.25
         const val CAR_CORNER_EXIT_LATERAL_G = 0.12
         const val CAR_MIN_BEARING_CHANGE_DEG = 8.0

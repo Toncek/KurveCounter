@@ -389,16 +389,17 @@ private fun MotoDvrCockpitContent(
         }
     }
 
-    val hasLiveGps = telemetryState.latitude.isFinite() &&
-        telemetryState.longitude.isFinite() &&
-        (abs(telemetryState.latitude) > 0.0001 || abs(telemetryState.longitude) > 0.0001)
+    val effectiveTelemetryState = rememberEffectiveTelemetryForCockpit(telemetryState)
+    val hasLiveGps = effectiveTelemetryState.latitude.isFinite() &&
+        effectiveTelemetryState.longitude.isFinite() &&
+        (abs(effectiveTelemetryState.latitude) > 0.0001 || abs(effectiveTelemetryState.longitude) > 0.0001)
     val segSec = oemState.dvrSegmentSec.coerceAtLeast(0)
     val dvrSegmentLabel = String.format(Locale.US, "%02d:%02d", segSec / 60, segSec % 60)
     val isOnHomeWifi = settings.dvrHomeWifiSsid.isNotBlank() &&
         currentWifiSsid.equals(settings.dvrHomeWifiSsid, ignoreCase = true)
 
     val railModel = remember(
-        telemetryState,
+        effectiveTelemetryState,
         bleState,
         oemState,
         mediaState,
@@ -413,7 +414,7 @@ private fun MotoDvrCockpitContent(
         bikeBadgeLabel
     ) {
         buildDvrRailTelemetryModel(
-            telemetryState = telemetryState,
+            telemetryState = effectiveTelemetryState,
             bleState = bleState,
             oemState = oemState,
             mediaState = mediaState,
@@ -452,7 +453,7 @@ private fun MotoDvrCockpitContent(
         offlineMapManager = viewModel.offlineMapManager,
         osmFreeSearchClient = viewModel.osmFreeSearchClient,
         activeVehicle = activeVehicle,
-        telemetryState = telemetryState,
+        telemetryState = effectiveTelemetryState,
         navState = navState,
         settings = settings,
         thermalTargetMapFps = oemState.thermalTargetMapFps,

@@ -387,7 +387,7 @@ fun RacingHomeRail(
                         fontFamily = null
                     )
                     Text(
-                        text = "CORNERS ${model.cornerCount}",
+                        text = if (model.isRiding || model.cornerCount > 0) "CORNERS ${model.cornerCount}" else "STBY · C 0",
                         color = motoTheme.secondary,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.ExtraBold,

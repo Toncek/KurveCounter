@@ -206,8 +206,8 @@ class DecoupledGyroLessObserver(
         currentAzFilt = azF
         currentGEff = gEff
         currentVerticalJerk = dazDt
-        val bumpActive = (dazDt > 8.0) || (azF > 2.2 * G)
-        val qMult = if (dazDt in 1.5..8.0) 2.5 else 1.0
+        val bumpActive = (dazDt > 6.5) || (azF > 1.85 * G)
+        val qMult = if (dazDt in 1.5..6.5) 2.5 else 1.0
 
         if (kfInitialized) {
             psi = atan2(sin(psi + psiDot * dt), cos(psi + psiDot * dt))

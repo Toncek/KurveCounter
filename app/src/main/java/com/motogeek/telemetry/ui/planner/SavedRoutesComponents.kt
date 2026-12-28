@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderOpen
@@ -54,6 +55,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -358,6 +360,8 @@ fun UnifiedSavedRoutesSheet(
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val syncStatus by com.motogeek.telemetry.domain.sync.DriveSyncScheduler.status.collectAsState()
     var searchQuery by remember { mutableStateOf("") }
     var sortOrder by remember { mutableStateOf(SavedRouteSort.RECENT) }
     var selectedProfile by remember { mutableStateOf<String?>(null) }
@@ -432,6 +436,18 @@ fun UnifiedSavedRoutesSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
+                    IconButton(onClick = { com.motogeek.telemetry.domain.sync.DriveSyncScheduler.quickSync(ctx, force = true) }) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = tr("Sync routes", "Synchronizovať trasy", "ซิงค์เส้นทาง"),
+                            tint = when (syncStatus.phase) {
+                                com.motogeek.telemetry.domain.sync.DriveSyncPhase.SYNCING -> TelemetryIceCyan
+                                com.motogeek.telemetry.domain.sync.DriveSyncPhase.NEEDS_PERMISSION,
+                                com.motogeek.telemetry.domain.sync.DriveSyncPhase.ERROR -> Color(0xFFFFB300)
+                                else -> Color.LightGray
+                            }
+                        )
+                    }
                     if (onNewPlan != null) {
                         TextButton(
                             onClick = onNewPlan,

@@ -2,6 +2,9 @@ package com.motogeek.telemetry.domain.sync
 
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import androidx.room.InvalidationTracker
 import androidx.work.*
 import com.motogeek.telemetry.data.local.MotoGeekDatabase
@@ -34,8 +37,28 @@ object DriveSyncScheduler {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var pendingChange: Job? = null
     private var observer: InvalidationTracker.Observer? = null
+    @Volatile private var networkCallbackRegistered = false
 
     fun setApplyingRemoteSync(active: Boolean) { applyingRemoteSync = active }
+
+    @Synchronized fun registerNetworkObserver(context: Context) {
+        if (networkCallbackRegistered) return
+        val app = context.applicationContext
+        val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        runCatching {
+            cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    val caps = cm.getNetworkCapabilities(network) ?: return
+                    if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                    ) {
+                        quickSync(app)
+                    }
+                }
+            })
+            networkCallbackRegistered = true
+        }
+    }
 
     @Synchronized fun observeChanges(context: Context) {
         if (observer != null) return
@@ -71,20 +94,20 @@ object DriveSyncScheduler {
         }
     }
 
-    fun quickSync(context: Context) {
+    fun quickSync(context: Context, force: Boolean = false) {
         val app = context.applicationContext
         val prefs = com.motogeek.telemetry.service.TelemetryPreferences(app)
         if (prefs.fullOfflineMode || !prefs.autoSyncGarageAndRoutes) return
         val email = GoogleAuthManager(app).getSignedInAccount()?.email ?: return
         val now = System.currentTimeMillis()
         synchronized(DriveSyncScheduler) {
-            if (lastQuickSyncAtMs > 0L && (now - lastQuickSyncAtMs) < QUICK_SYNC_MIN_INTERVAL_MS) {
+            if (!force && lastQuickSyncAtMs > 0L && (now - lastQuickSyncAtMs) < QUICK_SYNC_MIN_INTERVAL_MS) {
                 return
             }
             lastQuickSyncAtMs = now
         }
         if (NetworkPolicyGuard.isConnectedToWifi(app)) {
-            enqueueWifiFullSync(app, force = true)
+            enqueueWifiFullSync(app, force = force)
             return
         }
         val current = mutableStatus.value
@@ -96,7 +119,11 @@ object DriveSyncScheduler {
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
             .build()
-        WorkManager.getInstance(app).enqueueUniqueWork(WORK_NAME, ExistingWorkPolicy.KEEP, request)
+        WorkManager.getInstance(app).enqueueUniqueWork(
+            WORK_NAME,
+            if (force) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.KEEP,
+            request
+        )
     }
 
     fun enqueueWifiFullSync(context: Context, force: Boolean = false) {

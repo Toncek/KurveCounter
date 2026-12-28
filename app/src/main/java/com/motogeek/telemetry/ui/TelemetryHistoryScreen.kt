@@ -43,6 +43,8 @@ import com.motogeek.telemetry.domain.maintenance.ImportExportManager
 import com.motogeek.telemetry.domain.maps.MapVisualTheme
 import com.motogeek.telemetry.domain.poi.OfflineMapPoiProvider
 import com.motogeek.telemetry.domain.routing.GeoUtils
+import com.motogeek.telemetry.domain.sync.DriveSyncPhase
+import com.motogeek.telemetry.domain.sync.DriveSyncScheduler
 import com.motogeek.telemetry.domain.telemetry.RaceChronoTelemetryCsvCodec
 import com.motogeek.telemetry.service.UnitFormatter
 import com.motogeek.telemetry.ui.components.RideSocialCardGenerator
@@ -713,6 +715,49 @@ fun TelemetryHistoryScreen(
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 // Action Strip
+                if (trackPoints.isEmpty() && ride.distanceKm > 0.1) {
+                    item {
+                        val syncStatus by DriveSyncScheduler.status.collectAsState()
+                        val syncLabel = when (syncStatus.phase) {
+                            DriveSyncPhase.SYNCING -> appLang.pick("Syncing track on Wi-Fi...", "Synchronizujem trasu cez Wi-Fi...", "กำลังซิงค์เส้นทางผ่าน Wi-Fi...")
+                            DriveSyncPhase.WAITING -> appLang.pick("Waiting for Wi-Fi...", "Čakám na Wi-Fi...", "กำลังรอ Wi-Fi...")
+                            DriveSyncPhase.NEEDS_PERMISSION -> appLang.pick("Drive sign-in needed", "Vyžaduje sa prihlásenie na Drive", "ต้องลงชื่อเข้าใช้ Drive")
+                            else -> appLang.pick("Track points not synced locally yet", "Body trasy ešte nie sú stiahnuté lokálne", "ยังไม่ได้ซิงค์จุดพิกัดเส้นทางในเครื่อง")
+                        }
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            color = TftSurfaceDark,
+                            border = BorderStroke(1.dp, TelemetryIceCyan.copy(alpha = 0.45f))
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = syncLabel,
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                TextButton(
+                                    onClick = { DriveSyncScheduler.enqueueWifiFullSync(context, force = true) }
+                                ) {
+                                    Text(
+                                        text = appLang.pick("Sync Track (Wi-Fi)", "Sync trasy (Wi-Fi)", "ซิงค์เส้นทาง (Wi-Fi)"),
+                                        color = TelemetryIceCyan,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
                 item {
                     Card(
                         modifier = Modifier.fillMaxWidth(),
