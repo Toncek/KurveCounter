@@ -327,6 +327,7 @@ fun RoutePlannerScreen(
     var showSavedRoutesSheet by remember { mutableStateOf(false) }
     var showPreferredRoadsSheet by remember { mutableStateOf(false) }
     var enrichedPois by remember { mutableStateOf<List<EnrichedRoutePoi>>(emptyList()) }
+    var enrichSelectedCategories by remember { mutableStateOf(RouteEnrichmentEngine.DEFAULT_ENRICH_CATEGORIES) }
     var isEnriching by remember { mutableStateOf(false) }
     var showEnrichSheet by remember { mutableStateOf(false) }
     var enrichJob by remember { mutableStateOf<Job?>(null) }
@@ -600,17 +601,23 @@ fun RoutePlannerScreen(
         }
     }
 
-    fun runRouteEnrichment(route: ComputedRoute) {
+    fun runRouteEnrichment(
+        route: ComputedRoute,
+        categories: Set<OsmPoiCategory> = enrichSelectedCategories
+    ) {
         if (route.points.size < 2) return
         enrichJob?.cancel()
+        enrichedPois = enrichedPois.filter { it.osmCategory in categories }
         isEnriching = true
         showEnrichSheet = true
         enrichJob = scope.launch {
+            val myJob = coroutineContext[Job]
             try {
                 val res = RouteEnrichmentEngine.enrichRoute(
                     route = route,
                     osmFreeSearchClient = viewModel.osmFreeSearchClient,
                     maxDetourMinutes = RouteEnrichmentEngine.DEFAULT_MAX_DETOUR_MINUTES,
+                    categories = categories,
                     onPartialResults = { partial ->
                         withContext(Dispatchers.Main) {
                             enrichedPois = partial
@@ -629,7 +636,9 @@ fun RoutePlannerScreen(
                     )
                 }
             } finally {
-                isEnriching = false
+                if (enrichJob === myJob) {
+                    isEnriching = false
+                }
             }
         }
     }
@@ -1172,6 +1181,7 @@ fun RoutePlannerScreen(
                     routePoints = puzzleState?.composedRoute?.points ?: selectedRoute?.points.orEmpty(),
                     waypoints = waypoints,
                     osmPoiPins = combinedOsmPoiPins,
+                    isPoiFilterActive = enrichedPois.isNotEmpty() || placeSearchResults.isNotEmpty(),
                     cameraCommand = cameraCommand,
                     routeTerrainSegments = activeRoute?.terrainSegments.orEmpty(),
                     showTerrainColors = true,
@@ -2627,6 +2637,19 @@ fun RoutePlannerScreen(
             waypoints = waypoints,
             distanceUnit = settings.distanceUnit,
             appLang = appLang,
+            selectedCategories = enrichSelectedCategories,
+            onToggleCategory = { cat ->
+                val next = if (cat in enrichSelectedCategories) {
+                    if (enrichSelectedCategories.size <= 1) enrichSelectedCategories
+                    else enrichSelectedCategories - cat
+                } else {
+                    enrichSelectedCategories + cat
+                }
+                if (next != enrichSelectedCategories) {
+                    enrichSelectedCategories = next
+                    activeRoute?.let { runRouteEnrichment(it, next) }
+                }
+            },
             onTogglePoi = { item -> toggleEnrichedPoi(item) },
             onFocusPoi = { item ->
                 showEnrichSheet = false
@@ -2638,7 +2661,7 @@ fun RoutePlannerScreen(
                 )
             },
             onRefresh = {
-                activeRoute?.let { runRouteEnrichment(it) }
+                activeRoute?.let { runRouteEnrichment(it, enrichSelectedCategories) }
             },
             onDismiss = { showEnrichSheet = false }
         )

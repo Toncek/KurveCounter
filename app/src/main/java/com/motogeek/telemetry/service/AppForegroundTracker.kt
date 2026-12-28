@@ -5,6 +5,7 @@ import android.app.Application
 import android.app.NotificationManager
 import android.content.Context
 import android.os.Bundle
+import com.motogeek.telemetry.domain.sync.DriveSyncScheduler
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -35,7 +36,12 @@ object AppForegroundTracker : Application.ActivityLifecycleCallbacks {
     override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
 
     override fun onActivityStarted(activity: Activity) {
-        startedCount.incrementAndGet()
+        val prev = startedCount.getAndIncrement()
+        if (prev == 0) {
+            runCatching {
+                DriveSyncScheduler.quickSync(activity.applicationContext)
+            }
+        }
     }
 
     override fun onActivityResumed(activity: Activity) = Unit
@@ -43,13 +49,17 @@ object AppForegroundTracker : Application.ActivityLifecycleCallbacks {
     override fun onActivityPaused(activity: Activity) = Unit
 
     override fun onActivityStopped(activity: Activity) {
-        val remaining = startedCount.updateAndGet { count -> (count - 1).coerceAtLeast(0) }
-        if (remaining == 0) {
+        val prev = startedCount.getAndUpdate { count -> (count - 1).coerceAtLeast(0) }
+        val remaining = (prev - 1).coerceAtLeast(0)
+        if (prev > 0 && remaining == 0) {
             val appCtx = activity.applicationContext
             runCatching {
                 if (TelemetryPreferences(appCtx).notificationsOnlyWhenAppOpen) {
                     cancelAppOpenOnlyNotifications(appCtx)
                 }
+            }
+            runCatching {
+                DriveSyncScheduler.quickSync(appCtx)
             }
         }
     }

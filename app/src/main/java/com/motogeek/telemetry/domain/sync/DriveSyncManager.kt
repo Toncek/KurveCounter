@@ -10,6 +10,8 @@ import com.google.api.services.drive.model.File
 import com.motogeek.telemetry.data.local.MotoGeekDatabase
 import com.motogeek.telemetry.domain.backup.GoogleAuthManager
 import com.motogeek.telemetry.domain.backup.GoogleDriveClient
+import com.motogeek.telemetry.service.NetworkPolicyGuard
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -28,6 +30,8 @@ import java.util.zip.GZIPOutputStream
 class SyncAccountChangedException : Exception("Google account changed; sync stopped")
 class SyncAccountMismatchException : Exception("This garage is linked to another Google account. Sign back into that account to sync.")
 class SyncRideInProgressException : java.io.IOException("Sync will resume after the current ride finishes.")
+
+enum class SyncMode { QUICK, FULL_WIFI }
 
 class DriveSyncManager(private val context: Context) {
     private val json = Json { encodeDefaults = true }
@@ -53,7 +57,7 @@ class DriveSyncManager(private val context: Context) {
     }
 
     @OptIn(ExperimentalSerializationApi::class)
-    suspend fun sync(email: String) = mutex.withLock {
+    suspend fun sync(email: String, mode: SyncMode = SyncMode.QUICK) = mutex.withLock {
         withContext(Dispatchers.IO) {
             checkAccount(email)
             val bound = prefs.getString("bound_account", null)
@@ -183,6 +187,14 @@ class DriveSyncManager(private val context: Context) {
 
             checkAccount(email)
             prefs.edit().putLong("last_sync_$email", System.currentTimeMillis()).apply()
+            if (RideTelemetryArchiveSync.resolveEffectiveSyncMode(mode, NetworkPolicyGuard.isConnectedToWifi(context)) == SyncMode.FULL_WIFI) {
+                runCatching {
+                    RideTelemetryArchiveSync(context).syncAllRidesOnWifi(email, drive)
+                }.onFailure { err ->
+                    if (err is CancellationException) throw err
+                    Log.w(TAG, "Full Wi-Fi ride telemetry archive sync failed (non-fatal)", err)
+                }
+            }
         }
     }
 

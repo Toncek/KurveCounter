@@ -45,11 +45,15 @@ import com.motogeek.telemetry.domain.dsp.LeanAngleFilterPolicy
 import com.motogeek.telemetry.domain.dsp.MotorcycleSensorFusionEngine
 import com.motogeek.telemetry.domain.dsp.RideQualityFilter
 import com.motogeek.telemetry.domain.dsp.SustainedPeakLeanTracker
+import com.motogeek.telemetry.domain.sync.DriveSyncScheduler
 import com.motogeek.telemetry.domain.telemetry.GpxTelemetryCodec
+import com.motogeek.telemetry.domain.telemetry.RaceChronoTelemetryCsvCodec
 import com.motogeek.telemetry.launcher.ActiveUiSurface
 import com.motogeek.telemetry.launcher.DvrRecordHighlightManager
 import com.motogeek.telemetry.launcher.FastResumeStateStore
 import com.motogeek.telemetry.launcher.MotoKeyAccessibilityService
+import com.motogeek.telemetry.launcher.OemNavBarBridge
+import com.motogeek.telemetry.launcher.OemNavBarReceiver
 import com.motogeek.telemetry.launcher.PowerLossRecoveryManager
 import com.motogeek.telemetry.launcher.RecordHighlightDetector
 import com.motogeek.telemetry.launcher.RideRecordingSnapshot
@@ -131,6 +135,8 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
     private var accStatusObserver: ContentObserver? = null
     private var powerLossReceiver: BroadcastReceiver? = null
     private var powerLossReceiverRegistered: Boolean = false
+    private var oemNavBarReceiver: OemNavBarReceiver? = null
+    private var oemNavBarReceiverRegistered: Boolean = false
     private var lastAccStatus: Int = 1
 
     @Volatile
@@ -190,11 +196,13 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
         createNotificationChannel()
         if (BuildConfig.IS_DVR_LAUNCHER) {
             registerPowerLossObservers()
+            registerOemNavBarReceiver()
         }
     }
 
     override fun onDestroy() {
         unregisterPowerLossObservers()
+        unregisterOemNavBarReceiver()
         sosCountdownJob?.cancel()
         sosCountdownJob = null
         dbFlushJob?.cancel()
@@ -205,6 +213,10 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
         removeLocationUpdates()
         releaseWakeLockSafely()
         cancelSosNotification()
+        synchronized(bufferLock) {
+            activeRideId = 0L
+            currentActiveRideId = 0L
+        }
         _state.update {
             it.copy(
                 isRiding = false,
@@ -367,6 +379,7 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
         startTimeMs = System.currentTimeMillis()
         lastSpeedAbove5KmhMs = startTimeMs
         activeRideId = 0L
+        currentActiveRideId = 0L
         lastActiveGpxSnapshotMs = 0L
         lastTrackPointMs = 0L
         crashLoopClearedForRide = false
@@ -482,6 +495,7 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
             )
             synchronized(bufferLock) {
                 activeRideId = insertedRideId
+                currentActiveRideId = insertedRideId
                 for (i in trackPointBuffer.indices) {
                     if (trackPointBuffer[i].rideId == 0L) {
                         trackPointBuffer[i] = trackPointBuffer[i].copy(rideId = insertedRideId)
@@ -563,6 +577,7 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
 
                 synchronized(bufferLock) {
                     activeRideId = session.rideId
+                    currentActiveRideId = session.rideId
                     motorcycleId = resolvedBikeId
                     startTimeMs = session.startTimeEpochMs
                     accumulatedDistanceKm = session.distanceKm.takeIf { it.isFinite() } ?: 0.0
@@ -904,7 +919,11 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
                 throttlePct = obd?.throttlePct?.takeIf { it.isFinite() },
                 coolantTempC = obd?.coolantTempC?.takeIf { it.isFinite() },
                 estimatedGear = obd?.estimatedGear,
-                batteryVoltageV = (obd?.batteryVoltageV ?: obd?.controlModuleVoltageV)?.takeIf { it.isFinite() }
+                batteryVoltageV = (obd?.batteryVoltageV ?: obd?.controlModuleVoltageV)?.takeIf { it.isFinite() },
+                engineLoadPct = obd?.engineLoadPct?.takeIf { it.isFinite() },
+                intakeAirTempC = obd?.intakeAirTempC?.takeIf { it.isFinite() },
+                ecuSpeedKmh = obd?.ecuSpeedKmh,
+                headingDeg = (if (location.hasBearing()) location.bearing.toDouble() else null)?.takeIf { it.isFinite() }
             )
             synchronized(bufferLock) {
                 trackPointBuffer.add(tp)
@@ -977,8 +996,14 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
         dbFlushJob = lifecycleScope.launch(Dispatchers.IO) {
             while (true) {
                 delay(15_000)
-                flushBuffersToDatabase()
-                persistRollingFastResumeSnapshot()
+                try {
+                    flushBuffersToDatabase()
+                    persistRollingFastResumeSnapshot()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    android.util.Log.e("TelemetryService", "Periodic DB flush failed", e)
+                }
             }
         }
     }
@@ -1095,11 +1120,58 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
             cornerEventBuffer.clear()
         }
 
-        if (pointsToInsert.isNotEmpty()) {
-            repository.insertTelemetryTrackPoints(pointsToInsert)
-        }
-        if (eventsToInsert.isNotEmpty()) {
-            repository.insertCornerEvents(eventsToInsert)
+        if (pointsToInsert.isEmpty() && eventsToInsert.isEmpty()) return true
+        try {
+            if (pointsToInsert.isNotEmpty()) {
+                repository.insertTelemetryTrackPoints(pointsToInsert)
+            }
+            if (eventsToInsert.isNotEmpty()) {
+                repository.insertCornerEvents(eventsToInsert)
+            }
+        } catch (e: android.database.sqlite.SQLiteConstraintException) {
+            if (!_state.value.isRiding) throw e
+            val oldRideId = synchronized(bufferLock) { activeRideId }
+            android.util.Log.w(
+                "TelemetryService",
+                "Foreign key constraint on rideId=$oldRideId while riding; recreating session",
+                e
+            )
+            val recordedCornersSnapshot = synchronized(bufferLock) { sessionCorners.toList() }
+            val recreatedRideId = repository.insertRideSession(
+                buildActiveRideSessionEntity(
+                    endTimeEpochMs = 0L,
+                    nowMs = System.currentTimeMillis(),
+                    recordedCorners = recordedCornersSnapshot
+                ).copy(rideId = 0L)
+            )
+            synchronized(bufferLock) {
+                activeRideId = recreatedRideId
+                currentActiveRideId = recreatedRideId
+                for (i in trackPointBuffer.indices) {
+                    val pt = trackPointBuffer[i]
+                    if (pt.rideId == 0L || pt.rideId == oldRideId) {
+                        trackPointBuffer[i] = pt.copy(rideId = recreatedRideId)
+                    }
+                }
+                for (i in cornerEventBuffer.indices) {
+                    val ev = cornerEventBuffer[i]
+                    if (ev.rideId == 0L || ev.rideId == oldRideId) {
+                        cornerEventBuffer[i] = ev.copy(rideId = recreatedRideId)
+                    }
+                }
+                for (i in sessionCorners.indices) {
+                    val ev = sessionCorners[i]
+                    if (ev.rideId == 0L || ev.rideId == oldRideId) {
+                        sessionCorners[i] = ev.copy(rideId = recreatedRideId)
+                    }
+                }
+            }
+            if (pointsToInsert.isNotEmpty()) {
+                repository.insertTelemetryTrackPoints(pointsToInsert.map { it.copy(rideId = recreatedRideId) })
+            }
+            if (eventsToInsert.isNotEmpty()) {
+                repository.insertCornerEvents(eventsToInsert.map { it.copy(rideId = recreatedRideId) })
+            }
         }
         return true
     }
@@ -1273,27 +1345,58 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
 
     private suspend fun writeDurableRideGpxSnapshot(
         rideId: Long,
-        recordedCorners: List<CornerEventEntity>
+        recordedCorners: List<CornerEventEntity>,
+        writeRaceChronoCsv: Boolean = false
     ) {
         val trackPoints = repository.getTelemetryTrackPointsListForRide(rideId)
         val session = repository.getRideSessionById(rideId)
         if (session != null && trackPoints.isNotEmpty()) {
             val bike = repository.getMotorcycleById(motorcycleId)
-            val baseGpxXml = GpxTelemetryCodec.encodeRideToGpx(
-                ride = session,
-                trackPoints = trackPoints,
-                cornerEvents = recordedCorners,
-                bikeName = bike?.displayName
-            )
-            val gpxXml = appendObd2GpxExtensions(
-                gpxXml = baseGpxXml,
-                validPoints = GpxTelemetryCodec.filterValidTrackPoints(trackPoints)
-            )
-            val gpxDir = java.io.File(filesDir, "gpx").apply { mkdirs() }
-            PowerLossRecoveryManager.writeTextDurably(
-                java.io.File(gpxDir, "ride_${rideId}.gpx"),
-                gpxXml
-            )
+            val bikeName = bike?.displayName
+            runCatching {
+                val baseGpxXml = GpxTelemetryCodec.encodeRideToGpx(
+                    ride = session,
+                    trackPoints = trackPoints,
+                    cornerEvents = recordedCorners,
+                    bikeName = bikeName
+                )
+                val gpxXml = appendObd2GpxExtensions(
+                    gpxXml = baseGpxXml,
+                    validPoints = GpxTelemetryCodec.filterValidTrackPoints(trackPoints)
+                )
+                val gpxDir = java.io.File(filesDir, "gpx").apply { mkdirs() }
+                PowerLossRecoveryManager.writeTextDurably(
+                    java.io.File(gpxDir, "ride_${rideId}.gpx"),
+                    gpxXml
+                )
+            }
+            if (writeRaceChronoCsv) {
+                runCatching {
+                    val csvContent = RaceChronoTelemetryCsvCodec.encodeRideToCsv(
+                        ride = session,
+                        trackPoints = trackPoints,
+                        bikeName = bikeName
+                    )
+                    val telemetryDir = java.io.File(filesDir, "telemetry")
+                    RaceChronoTelemetryCsvCodec.writeRideCsvAtomically(
+                        dir = telemetryDir,
+                        fileName = "ride_${rideId}_telemetry.csv",
+                        csvContent = csvContent
+                    )
+                }
+            }
+        }
+    }
+
+    private fun deleteRideExportFiles(subDirName: String, rideId: Long) {
+        val dir = java.io.File(filesDir, subDirName)
+        if (!dir.exists() || !dir.isDirectory) return
+        val exactBase = "ride_${rideId}."
+        val prefix = "ride_${rideId}_"
+        dir.listFiles { file ->
+            file.isFile && (file.name.startsWith(exactBase) || file.name.startsWith(prefix))
+        }?.forEach { file ->
+            runCatching { file.delete() }
         }
     }
 
@@ -1413,6 +1516,29 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
         powerLossReceiver = null
     }
 
+    private fun registerOemNavBarReceiver() {
+        if (oemNavBarReceiverRegistered) return
+        val receiver = OemNavBarReceiver()
+        ContextCompat.registerReceiver(
+            this,
+            receiver,
+            OemNavBarBridge.buildDynamicIntentFilter(),
+            ContextCompat.RECEIVER_EXPORTED
+        )
+        oemNavBarReceiver = receiver
+        oemNavBarReceiverRegistered = true
+    }
+
+    private fun unregisterOemNavBarReceiver() {
+        if (oemNavBarReceiverRegistered) {
+            oemNavBarReceiver?.let { receiver ->
+                runCatching { unregisterReceiver(receiver) }
+            }
+            oemNavBarReceiverRegistered = false
+        }
+        oemNavBarReceiver = null
+    }
+
     private fun handleEmergencyFlush(pendingResult: BroadcastReceiver.PendingResult? = null) {
         lifecycleScope.launch(Dispatchers.IO) {
             try {
@@ -1493,15 +1619,17 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
             }
 
             // Finalize Ride Session
-            val durationSec = ((System.currentTimeMillis() - startTimeMs - timePausedMs) / 1000L).coerceAtLeast(0L)
+            val durationMs = (System.currentTimeMillis() - startTimeMs - timePausedMs).coerceAtLeast(0L)
+            val durationSec = durationMs / 1000L
             val avgSpeed = if (durationSec > 0) {
                 (accumulatedDistanceKm / (durationSec / 3600.0)).takeIf { it.isFinite() } ?: 0.0
             } else 0.0
 
-            if (RideQualityFilter.shouldDiscardCompletedRide(avgSpeed, accumulatedDistanceKm)) {
+            if (RideQualityFilter.shouldDiscardCompletedRide(avgSpeed, accumulatedDistanceKm, durationMs)) {
                 val rideIdToDelete = synchronized(bufferLock) {
                     val id = activeRideId
                     activeRideId = 0L
+                    currentActiveRideId = 0L
                     trackPointBuffer.clear()
                     cornerEventBuffer.clear()
                     sessionCorners.clear()
@@ -1509,16 +1637,8 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
                 }
                 if (rideIdToDelete != 0L) {
                     runCatching { repository.deleteRideSession(rideIdToDelete) }
-                    val gpxDir = java.io.File(filesDir, "gpx")
-                    if (gpxDir.exists() && gpxDir.isDirectory) {
-                        val exactName = "ride_${rideIdToDelete}.gpx"
-                        val prefix = "ride_${rideIdToDelete}_"
-                        gpxDir.listFiles { file ->
-                            file.isFile && (file.name == exactName || (file.name.startsWith(prefix) && file.name.endsWith(".gpx")))
-                        }?.forEach { file ->
-                            runCatching { file.delete() }
-                        }
-                    }
+                    deleteRideExportFiles("gpx", rideIdToDelete)
+                    deleteRideExportFiles("telemetry", rideIdToDelete)
                 }
                 accumulatedDistanceKm = 0.0
                 timePausedMs = 0L
@@ -1592,12 +1712,21 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
             if (accumulatedDistanceKm > 0.0) {
                 repository.addAccumulatedTrackedKm(motorcycleId, accumulatedDistanceKm)
             }
-            try {
-                writeDurableRideGpxSnapshot(activeRideId, recordedCorners)
+            runCatching {
+                writeDurableRideGpxSnapshot(
+                    rideId = activeRideId,
+                    recordedCorners = recordedCorners,
+                    writeRaceChronoCsv = true
+                )
+            }
+            runCatching {
                 androidx.work.WorkManager.getInstance(applicationContext).enqueue(
                     androidx.work.OneTimeWorkRequestBuilder<com.motogeek.telemetry.worker.MaintenanceCheckWorker>().build()
                 )
-            } catch (_: Exception) {
+            }
+            runCatching {
+                DriveSyncScheduler.enqueueWifiFullSync(applicationContext)
+                DriveSyncScheduler.quickSync(applicationContext)
             }
 
             val lang = AppLang.fromCode(TelemetryPreferences(this@TelemetryForegroundService).appLanguageCode)
@@ -1626,6 +1755,10 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
                 )
             )
 
+            synchronized(bufferLock) {
+                activeRideId = 0L
+                currentActiveRideId = 0L
+            }
             lastTrackPointMs = 0L
             crashLoopClearedForRide = false
             _state.update { it.copy(isRiding = false) }
@@ -1825,6 +1958,10 @@ class TelemetryForegroundService : LifecycleService(), SensorEventListener {
     }
 
     companion object {
+        @Volatile
+        var currentActiveRideId: Long = 0L
+            internal set
+
         fun resetPeaks() {
             _state.update { it.copy(peakLeanLeftDeg = 0.0, peakLeanRightDeg = 0.0, peakRollRateDegPerSec = 0.0) }
         }

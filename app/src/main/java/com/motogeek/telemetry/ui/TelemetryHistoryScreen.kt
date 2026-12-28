@@ -43,6 +43,7 @@ import com.motogeek.telemetry.domain.maintenance.ImportExportManager
 import com.motogeek.telemetry.domain.maps.MapVisualTheme
 import com.motogeek.telemetry.domain.poi.OfflineMapPoiProvider
 import com.motogeek.telemetry.domain.routing.GeoUtils
+import com.motogeek.telemetry.domain.telemetry.RaceChronoTelemetryCsvCodec
 import com.motogeek.telemetry.service.UnitFormatter
 import com.motogeek.telemetry.ui.components.RideSocialCardGenerator
 import com.motogeek.telemetry.ui.components.RideTrajectoryHeatmapCanvas
@@ -805,6 +806,84 @@ fun TelemetryHistoryScreen(
                                     Icon(Icons.Default.Videocam, contentDescription = null, tint = motoTheme.primary, modifier = Modifier.size(13.dp))
                                     Spacer(modifier = Modifier.width(3.dp))
                                     Text(tr("Share CSV", "Zdieľať CSV", "แชร์ CSV"), color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                }
+
+                                OutlinedButton(
+                                    onClick = {
+                                        scope.launch {
+                                            try {
+                                                val bikeName = allBikes.find { it.id == ride.motorcycleId }?.displayName
+                                                val shareFile = withContext(Dispatchers.IO) {
+                                                    val csvContent = RaceChronoTelemetryCsvCodec.encodeRideToCsv(
+                                                        ride = ride,
+                                                        trackPoints = trackPoints,
+                                                        bikeName = bikeName
+                                                    )
+                                                    val fileName = RaceChronoTelemetryCsvCodec.buildExportFileName(
+                                                        ride = ride,
+                                                        bikeName = bikeName,
+                                                        extension = "csv"
+                                                    )
+                                                    RaceChronoTelemetryCsvCodec.writeRideCsvAtomically(
+                                                        dir = context.cacheDir,
+                                                        fileName = fileName,
+                                                        csvContent = csvContent
+                                                    )
+                                                }
+                                                val uri = FileProvider.getUriForFile(
+                                                    context,
+                                                    "${context.packageName}.fileprovider",
+                                                    shareFile
+                                                )
+                                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                                    type = "text/csv"
+                                                    putExtra(Intent.EXTRA_STREAM, uri)
+                                                    putExtra(
+                                                        Intent.EXTRA_SUBJECT,
+                                                        appLang.pick(
+                                                            "Ride CSV (PC) - ${ride.name ?: "Ride #${ride.rideId}"}",
+                                                            "Jazda CSV (PC) - ${ride.name ?: "Jazda #${ride.rideId}"}",
+                                                            "ไฟล์ CSV (PC) - ${ride.name ?: "ทริป #${ride.rideId}"}"
+                                                        )
+                                                    )
+                                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                }
+                                                context.startActivity(
+                                                    Intent.createChooser(
+                                                        shareIntent,
+                                                        appLang.pick(
+                                                            "Export CSV (PC)",
+                                                            "Export CSV (PC)",
+                                                            "ส่งออก CSV (PC)"
+                                                        )
+                                                    )
+                                                )
+                                            } catch (e: Exception) {
+                                                snackbarHostState.showSnackbar(
+                                                    appLang.pick(
+                                                        "PC CSV export failed: ${e.message}",
+                                                        "Export CSV (PC) zlyhal: ${e.message}",
+                                                        "ส่งออก CSV (PC) ไม่สำเร็จ: ${e.message}"
+                                                    )
+                                                )
+                                            }
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(6.dp),
+                                    border = BorderStroke(1.dp, motoTheme.border),
+                                    modifier = Modifier.weight(1f).height(34.dp),
+                                    contentPadding = PaddingValues(horizontal = 4.dp)
+                                ) {
+                                    Icon(Icons.Default.TableChart, contentDescription = null, tint = motoTheme.primary, modifier = Modifier.size(13.dp))
+                                    Spacer(modifier = Modifier.width(3.dp))
+                                    Text(
+                                        text = tr("Export CSV (PC)", "Export CSV (PC)", "ส่งออก CSV (PC)"),
+                                        color = Color.White,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
 
                                 Button(

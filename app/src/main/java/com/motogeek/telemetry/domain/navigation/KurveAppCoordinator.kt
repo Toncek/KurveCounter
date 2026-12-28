@@ -29,6 +29,8 @@ import com.motogeek.telemetry.data.local.MotoGeekDatabase
 import com.motogeek.telemetry.data.local.MotoGeekRepository
 import com.motogeek.telemetry.data.local.VehicleProfileType
 import com.motogeek.telemetry.domain.ble.BleTelemetryManager
+import com.motogeek.telemetry.domain.ble.ObdErrorTracker
+import com.motogeek.telemetry.domain.ble.ObdOdometerSyncPolicy
 import com.motogeek.telemetry.domain.maps.MapStyleBuilder
 import com.motogeek.telemetry.domain.maps.MapVisualTheme
 import com.motogeek.telemetry.domain.maps.OfflineMapManager
@@ -70,12 +72,15 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -109,6 +114,7 @@ class KurveAppCoordinator private constructor(context: Context) {
     val enrichedRoutePoiCache = EnrichedRoutePoiCache(appContext)
 
     private val simulatorEngine = RideSimulatorEngine()
+    private val obdErrorTracker = ObdErrorTracker()
     private var simulatorJob: Job? = null
 
     private val _isDemoMode = MutableStateFlow(false)
@@ -154,6 +160,8 @@ class KurveAppCoordinator private constructor(context: Context) {
         reloadPassiveOverlays()
         registerCarBridge()
         startNavigationAndCarFeed()
+        startObdOdometerAutoSync()
+        startObdErrorAutoTracking()
     }
 
     fun reloadPassiveOverlays() {
@@ -688,6 +696,94 @@ class KurveAppCoordinator private constructor(context: Context) {
 
     private fun localizedRoutingProfileLabel(profile: RoutingProfile, langCode: String): String {
         return profile.label(langCode)
+    }
+
+    private fun startObdOdometerAutoSync() {
+        scope.launch(Dispatchers.IO) {
+            var lastSyncedBikeId: String? = null
+            var lastSyncedOdoKm: Double? = null
+            var lastSyncedAtMs = 0L
+            var lastLoggedBikeId: String? = null
+
+            bleTelemetryManager.snapshot
+                .mapNotNull { it.obd2?.odometerKm }
+                .distinctUntilChanged()
+                .collect { obdKm ->
+                    val bike = repository.getActiveMotorcycle() ?: return@collect
+                    val nowMs = System.currentTimeMillis()
+                    val previousKm = bike.totalOdometerKm
+                    if (ObdOdometerSyncPolicy.shouldSyncToBike(
+                            obdOdometerKm = obdKm,
+                            currentBikeOdometerKm = previousKm,
+                            lastSyncedBikeId = lastSyncedBikeId,
+                            bikeId = bike.id,
+                            lastSyncedOdoKm = lastSyncedOdoKm,
+                            lastSyncedAtMs = lastSyncedAtMs,
+                            nowMs = nowMs
+                        )
+                    ) {
+                        repository.updateOdometerManualOffset(
+                            motorcycleId = bike.id,
+                            userTargetOdometerKm = obdKm,
+                            baseOdometerKm = bike.baseOdometerKm,
+                            accumulatedTrackedKm = bike.accumulatedTrackedKm
+                        )
+                        if (ObdOdometerSyncPolicy.shouldLogActivity(
+                                previousBikeOdometerKm = previousKm,
+                                newOdometerKm = obdKm,
+                                lastLoggedBikeId = lastLoggedBikeId,
+                                bikeId = bike.id
+                            )
+                        ) {
+                            repository.logActivity(
+                                motorcycleId = bike.id,
+                                category = "SYSTEM",
+                                title = "OBD-II Odometer Sync",
+                                details = String.format(
+                                    Locale.US,
+                                    "Synced odometer %.1f km -> %.1f km (PID 01A6)",
+                                    previousKm,
+                                    obdKm
+                                )
+                            )
+                            lastLoggedBikeId = bike.id
+                        }
+                        lastSyncedBikeId = bike.id
+                        lastSyncedOdoKm = obdKm
+                        lastSyncedAtMs = nowMs
+                        DriveSyncScheduler.syncNow(appContext)
+                    }
+                }
+        }
+    }
+
+    private fun startObdErrorAutoTracking() {
+        scope.launch(Dispatchers.IO) {
+            bleTelemetryManager.snapshot
+                .mapNotNull { it.obd2 }
+                .collect { obd ->
+                    val bike = repository.getActiveMotorcycle() ?: return@collect
+                    val live = liveTelemetryState.value
+                    val errors = obdErrorTracker.evaluate(
+                        bikeId = bike.id,
+                        bikeOdometerKm = bike.totalOdometerKm,
+                        obd = obd,
+                        liveLat = live.latitude,
+                        liveLon = live.longitude
+                    )
+                    if (errors.isEmpty()) return@collect
+                    errors.forEach { err ->
+                        repository.logActivity(
+                            motorcycleId = bike.id,
+                            category = "OBD",
+                            title = err.title,
+                            details = err.details,
+                            iconKey = err.iconKey
+                        )
+                    }
+                    DriveSyncScheduler.syncNow(appContext)
+                }
+        }
     }
 
     private fun startNavigationAndCarFeed() {

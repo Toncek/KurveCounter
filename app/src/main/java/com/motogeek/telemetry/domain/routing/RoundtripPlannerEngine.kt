@@ -7,11 +7,14 @@ import com.motogeek.telemetry.domain.poi.PoiResultItem
 import com.motogeek.telemetry.ui.theme.AppLang
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -173,8 +176,8 @@ class RoundtripPlannerEngine(
     /**
      * Generates up to [maxOptions] distinct scenic roundtrips starting and ending at
      * `([startLat], [startLon])` for [targetDistanceKm] (clamped to 20–600 km), or anchored on
-     * [mainDestination] when provided, enforcing <= 20% outbound/return overlap and injecting
-     * 90-min / 100-km fatigue stops and "Why This Route" highlights.
+     * [mainDestination] when provided, enforcing >= 50% unique roads and streaming options
+     * progressively via [onPartialOptions] as each finishes.
      */
     suspend fun generateRoundtrips(
         startLat: Double,
@@ -187,7 +190,8 @@ class RoundtripPlannerEngine(
         maxOptions: Int = 3,
         mainDestination: RouteWaypoint? = null,
         targetDurationHours: Double? = null,
-        endGoal: RoundtripEndGoal = RoundtripEndGoal.LOOP_TO_START
+        endGoal: RoundtripEndGoal = RoundtripEndGoal.LOOP_TO_START,
+        onPartialOptions: (suspend (List<RoundtripOption>) -> Unit)? = null
     ): Result<List<RoundtripOption>> = withContext(Dispatchers.Default) {
         if (!isValidCoord(startLat, startLon)) {
             return@withContext Result.failure(IllegalArgumentException("Invalid start coordinates"))
@@ -225,7 +229,8 @@ class RoundtripPlannerEngine(
                 maxOptions = safeMax,
                 mainDestination = mainDestination,
                 borderDetector = borderDetector,
-                allowedCountryCodes = allowedCountryCodes
+                allowedCountryCodes = allowedCountryCodes,
+                onPartialOptions = onPartialOptions
             )
         }
 
@@ -240,90 +245,113 @@ class RoundtripPlannerEngine(
                 shuffleSeed = shuffleSeed,
                 maxOptions = safeMax,
                 borderDetector = borderDetector,
-                allowedCountryCodes = allowedCountryCodes
+                allowedCountryCodes = allowedCountryCodes,
+                onPartialOptions = onPartialOptions
             )
         }
 
-        val harvestRadiusM = (clampedTargetKm * 380).coerceIn(12_000, 120_000)
-        val scenicCandidates = harvestScenicPois(
-            centerLat = startLat,
-            centerLon = startLon,
-            radiusMeters = harvestRadiusM
+        val bearings = buildCompassBearings(direction, shuffleSeed, safeMax + 2)
+        val comparator = pureLoopComparator(
+            targetKm = clampedTargetKm,
+            style = style,
+            avoidBorders = avoidBorders
         )
 
-        val bearings = buildCompassBearings(direction, shuffleSeed, safeMax)
-
-        val attempts = coroutineScope {
-            bearings.mapIndexed { idx, bearingDeg ->
-                async {
-                    generateSingleLoopOption(
-                        startLat = startLat,
-                        startLon = startLon,
-                        targetKm = clampedTargetKm,
-                        style = style,
-                        bearingDeg = bearingDeg,
-                        optionIndex = idx,
-                        scenicCandidates = scenicCandidates,
-                        borderDetector = borderDetector,
-                        allowedCountryCodes = allowedCountryCodes,
-                        avoidBorders = avoidBorders
-                    )
-                }
-            }.awaitAll()
+        collectProgressiveOptions(
+            items = bearings,
+            maxOptions = safeMax,
+            comparator = comparator,
+            onPartialOptions = onPartialOptions,
+            emptyErrorMessage = "Failed to generate roundtrip routes"
+        ) { idx, bearingDeg ->
+            generateSingleLoopOption(
+                startLat = startLat,
+                startLon = startLon,
+                targetKm = clampedTargetKm,
+                style = style,
+                bearingDeg = bearingDeg,
+                optionIndex = idx,
+                scenicCandidates = emptyList(),
+                borderDetector = borderDetector,
+                allowedCountryCodes = allowedCountryCodes,
+                avoidBorders = avoidBorders
+            )
         }
+    }
 
-        val successes = mutableListOf<RoundtripOption>()
+    private fun pureLoopComparator(
+        targetKm: Int,
+        style: RoundtripStyle,
+        avoidBorders: Boolean
+    ): Comparator<RoundtripOption> = compareBy<RoundtripOption> { option ->
+        if (avoidBorders && option.route.borderAnalysis?.crossesBorder == true) 1 else 0
+    }.thenBy { option ->
+        val actualKm = option.route.distanceMeters / 1000.0
+        if (isWithinDistanceTolerance(actualKm, targetKm)) 0 else 1
+    }.thenByDescending { option ->
+        val overlap = option.plannedRoute?.overlapPercentage ?: 100.0
+        (100.0 - overlap).coerceIn(0.0, 100.0)
+    }.thenBy { option ->
+        val actualKm = option.route.distanceMeters / 1000.0
+        abs(actualKm - targetKm) / targetKm.toDouble().coerceAtLeast(1.0)
+    }.let { base ->
+        if (style == RoundtripStyle.ENDURO) {
+            base.thenByDescending { option -> offroadSortScore(option.route) }
+        } else {
+            base
+        }
+    }
+
+    private suspend fun <T> collectProgressiveOptions(
+        items: List<T>,
+        maxOptions: Int,
+        comparator: Comparator<RoundtripOption>,
+        onPartialOptions: (suspend (List<RoundtripOption>) -> Unit)?,
+        emptyErrorMessage: String,
+        produce: suspend (index: Int, item: T) -> Result<RoundtripOption>
+    ): Result<List<RoundtripOption>> = coroutineScope {
+        val mutex = Mutex()
+        val emitted = mutableListOf<RoundtripOption>()
         var lastError: Throwable? = null
-        for (res in attempts) {
-            if (res.isSuccess) {
-                successes.add(res.getOrThrow())
-            } else if (lastError == null) {
-                lastError = res.exceptionOrNull()
-            }
-        }
+        lateinit var jobs: List<Job>
 
-        if (successes.isEmpty()) {
-            return@withContext Result.failure(
-                lastError ?: IllegalStateException("Failed to generate roundtrip routes")
-            )
-        }
-
-        val sorted = successes.sortedWith(
-            compareBy<RoundtripOption> { option ->
-                if (avoidBorders && option.route.borderAnalysis?.crossesBorder == true) 1 else 0
-            }.thenBy { option ->
-                val actualKm = option.route.distanceMeters / 1000.0
-                if (isWithinDistanceTolerance(actualKm, clampedTargetKm)) 0 else 1
-            }.thenBy { option ->
-                val overlap = option.plannedRoute?.overlapPercentage ?: 0.0
-                if (LoopOverlapAnalyzer.exceedsOverlapLimit(overlap)) 1 else 0
-            }.let { base ->
-                if (style == RoundtripStyle.ENDURO) {
-                    base.thenByDescending { option -> offroadSortScore(option.route) }
-                } else {
-                    base
+        jobs = items.mapIndexed { idx, item ->
+            launch(start = CoroutineStart.LAZY) {
+                val res = produce(idx, item)
+                var reachedTarget = false
+                mutex.withLock {
+                    if (res.isSuccess) {
+                        val candidate = res.getOrThrow()
+                        if (emitted.size < maxOptions &&
+                            emitted.none { existing ->
+                                RoutePlannerEngine.isNearDuplicateRoute(existing.route, candidate.route)
+                            }
+                        ) {
+                            emitted.add(candidate)
+                            emitted.sortWith(comparator)
+                            onPartialOptions?.invoke(emitted.toList())
+                            reachedTarget = emitted.size >= maxOptions
+                        }
+                    } else if (lastError == null) {
+                        lastError = res.exceptionOrNull()
+                    }
                 }
-            }.thenBy { option ->
-                val actualKm = option.route.distanceMeters / 1000.0
-                val distErr = abs(actualKm - clampedTargetKm) / clampedTargetKm.toDouble().coerceAtLeast(1.0)
-                val stopBonus = minOf(option.scenicStops.size, 3) * 0.08 +
-                    minOf(option.route.scenicPoiCount, 8) * 0.01
-                distErr - stopBonus
-            }
-        )
-
-        val distinct = mutableListOf<RoundtripOption>()
-        for (candidate in sorted) {
-            if (distinct.none { existing ->
-                    RoutePlannerEngine.isNearDuplicateRoute(existing.route, candidate.route)
+                if (reachedTarget) {
+                    val currentJob = coroutineContext[Job]
+                    jobs.forEach { other ->
+                        if (other !== currentJob) other.cancel()
+                    }
                 }
-            ) {
-                distinct.add(candidate)
-                if (distinct.size >= safeMax) break
             }
         }
+        jobs.forEach { it.start() }
+        jobs.forEach { it.join() }
 
-        Result.success(distinct)
+        if (emitted.isEmpty()) {
+            Result.failure(lastError ?: IllegalStateException(emptyErrorMessage))
+        } else {
+            Result.success(emitted.toList())
+        }
     }
 
     private suspend fun generateEndGoalTrips(
@@ -338,7 +366,8 @@ class RoundtripPlannerEngine(
         maxOptions: Int,
         mainDestination: RouteWaypoint?,
         borderDetector: BorderCrossingDetector,
-        allowedCountryCodes: Set<String>
+        allowedCountryCodes: Set<String>,
+        onPartialOptions: (suspend (List<RoundtripOption>) -> Unit)? = null
     ): Result<List<RoundtripOption>> {
         val idealAirKm = (targetKm / 1.38).coerceAtLeast(6.0)
         val harvestRadiusM = (targetKm * 850).coerceIn(15_000, 140_000)
@@ -428,66 +457,44 @@ class RoundtripPlannerEngine(
             }
         }
 
-        val attempts = coroutineScope {
-            destTargets.mapIndexed { idx, (destWp, destPoi) ->
-                async {
-                    buildSingleEndGoalOption(
-                        startLat = startLat,
-                        startLon = startLon,
-                        targetKm = targetKm,
-                        style = style,
-                        endGoal = endGoal,
-                        destWp = destWp,
-                        destPoi = destPoi,
-                        optionIndex = idx,
-                        scenicCandidates = scenicCandidates,
-                        borderDetector = borderDetector,
-                        allowedCountryCodes = allowedCountryCodes,
-                        avoidBorders = avoidBorders
-                    )
-                }
-            }.awaitAll()
-        }
-
-        val successes = mutableListOf<RoundtripOption>()
-        var lastError: Throwable? = null
-        for (res in attempts) {
-            if (res.isSuccess) successes.add(res.getOrThrow())
-            else if (lastError == null) lastError = res.exceptionOrNull()
-        }
-        if (successes.isEmpty()) {
-            return Result.failure(lastError ?: IllegalStateException("Failed to generate ${endGoal.labelEn} trips"))
-        }
-
-        val sorted = successes.sortedWith(
-            compareBy<RoundtripOption> { option ->
-                if (avoidBorders && option.route.borderAnalysis?.crossesBorder == true) 1 else 0
-            }.let { base ->
-                if (style == RoundtripStyle.ENDURO) {
-                    base.thenByDescending { option -> offroadSortScore(option.route) }
-                } else {
-                    base
-                }
-            }.thenBy { option ->
-                val actualKm = option.route.distanceMeters / 1000.0
-                val distErr = abs(actualKm - targetKm) / targetKm.toDouble().coerceAtLeast(1.0)
-                val stopBonus = minOf(option.scenicStops.size, 3) * 0.08 +
-                    minOf(option.route.scenicPoiCount, 8) * 0.01
-                distErr - stopBonus
+        val comparator = compareBy<RoundtripOption> { option ->
+            if (avoidBorders && option.route.borderAnalysis?.crossesBorder == true) 1 else 0
+        }.let { base ->
+            if (style == RoundtripStyle.ENDURO) {
+                base.thenByDescending { option -> offroadSortScore(option.route) }
+            } else {
+                base
             }
-        )
-
-        val distinct = mutableListOf<RoundtripOption>()
-        for (candidate in sorted) {
-            if (distinct.none { existing ->
-                    RoutePlannerEngine.isNearDuplicateRoute(existing.route, candidate.route)
-                }
-            ) {
-                distinct.add(candidate)
-                if (distinct.size >= maxOptions) break
-            }
+        }.thenBy { option ->
+            val actualKm = option.route.distanceMeters / 1000.0
+            val distErr = abs(actualKm - targetKm) / targetKm.toDouble().coerceAtLeast(1.0)
+            val stopBonus = minOf(option.scenicStops.size, 3) * 0.08 +
+                minOf(option.route.scenicPoiCount, 8) * 0.01
+            distErr - stopBonus
         }
-        return Result.success(distinct)
+
+        return collectProgressiveOptions(
+            items = destTargets,
+            maxOptions = maxOptions,
+            comparator = comparator,
+            onPartialOptions = onPartialOptions,
+            emptyErrorMessage = "Failed to generate ${endGoal.labelEn} trips"
+        ) { idx, (destWp, destPoi) ->
+            buildSingleEndGoalOption(
+                startLat = startLat,
+                startLon = startLon,
+                targetKm = targetKm,
+                style = style,
+                endGoal = endGoal,
+                destWp = destWp,
+                destPoi = destPoi,
+                optionIndex = idx,
+                scenicCandidates = scenicCandidates,
+                borderDetector = borderDetector,
+                allowedCountryCodes = allowedCountryCodes,
+                avoidBorders = avoidBorders
+            )
+        }
     }
 
     private suspend fun buildSingleEndGoalOption(
@@ -872,7 +879,8 @@ class RoundtripPlannerEngine(
         shuffleSeed: Int,
         maxOptions: Int,
         borderDetector: BorderCrossingDetector,
-        allowedCountryCodes: Set<String>
+        allowedCountryCodes: Set<String>,
+        onPartialOptions: (suspend (List<RoundtripOption>) -> Unit)? = null
     ): Result<List<RoundtripOption>> {
         val midLat = (startLat + mainDestination.latitude) * 0.5
         val midLon = (startLon + mainDestination.longitude) * 0.5
@@ -926,66 +934,46 @@ class RoundtripPlannerEngine(
             0.50 to -baseSide,
             0.40 to baseSide,
             0.42 to -baseSide
-        ).take(maxOptions)
+        ).take(minOf(6, maxOptions + 2))
 
-        val results = coroutineScope {
-            optionSpecs.mapIndexed { idx, (initialOffset, initialSide) ->
-                async {
-                    buildDestinationLoopOption(
-                        startWp = startWp,
-                        destWp = destWp,
-                        finishWp = finishWp,
-                        outboundRoute = outboundRoute,
-                        style = style,
-                        routeTitle = "$destName Loop #${idx + 1}",
-                        dirLabel = dirLabel,
-                        targetKm = maxOf(targetKm, ((outboundRoute.distanceMeters / 1000.0) * 2.0).roundToInt()),
-                        initialOffsetRatio = initialOffset,
-                        initialSideSign = initialSide,
-                        scenicCandidates = scenicCandidates,
-                        borderDetector = borderDetector,
-                        allowedCountryCodes = allowedCountryCodes,
-                        avoidBorders = avoidBorders
-                    )
-                }
-            }.awaitAll()
-        }
-
-        val successes = mutableListOf<RoundtripOption>()
-        var lastError: Throwable? = null
-        for (res in results) {
-            if (res.isSuccess) successes.add(res.getOrThrow())
-            else if (lastError == null) lastError = res.exceptionOrNull()
-        }
-        if (successes.isEmpty()) {
-            return Result.failure(lastError ?: IllegalStateException("Failed to build circular loop to $destName"))
-        }
-
-        val sorted = successes.sortedWith(
-            compareBy<RoundtripOption> { option ->
-                if (avoidBorders && option.route.borderAnalysis?.crossesBorder == true) 1 else 0
-            }.thenBy { option ->
-                val overlap = option.plannedRoute?.overlapPercentage ?: 100.0
-                if (LoopOverlapAnalyzer.exceedsOverlapLimit(overlap)) 1 else 0
-            }.let { base ->
-                if (style == RoundtripStyle.ENDURO) {
-                    base.thenByDescending { option -> offroadSortScore(option.route) }
-                } else {
-                    base
-                }
-            }.thenBy { option ->
-                option.plannedRoute?.overlapPercentage ?: 100.0
-            }
-        )
-
-        val distinct = mutableListOf<RoundtripOption>()
-        for (cand in sorted) {
-            if (distinct.none { RoutePlannerEngine.isNearDuplicateRoute(it.route, cand.route) }) {
-                distinct.add(cand)
-                if (distinct.size >= maxOptions) break
+        val comparator = compareBy<RoundtripOption> { option ->
+            if (avoidBorders && option.route.borderAnalysis?.crossesBorder == true) 1 else 0
+        }.thenByDescending { option ->
+            val overlap = option.plannedRoute?.overlapPercentage ?: 100.0
+            (100.0 - overlap).coerceIn(0.0, 100.0)
+        }.let { base ->
+            if (style == RoundtripStyle.ENDURO) {
+                base.thenByDescending { option -> offroadSortScore(option.route) }
+            } else {
+                base
             }
         }
-        return Result.success(distinct)
+
+        val effectiveTargetKm = maxOf(targetKm, ((outboundRoute.distanceMeters / 1000.0) * 2.0).roundToInt())
+        return collectProgressiveOptions(
+            items = optionSpecs,
+            maxOptions = maxOptions,
+            comparator = comparator,
+            onPartialOptions = onPartialOptions,
+            emptyErrorMessage = "Failed to build circular loop to $destName"
+        ) { idx, (initialOffset, initialSide) ->
+            buildDestinationLoopOption(
+                startWp = startWp,
+                destWp = destWp,
+                finishWp = finishWp,
+                outboundRoute = outboundRoute,
+                style = style,
+                routeTitle = "$destName Loop #${idx + 1}",
+                dirLabel = dirLabel,
+                targetKm = effectiveTargetKm,
+                initialOffsetRatio = initialOffset,
+                initialSideSign = initialSide,
+                scenicCandidates = scenicCandidates,
+                borderDetector = borderDetector,
+                allowedCountryCodes = allowedCountryCodes,
+                avoidBorders = avoidBorders
+            )
+        }
     }
 
     private suspend fun buildDestinationLoopOption(
@@ -1012,7 +1000,7 @@ class RoundtripPlannerEngine(
         )
 
         var bestRoute: ComputedRoute? = null
-        var bestOverlap = Double.MAX_VALUE
+        var bestUniquePct = -1.0
         var bestStops: List<PoiResultItem> = emptyList()
         var lastError: Throwable? = null
         var activeNogos: List<NogoZone> = emptyList()
@@ -1101,7 +1089,7 @@ class RoundtripPlannerEngine(
                 returnRoute = returnRes.getOrThrow(),
                 routeName = routeTitle
             )
-            val overlapPct = LoopOverlapAnalyzer.computeOutboundReturnOverlapPercent(
+            val uniquePct = LoopOverlapAnalyzer.computeUniqueRoutePercent(
                 points = combined.points,
                 splitIndex = outboundSplitIdx
             )
@@ -1110,14 +1098,14 @@ class RoundtripPlannerEngine(
             val bestCrosses = avoidBorders && bestRoute?.borderAnalysis?.crossesBorder == true
             if (bestRoute == null ||
                 (!currCrosses && bestCrosses) ||
-                (currCrosses == bestCrosses && overlapPct < bestOverlap)
+                (currCrosses == bestCrosses && uniquePct > bestUniquePct)
             ) {
                 bestRoute = combined
-                bestOverlap = overlapPct
+                bestUniquePct = uniquePct
                 bestStops = pickedReturnPois
             }
 
-            if (!LoopOverlapAnalyzer.exceedsOverlapLimit(overlapPct) && !currCrosses) {
+            if (uniquePct >= LoopOverlapAnalyzer.MIN_UNIQUE_LOOP_SHARE_PCT && !currCrosses) {
                 break
             }
 
@@ -1130,6 +1118,10 @@ class RoundtripPlannerEngine(
 
         val finalRoute = bestRoute
             ?: return Result.failure(lastError ?: IllegalStateException("Failed to route return leg"))
+
+        if (!LoopOverlapAnalyzer.isGenuineUniqueLoop(finalRoute.points, outboundSplitIdx)) {
+            return Result.failure(IllegalStateException("Loop had < 50% unique road"))
+        }
 
         return Result.success(
             finalizeRoundtripOption(
@@ -1163,7 +1155,7 @@ class RoundtripPlannerEngine(
         val clockwise = (optionIndex % 2 == 0)
         val initialRadiusKm = computeTargetLoopRadiusKm(targetKm)
 
-        // Step 1: Generate a clean circular loop starting/ending at start within X +/- 50%
+        // Step 1: Generate a clean circular polygon loop starting/ending at start within X +/- 50%
         val initialWaypoints = buildCircularLoopWaypoints(
             startLat = startLat,
             startLon = startLon,
@@ -1188,7 +1180,6 @@ class RoundtripPlannerEngine(
 
         var chosenRoute = initialRes.getOrThrow()
         var chosenWaypoints = chosenRoute.waypoints.ifEmpty { initialWaypoints }
-        var activeRouteStyle = style.routeStyle
 
         val actualKm = chosenRoute.distanceMeters / 1000.0
         if (actualKm > 0.5 && (
@@ -1252,7 +1243,6 @@ class RoundtripPlannerEngine(
                 ) {
                     chosenRoute = hardRoute
                     chosenWaypoints = hardRoute.waypoints.ifEmpty { chosenWaypoints }
-                    activeRouteStyle = RoutePreviewStyle.HARD_ENDURO
                 }
             }
         }
@@ -1262,13 +1252,13 @@ class RoundtripPlannerEngine(
             anchorLat = null,
             anchorLon = null
         )
-        var overlapPct = LoopOverlapAnalyzer.computeOutboundReturnOverlapPercent(
+        var uniquePct = LoopOverlapAnalyzer.computeUniqueRoutePercent(
             points = chosenRoute.points,
             splitIndex = splitIdx
         )
 
-        // Enforce <= 20% overlap on circular loops via up to 2 perpendicular-return reroutes
-        if (LoopOverlapAnalyzer.exceedsOverlapLimit(overlapPct) && chosenRoute.points.size >= 4) {
+        // Up to 3 fast escape retries if unique road share < 50%
+        if (uniquePct < LoopOverlapAnalyzer.MIN_UNIQUE_LOOP_SHARE_PCT && chosenRoute.points.size >= 4) {
             val splitPt = chosenRoute.points[splitIdx.coerceIn(0, chosenRoute.points.lastIndex)]
             val anchorLat = splitPt.latitude
             val anchorLon = splitPt.longitude
@@ -1280,8 +1270,48 @@ class RoundtripPlannerEngine(
                 splitIndex = splitIdx,
                 protectedWaypoints = listOf(startWp, anchorWp, finishWp)
             )
-            val retryOffsets = listOf(0.42 to 1.0, 0.58 to -1.0)
-            for ((retryIdx, spec) in retryOffsets.withIndex()) {
+
+            suspend fun considerEscapeRoute(
+                reroute: ComputedRoute,
+                fallbackWaypoints: List<RouteWaypoint>,
+                rerouteAnchorLat: Double?,
+                rerouteAnchorLon: Double?
+            ): Boolean {
+                val rerouteSplit = LoopOverlapAnalyzer.findOutboundSplitIndex(
+                    points = reroute.points,
+                    anchorLat = rerouteAnchorLat,
+                    anchorLon = rerouteAnchorLon
+                )
+                val rerouteUnique = LoopOverlapAnalyzer.computeUniqueRoutePercent(
+                    points = reroute.points,
+                    splitIndex = rerouteSplit
+                )
+                val currCrosses = avoidBorders && chosenRoute.borderAnalysis?.crossesBorder == true
+                val newCrosses = avoidBorders && reroute.borderAnalysis?.crossesBorder == true
+                val currGenuine = uniquePct >= LoopOverlapAnalyzer.MIN_UNIQUE_LOOP_SHARE_PCT
+                val newGenuine = rerouteUnique >= LoopOverlapAnalyzer.MIN_UNIQUE_LOOP_SHARE_PCT
+                val currInTol = isWithinDistanceTolerance(chosenRoute.distanceMeters / 1000.0, targetKm)
+                val newInTol = isWithinDistanceTolerance(reroute.distanceMeters / 1000.0, targetKm)
+                val improved = (!newCrosses && currCrosses) ||
+                    (newCrosses == currCrosses && !currGenuine && newGenuine) ||
+                    (newCrosses == currCrosses && currGenuine == newGenuine && (!currInTol || newInTol) && rerouteUnique > uniquePct)
+                if (improved) {
+                    chosenRoute = reroute
+                    chosenWaypoints = reroute.waypoints.ifEmpty { fallbackWaypoints }
+                    splitIdx = rerouteSplit
+                    uniquePct = rerouteUnique
+                }
+                return uniquePct >= LoopOverlapAnalyzer.MIN_UNIQUE_LOOP_SHARE_PCT && !newCrosses
+            }
+
+            // (1) Perpendicular wide-return (offsetRatio = 0.55, sideSign = +1.0) with outbound midpoint nogos
+            // (2) Opposite perpendicular wide-return (offsetRatio = 0.65, sideSign = -1.0) with alternateReturnStyle
+            val perpendicularSpecs = listOf(
+                Triple(0.55, 1.0, style.routeStyle),
+                Triple(0.65, -1.0, alternateReturnStyle(style.routeStyle))
+            )
+            var escaped = false
+            for ((retryIdx, spec) in perpendicularSpecs.withIndex()) {
                 val rawVias = LoopOverlapAnalyzer.buildPerpendicularReturnViaPoints(
                     startLat = startLat,
                     startLon = startLon,
@@ -1297,175 +1327,64 @@ class RoundtripPlannerEngine(
                 val rerouteWps = listOf(startWp, anchorWp) + viaWps + listOf(finishWp)
                 val rerouteRes = routePlannerEngine.planRouteForStyle(
                     waypoints = rerouteWps,
-                    style = if (retryIdx == 0) style.routeStyle else alternateReturnStyle(style.routeStyle),
+                    style = spec.third,
                     routeName = routeName,
-                    scenicCandidates = scenicCandidates,
+                    scenicCandidates = emptyList(),
                     avoidBorders = avoidBorders
                 )
-                if (rerouteRes.isSuccess) {
-                    val reroute = rerouteRes.getOrThrow()
-                    val rerouteSplit = LoopOverlapAnalyzer.findOutboundSplitIndex(reroute.points, anchorLat, anchorLon)
-                    val rerouteOverlap = LoopOverlapAnalyzer.computeOutboundReturnOverlapPercent(reroute.points, rerouteSplit)
-                    val currCrosses = avoidBorders && chosenRoute.borderAnalysis?.crossesBorder == true
-                    val newCrosses = avoidBorders && reroute.borderAnalysis?.crossesBorder == true
-                    val currInTol = isWithinDistanceTolerance(chosenRoute.distanceMeters / 1000.0, targetKm)
-                    val newInTol = isWithinDistanceTolerance(reroute.distanceMeters / 1000.0, targetKm)
-                    if ((!newCrosses && currCrosses) ||
-                        (newCrosses == currCrosses && (!currInTol || newInTol) && rerouteOverlap < overlapPct)
-                    ) {
-                        chosenRoute = reroute
-                        chosenWaypoints = reroute.waypoints.ifEmpty { rerouteWps }
-                        splitIdx = rerouteSplit
-                        overlapPct = rerouteOverlap
-                        if (!LoopOverlapAnalyzer.exceedsOverlapLimit(overlapPct) && !newCrosses) break
-                    }
+                if (rerouteRes.isSuccess &&
+                    considerEscapeRoute(rerouteRes.getOrThrow(), rerouteWps, anchorLat, anchorLon)
+                ) {
+                    escaped = true
+                    break
                 }
             }
-        }
 
-        // Step 2: Search POIs near the routed circle & decide worthiness
-        val maxCorridorKm = (targetKm * 0.05).coerceIn(1.5, 4.5)
-        val maxDetourStops = when {
-            targetKm < 45 -> 1
-            targetKm <= 130 -> 2
-            else -> 3
-        }
-        val corridorCachedPois = harvestRouteCorridorPois(chosenRoute.points, maxCorridorKm)
-        val corridorPool = OsmFreeSearchClient.mergeAndDeduplicatePois(
-            scenicCandidates + corridorCachedPois,
-            sortByDetour = false
-        )
-        val baseRoutePoints = chosenRoute.points
-        val baseKm = chosenRoute.distanceMeters / 1000.0
-        val worthyDetours = selectWorthyRouteDetourPois(
-            routePoints = baseRoutePoints,
-            routeDistanceKm = baseKm,
-            startLat = startLat,
-            startLon = startLon,
-            candidates = corridorPool,
-            maxCorridorKm = maxCorridorKm,
-            maxStops = maxDetourStops,
-            borderDetector = borderDetector,
-            allowedCountryCodes = allowedCountryCodes,
-            avoidBorders = avoidBorders
-        )
-
-        // Step 3: Insert worthy POIs as short detours while staying within X +/- 50%
-        var chosenStops: List<PoiResultItem> = emptyList()
-        if (worthyDetours.isNotEmpty()) {
-            val currCrosses = avoidBorders && chosenRoute.borderAnalysis?.crossesBorder == true
-            val maxDetourBudgetKm = maxOf(5.0, targetKm * 0.22)
-
-            suspend fun tryApplyDetours(detours: List<Pair<PoiResultItem, Int>>): Boolean {
-                val detourWaypoints = insertDetourPoisIntoCircularWaypoints(
-                    baseWaypoints = chosenWaypoints,
-                    routePoints = baseRoutePoints,
-                    detourPoisWithIndex = detours,
-                    loopRadiusKm = computeTargetLoopRadiusKm(targetKm)
+            // (3) Shifted-bearing polygon with reversed clockwise orientation
+            if (!escaped) {
+                val shiftedBearing = (bearingDeg + (if (optionIndex % 2 == 0) 45.0 else -45.0) + 360.0) % 360.0
+                val shiftedWps = buildCircularLoopWaypoints(
+                    startLat = startLat,
+                    startLon = startLon,
+                    targetDistanceKm = targetKm,
+                    directionBearingDeg = shiftedBearing,
+                    loopRadiusKm = initialRadiusKm,
+                    clockwise = !clockwise,
+                    borderDetector = borderDetector,
+                    allowedCountryCodes = allowedCountryCodes
                 )
-                val detourRes = routePlannerEngine.planRouteForStyle(
-                    waypoints = detourWaypoints,
-                    style = activeRouteStyle,
+                val shiftedRes = routePlannerEngine.planRouteForStyle(
+                    waypoints = shiftedWps,
+                    style = style.routeStyle,
                     routeName = routeName,
-                    scenicCandidates = corridorPool,
+                    scenicCandidates = emptyList(),
                     avoidBorders = avoidBorders
                 )
-                if (detourRes.isFailure) return false
-
-                val detourRoute = detourRes.getOrThrow()
-                val detourKm = detourRoute.distanceMeters / 1000.0
-                val detourSplitIdx = LoopOverlapAnalyzer.findOutboundSplitIndex(
-                    points = detourRoute.points,
-                    anchorLat = null,
-                    anchorLon = null
-                )
-                val detourOverlapPct = LoopOverlapAnalyzer.computeOutboundReturnOverlapPercent(
-                    points = detourRoute.points,
-                    splitIndex = detourSplitIdx
-                )
-                val borderOk = !avoidBorders || detourRoute.borderAnalysis?.crossesBorder != true || currCrosses
-                val withinTol = isWithinDistanceTolerance(detourKm, targetKm)
-                val shortDetour = (detourKm - baseKm) <= maxDetourBudgetKm
-                val overlapOk = !LoopOverlapAnalyzer.exceedsOverlapLimit(detourOverlapPct)
-                if (!borderOk || !withinTol || !shortDetour || !overlapOk) return false
-
-                chosenStops = detours.map { (poi, _) ->
-                    val (distToBaseKm, _) = distanceToPolylineKm(poi.latitude, poi.longitude, baseRoutePoints)
-                    val detourMeters = if (distToBaseKm.isFinite()) (distToBaseKm * 1000.0).coerceAtLeast(0.0) else null
-                    poi.copy(
-                        detourDistanceMeters = detourMeters ?: poi.detourDistanceMeters,
-                        detourMeters = detourMeters ?: poi.detourMeters
-                    )
-                }
-                chosenRoute = detourRoute
-                chosenWaypoints = detourRoute.waypoints.ifEmpty { detourWaypoints }
-                splitIdx = detourSplitIdx
-                overlapPct = detourOverlapPct
-                return true
-            }
-
-            val appliedAll = tryApplyDetours(worthyDetours)
-            if (!appliedAll && worthyDetours.size > 1) {
-                val topDetour = worthyDetours.maxByOrNull { (poi, _) ->
-                    val (distKm, _) = distanceToPolylineKm(poi.latitude, poi.longitude, baseRoutePoints)
-                    evaluatePoiWorthiness(poi, distKm, maxCorridorKm).score
-                }
-                if (topDetour != null) {
-                    tryApplyDetours(listOf(topDetour))
+                if (shiftedRes.isSuccess) {
+                    considerEscapeRoute(shiftedRes.getOrThrow(), shiftedWps, null, null)
                 }
             }
         }
 
-        val finalScenicPool = if (chosenStops.isNotEmpty()) {
-            (chosenStops + corridorPool).distinctBy { "${it.id}_${it.latitude}_${it.longitude}" }
-        } else {
-            corridorPool
+        // Hard uniqueness gate: pure loop must have >= 50% unique road
+        if (uniquePct < LoopOverlapAnalyzer.MIN_UNIQUE_LOOP_SHARE_PCT) {
+            return Result.failure(IllegalStateException("Loop had < 50% unique road"))
         }
 
         return Result.success(
             finalizeRoundtripOption(
                 route = chosenRoute,
                 initialWaypoints = chosenWaypoints,
-                initialStops = chosenStops,
-                scenicCandidates = finalScenicPool,
+                initialStops = emptyList(),
+                scenicCandidates = emptyList(),
                 directionLabel = dirLabel,
                 targetKm = targetKm,
                 mainDestination = null,
                 outboundSplitIndex = splitIdx,
-                routeTitle = routeName
+                routeTitle = routeName,
+                includeFatigueInScenicStops = false
             )
         )
-    }
-
-    private suspend fun harvestRouteCorridorPois(
-        routePoints: List<RoutePoint>,
-        maxCorridorKm: Double
-    ): List<PoiResultItem> = withContext(Dispatchers.IO) {
-        if (routePoints.size < 2) return@withContext emptyList()
-        val sampleCount = minOf(5, routePoints.size)
-        val queryRadiusM = (maxCorridorKm * 1800.0).roundToInt().coerceIn(3_000, 25_000)
-        val categories = setOf(
-            OsmPoiCategory.VIEWPOINT,
-            OsmPoiCategory.SIGHTS,
-            OsmPoiCategory.CAFE,
-            OsmPoiCategory.RESTAURANT
-        )
-        val collected = mutableListOf<PoiResultItem>()
-        for (i in 1..sampleCount) {
-            val idx = ((i.toDouble() / (sampleCount + 1)) * routePoints.lastIndex)
-                .roundToInt()
-                .coerceIn(0, routePoints.lastIndex)
-            val pt = routePoints[idx]
-            if (!isValidCoord(pt.latitude, pt.longitude)) continue
-            collected += osmSearchClient.getCachedPoisInRadius(
-                categories = categories,
-                centerLat = pt.latitude,
-                centerLon = pt.longitude,
-                radiusMeters = queryRadiusM,
-                limit = 40
-            )
-        }
-        OsmFreeSearchClient.mergeAndDeduplicatePois(collected, sortByDetour = false)
     }
 
     private fun finalizeRoundtripOption(
@@ -1477,7 +1396,8 @@ class RoundtripPlannerEngine(
         targetKm: Int,
         mainDestination: RouteWaypoint?,
         outboundSplitIndex: Int,
-        routeTitle: String
+        routeTitle: String,
+        includeFatigueInScenicStops: Boolean = true
     ): RoundtripOption {
         val totalDistKm = route.distanceMeters / 1000.0
         val ridingMin = (route.durationSeconds / 60.0).roundToInt().coerceAtLeast(1)
@@ -1490,10 +1410,11 @@ class RoundtripPlannerEngine(
                 anchorLon = mainDestination?.longitude
             )
         }
-        val overlapPct = LoopOverlapAnalyzer.computeOutboundReturnOverlapPercent(
+        val uniquePct = LoopOverlapAnalyzer.computeUniqueRoutePercent(
             points = route.points,
             splitIndex = effectiveSplit
         )
+        val overlapPct = (100.0 - uniquePct).coerceIn(0.0, 100.0)
 
         val mainDestStop = mainDestination?.let { dest ->
             val cumDist = RouteTerrainClassifier.buildCumulativeDistances(route.points)
@@ -1558,23 +1479,27 @@ class RoundtripPlannerEngine(
         )
 
         // Include snapped fatigue stops in scenicStops and waypoints for map/list consistency
-        val mergedScenicStops = (initialStops + stops.mapNotNull { stop ->
-            scenicCandidates.firstOrNull { poi ->
-                GeoUtils.distanceMeters(poi.latitude, poi.longitude, stop.lat, stop.lng) < 50.0
-            } ?: if (stop.triggerType == RouteStopTriggerType.FATIGUE_RULE) {
-                PoiResultItem(
-                    id = stop.id,
-                    name = stop.name,
-                    category = stop.category.name,
-                    address = stop.reason,
-                    latitude = stop.lat,
-                    longitude = stop.lng,
-                    source = PoiLayerSource.OSM_FREE_SEARCH
-                )
-            } else {
-                null
-            }
-        }).distinctBy { "${it.id}_${it.latitude}_${it.longitude}" }
+        val mergedScenicStops = if (includeFatigueInScenicStops) {
+            (initialStops + stops.mapNotNull { stop ->
+                scenicCandidates.firstOrNull { poi ->
+                    GeoUtils.distanceMeters(poi.latitude, poi.longitude, stop.lat, stop.lng) < 50.0
+                } ?: if (stop.triggerType == RouteStopTriggerType.FATIGUE_RULE) {
+                    PoiResultItem(
+                        id = stop.id,
+                        name = stop.name,
+                        category = stop.category.name,
+                        address = stop.reason,
+                        latitude = stop.lat,
+                        longitude = stop.lng,
+                        source = PoiLayerSource.OSM_FREE_SEARCH
+                    )
+                } else {
+                    null
+                }
+            }).distinctBy { "${it.id}_${it.latitude}_${it.longitude}" }
+        } else {
+            emptyList()
+        }
 
         val mergedWaypoints = mergeFatigueStopWaypoints(initialWaypoints, plannedStops)
 
@@ -2970,11 +2895,11 @@ class RoundtripPlannerEngine(
             val baseBearing = direction.bearingDeg
             val rawBearings = if (baseBearing == null) {
                 val seedDeg = shuffleSeed * 45.0
-                val baseCycle = listOf(0.0, 120.0, 240.0, 60.0, 180.0, 300.0)
+                val baseCycle = listOf(0.0, 120.0, 240.0, 60.0, 180.0, 300.0, 30.0, 210.0)
                 baseCycle.map { normalizeBearing(it + seedDeg) }
             } else {
                 val shift = DIRECTION_SEED_OFFSETS[Math.floorMod(shuffleSeed, DIRECTION_SEED_OFFSETS.size)]
-                val offsets = listOf(0.0, 45.0, -45.0, 25.0, -25.0, 70.0)
+                val offsets = listOf(0.0, 45.0, -45.0, 25.0, -25.0, 70.0, -70.0, 95.0)
                 offsets.map { normalizeBearing(baseBearing + it + shift) }
             }
             return rawBearings.distinct().take(maxOptions)

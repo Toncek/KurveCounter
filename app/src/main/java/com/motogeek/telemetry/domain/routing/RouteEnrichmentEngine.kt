@@ -64,7 +64,45 @@ object RouteEnrichmentEngine {
     private const val MAX_CHUNKS = 5
     private const val POLYLINE_PROGRESS_LEG_MULTIPLIER = 0.95
 
-    private val ENRICHMENT_CATEGORIES = setOf(OsmPoiCategory.VIEWPOINT, OsmPoiCategory.SIGHTS)
+    val DEFAULT_ENRICH_CATEGORIES: Set<OsmPoiCategory> = setOf(
+        OsmPoiCategory.VIEWPOINT,
+        OsmPoiCategory.SIGHTS
+    )
+
+    val ENRICHABLE_CATEGORIES: List<OsmPoiCategory> = listOf(
+        OsmPoiCategory.VIEWPOINT,
+        OsmPoiCategory.SIGHTS,
+        OsmPoiCategory.CAFE,
+        OsmPoiCategory.RESTAURANT,
+        OsmPoiCategory.FUEL,
+        OsmPoiCategory.HOTEL,
+        OsmPoiCategory.MOTO_SHOP,
+        OsmPoiCategory.PARKING
+    )
+
+    private val CAFE_TEXT_KEYWORDS = listOf(
+        "cafe", "café", "coffee", "espresso", "bakery", "tea house", "teahouse", "tearoom", "roastery"
+    )
+    private val RESTAURANT_TEXT_KEYWORDS = listOf(
+        "restaurant", "diner", "dining", "eatery", "bistro", "pizzeria", "steakhouse",
+        "food", "brasserie", "tavern", "fast_food", "fast food", "pub"
+    )
+    private val FUEL_TEXT_KEYWORDS = listOf(
+        "fuel", "petrol", "gas station", "gas_station", "diesel", "charging_station", "ev charging"
+    )
+    private val HOTEL_TEXT_KEYWORDS = listOf(
+        "hotel", "motel", "hostel", "inn", "resort", "lodging", "accommodation",
+        "guest_house", "guesthouse", "bed_and_breakfast", "campground", "campsite", "camp_site"
+    )
+    private val MOTO_SHOP_TEXT_KEYWORDS = listOf(
+        "moto", "motorcycle", "powersports", "bike shop", "bike_shop"
+    )
+    private val PARKING_TEXT_KEYWORDS = listOf(
+        "parking", "car park", "car_park"
+    )
+    private val VIEWPOINT_TEXT_KEYWORDS = listOf(
+        "viewpoint", "lookout", "overlook", "panorama", "scenic", "vista", "belvedere"
+    )
 
     private val NOTABLE_SIGHT_KEYWORDS = listOf(
         "castle", "waterfall", "monument", "palace", "temple", "shrine",
@@ -124,9 +162,10 @@ object RouteEnrichmentEngine {
         routeDistanceMeters: Double,
         routeDurationSeconds: Long,
         maxDetourMinutes: Int = DEFAULT_MAX_DETOUR_MINUTES,
-        maxResults: Int = 36
+        maxResults: Int = 36,
+        allowedCategories: Set<OsmPoiCategory> = ENRICHABLE_CATEGORIES.toSet()
     ): List<EnrichedRoutePoi> {
-        if (routePoints.size < 2 || candidates.isEmpty() || maxResults <= 0 || maxDetourMinutes < 0) {
+        if (routePoints.size < 2 || candidates.isEmpty() || maxResults <= 0 || maxDetourMinutes < 0 || allowedCategories.isEmpty()) {
             return emptyList()
         }
 
@@ -141,6 +180,9 @@ object RouteEnrichmentEngine {
             if (!poi.canPlotOnOsmMap) continue
             if (!isValidCoordinate(poi.latitude, poi.longitude)) continue
             if (poi.name.isBlank()) continue
+
+            val osmCategory = resolveCategory(poi)
+            if (osmCategory !in allowedCategories) continue
 
             val projection = projectOntoPolyline(
                 lat = poi.latitude,
@@ -162,7 +204,6 @@ object RouteEnrichmentEngine {
             } else {
                 EnrichedDetourTier.SHORT_DETOUR
             }
-            val osmCategory = resolveOsmCategory(poi)
             val enriched = EnrichedRoutePoi(
                 poi = poi,
                 alongRouteMeters = projection.alongRouteMeters,
@@ -346,12 +387,14 @@ object RouteEnrichmentEngine {
         route: ComputedRoute,
         osmFreeSearchClient: OsmFreeSearchClient,
         maxDetourMinutes: Int = DEFAULT_MAX_DETOUR_MINUTES,
+        categories: Set<OsmPoiCategory> = DEFAULT_ENRICH_CATEGORIES,
         onPartialResults: (suspend (List<EnrichedRoutePoi>) -> Unit)? = null
     ): Result<List<EnrichedRoutePoi>> = withContext(Dispatchers.IO) {
         if (route.points.size < 2) {
             return@withContext Result.success(emptyList())
         }
 
+        val effectiveCategories = categories.ifEmpty { DEFAULT_ENRICH_CATEGORIES }
         val effectiveSpeedMps = estimateEffectiveSpeedMps(route.distanceMeters, route.durationSeconds)
         val corridorMeters = computeSearchCorridorMeters(effectiveSpeedMps, maxDetourMinutes)
         val chunks = splitRouteIntoChunks(route.points, corridorMeters)
@@ -371,7 +414,8 @@ object RouteEnrichmentEngine {
                     candidates = collected,
                     routeDistanceMeters = route.distanceMeters,
                     routeDurationSeconds = route.durationSeconds,
-                    maxDetourMinutes = maxDetourMinutes
+                    maxDetourMinutes = maxDetourMinutes,
+                    allowedCategories = effectiveCategories
                 )
             }
             if (ranked.isNotEmpty()) {
@@ -380,15 +424,16 @@ object RouteEnrichmentEngine {
         }
 
         // Phase 1: Instant offline cache lookup along each chunk.
-        val cachedItems = collectCachedPoisForChunks(chunks, osmFreeSearchClient)
+        val cachedItems = collectCachedPoisForChunks(chunks, osmFreeSearchClient, effectiveCategories)
         collectAndEmit(cachedItems)
 
-        // Phase 2: Corridor search per chunk for VIEWPOINT and SIGHTS, emitting partials.
-        val categories = listOf(OsmPoiCategory.VIEWPOINT, OsmPoiCategory.SIGHTS)
+        // Phase 2: Corridor search per chunk for selected categories, emitting partials.
+        val searchCategories = ENRICHABLE_CATEGORIES.filter { it in effectiveCategories } +
+            effectiveCategories.filter { it !in ENRICHABLE_CATEGORIES }
         for (chunk in chunks) {
             val startPt = chunk.points.first()
             val maxAheadKm = (chunk.lengthKm + 2.0).coerceIn(5.0, 65.0)
-            for (category in categories) {
+            for (category in searchCategories) {
                 try {
                     val result = osmFreeSearchClient.searchAlongRouteCorridor(
                         category = category,
@@ -420,13 +465,19 @@ object RouteEnrichmentEngine {
             candidates = finalSnapshot,
             routeDistanceMeters = route.distanceMeters,
             routeDurationSeconds = route.durationSeconds,
-            maxDetourMinutes = maxDetourMinutes
+            maxDetourMinutes = maxDetourMinutes,
+            allowedCategories = effectiveCategories
         )
 
         // Phase 3: Persist all discovered valid POIs into permanent spatial cache per chunk.
         val validDiscovered = finalSnapshot
             .asSequence()
-            .filter { it.canPlotOnOsmMap && isValidCoordinate(it.latitude, it.longitude) && it.name.isNotBlank() }
+            .filter {
+                it.canPlotOnOsmMap &&
+                    isValidCoordinate(it.latitude, it.longitude) &&
+                    it.name.isNotBlank() &&
+                    resolveCategory(it) in effectiveCategories
+            }
             .distinctBy { it.id }
             .toList()
 
@@ -437,7 +488,7 @@ object RouteEnrichmentEngine {
                         val d = GeoUtils.distanceMeters(chunk.centerLat, chunk.centerLon, poi.latitude, poi.longitude)
                         d.isFinite() && d <= chunk.radiusMeters.toDouble()
                     }
-                    .groupBy { resolveOsmCategory(it) }
+                    .groupBy { resolveCategory(it) }
                 if (chunkMap.isNotEmpty()) {
                     try {
                         osmFreeSearchClient.importPoisToCache(
@@ -460,33 +511,37 @@ object RouteEnrichmentEngine {
     fun loadCachedCorridorPois(
         route: ComputedRoute,
         osmFreeSearchClient: OsmFreeSearchClient,
-        maxDetourMinutes: Int = DEFAULT_MAX_DETOUR_MINUTES
+        maxDetourMinutes: Int = DEFAULT_MAX_DETOUR_MINUTES,
+        categories: Set<OsmPoiCategory> = DEFAULT_ENRICH_CATEGORIES
     ): List<EnrichedRoutePoi> {
         if (route.points.size < 2) return emptyList()
+        val effectiveCategories = categories.ifEmpty { DEFAULT_ENRICH_CATEGORIES }
         val effectiveSpeedMps = estimateEffectiveSpeedMps(route.distanceMeters, route.durationSeconds)
         val corridorMeters = computeSearchCorridorMeters(effectiveSpeedMps, maxDetourMinutes)
         val chunks = splitRouteIntoChunks(route.points, corridorMeters)
         if (chunks.isEmpty()) return emptyList()
 
-        val cachedItems = collectCachedPoisForChunks(chunks, osmFreeSearchClient)
+        val cachedItems = collectCachedPoisForChunks(chunks, osmFreeSearchClient, effectiveCategories)
         return rankAndFilterCandidates(
             routePoints = route.points,
             candidates = cachedItems,
             routeDistanceMeters = route.distanceMeters,
             routeDurationSeconds = route.durationSeconds,
-            maxDetourMinutes = maxDetourMinutes
+            maxDetourMinutes = maxDetourMinutes,
+            allowedCategories = effectiveCategories
         )
     }
 
     private fun collectCachedPoisForChunks(
         chunks: List<RouteChunk>,
-        osmFreeSearchClient: OsmFreeSearchClient
+        osmFreeSearchClient: OsmFreeSearchClient,
+        categories: Set<OsmPoiCategory>
     ): List<PoiResultItem> {
         val collected = ArrayList<PoiResultItem>()
         for (chunk in chunks) {
             val items = runCatching {
                 osmFreeSearchClient.getCachedPoisInRadius(
-                    categories = ENRICHMENT_CATEGORIES,
+                    categories = categories,
                     centerLat = chunk.centerLat,
                     centerLon = chunk.centerLon,
                     radiusMeters = chunk.radiusMeters,
@@ -692,20 +747,36 @@ object RouteEnrichmentEngine {
         return score
     }
 
-    private fun resolveOsmCategory(
-        poi: PoiResultItem,
-        fallback: OsmPoiCategory = OsmPoiCategory.SIGHTS
-    ): OsmPoiCategory = when (MapPinCategory.resolveForPoi(poi)) {
-        MapPinCategory.VIEWPOINT -> OsmPoiCategory.VIEWPOINT
-        MapPinCategory.SIGHTS -> OsmPoiCategory.SIGHTS
-        MapPinCategory.FUEL -> OsmPoiCategory.FUEL
-        MapPinCategory.CAFE -> OsmPoiCategory.CAFE
-        MapPinCategory.RESTAURANT -> OsmPoiCategory.RESTAURANT
-        MapPinCategory.HOTEL -> OsmPoiCategory.HOTEL
-        MapPinCategory.MOTO_SHOP -> OsmPoiCategory.MOTO_SHOP
-        MapPinCategory.PARKING -> OsmPoiCategory.PARKING
-        MapPinCategory.HOSPITAL -> OsmPoiCategory.HOSPITAL
-        else -> fallback
+    fun resolveCategory(poi: PoiResultItem): OsmPoiCategory {
+        when (MapPinCategory.resolveForPoi(poi)) {
+            MapPinCategory.CAFE -> return OsmPoiCategory.CAFE
+            MapPinCategory.RESTAURANT -> return OsmPoiCategory.RESTAURANT
+            MapPinCategory.FUEL -> return OsmPoiCategory.FUEL
+            MapPinCategory.HOTEL -> return OsmPoiCategory.HOTEL
+            MapPinCategory.MOTO_SHOP -> return OsmPoiCategory.MOTO_SHOP
+            MapPinCategory.PARKING -> return OsmPoiCategory.PARKING
+            MapPinCategory.VIEWPOINT -> return OsmPoiCategory.VIEWPOINT
+            MapPinCategory.SIGHTS -> return OsmPoiCategory.SIGHTS
+            MapPinCategory.HOSPITAL -> return OsmPoiCategory.HOSPITAL
+            else -> Unit
+        }
+        return resolveCategoryFromText(poi.category)
+            ?: resolveCategoryFromText(poi.name)
+            ?: OsmPoiCategory.SIGHTS
+    }
+
+    private fun resolveCategoryFromText(raw: String?): OsmPoiCategory? {
+        val text = raw?.lowercase(Locale.ROOT)?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return when {
+            CAFE_TEXT_KEYWORDS.any { text.contains(it) } -> OsmPoiCategory.CAFE
+            FUEL_TEXT_KEYWORDS.any { text.contains(it) } -> OsmPoiCategory.FUEL
+            MOTO_SHOP_TEXT_KEYWORDS.any { text.contains(it) } -> OsmPoiCategory.MOTO_SHOP
+            PARKING_TEXT_KEYWORDS.any { text.contains(it) } -> OsmPoiCategory.PARKING
+            HOTEL_TEXT_KEYWORDS.any { text.contains(it) } -> OsmPoiCategory.HOTEL
+            RESTAURANT_TEXT_KEYWORDS.any { text.contains(it) } -> OsmPoiCategory.RESTAURANT
+            VIEWPOINT_TEXT_KEYWORDS.any { text.contains(it) } -> OsmPoiCategory.VIEWPOINT
+            else -> null
+        }
     }
 
     private fun isValidCoordinate(lat: Double, lon: Double): Boolean =

@@ -304,4 +304,81 @@ class RouteEnrichmentEngineTest {
         assertFalse(cacheFile.exists())
         assertTrue(cache.load().isEmpty())
     }
+
+    @Test
+    fun defaultEnrichCategories_containsOnlyViewpointAndSights() {
+        assertEquals(
+            setOf(OsmPoiCategory.VIEWPOINT, OsmPoiCategory.SIGHTS),
+            RouteEnrichmentEngine.DEFAULT_ENRICH_CATEGORIES
+        )
+        assertEquals(
+            listOf(
+                OsmPoiCategory.VIEWPOINT,
+                OsmPoiCategory.SIGHTS,
+                OsmPoiCategory.CAFE,
+                OsmPoiCategory.RESTAURANT,
+                OsmPoiCategory.FUEL,
+                OsmPoiCategory.HOTEL,
+                OsmPoiCategory.MOTO_SHOP,
+                OsmPoiCategory.PARKING
+            ),
+            RouteEnrichmentEngine.ENRICHABLE_CATEGORIES
+        )
+    }
+
+    @Test
+    fun rankAndFilterCandidates_classifiesAndFiltersByAllowedCategories() {
+        val route = straightEastRoute(lengthDeg = 0.4, pointCount = 5)
+        val candidates = listOf(
+            poi("vp", lat = 0.002, lon = 0.05, name = "Eagle Ridge", category = "VIEWPOINT"),
+            poi("sg", lat = 0.002, lon = 0.10, name = "Old Fort", category = "SIGHTS"),
+            poi("cf", lat = 0.002, lon = 0.15, name = "Espresso Stop", category = "Coffee / Cafe"),
+            poi("rs", lat = 0.002, lon = 0.20, name = "Rider Diner", category = "Dining"),
+            poi("fl", lat = 0.002, lon = 0.25, name = "Alpine Petrol", category = "Fuel Station"),
+            poi("ht", lat = 0.002, lon = 0.30, name = "Summit Lodge", category = "Hotel"),
+            poi("ms", lat = 0.002, lon = 0.33, name = "Moto Garage", category = "MOTO_SHOP"),
+            poi("pk", lat = 0.002, lon = 0.36, name = "Trailhead Parking", category = "PARKING"),
+            poi("un", lat = 0.002, lon = 0.38, name = "Unknown Landmark", category = "")
+        )
+
+        val allAllowed = RouteEnrichmentEngine.rankAndFilterCandidates(
+            routePoints = route,
+            candidates = candidates,
+            routeDistanceMeters = 44_528.0,
+            routeDurationSeconds = 3_206L
+        )
+        assertEquals(
+            mapOf(
+                "vp" to OsmPoiCategory.VIEWPOINT,
+                "sg" to OsmPoiCategory.SIGHTS,
+                "cf" to OsmPoiCategory.CAFE,
+                "rs" to OsmPoiCategory.RESTAURANT,
+                "fl" to OsmPoiCategory.FUEL,
+                "ht" to OsmPoiCategory.HOTEL,
+                "ms" to OsmPoiCategory.MOTO_SHOP,
+                "pk" to OsmPoiCategory.PARKING,
+                "un" to OsmPoiCategory.SIGHTS
+            ),
+            allAllowed.associate { it.poi.id to it.osmCategory }
+        )
+
+        val defaultOnly = RouteEnrichmentEngine.rankAndFilterCandidates(
+            routePoints = route,
+            candidates = candidates,
+            routeDistanceMeters = 44_528.0,
+            routeDurationSeconds = 3_206L,
+            allowedCategories = RouteEnrichmentEngine.DEFAULT_ENRICH_CATEGORIES
+        )
+        assertEquals(listOf("vp", "sg", "un"), defaultOnly.map { it.poi.id })
+
+        val cafeAndFuelOnly = RouteEnrichmentEngine.rankAndFilterCandidates(
+            routePoints = route,
+            candidates = candidates,
+            routeDistanceMeters = 44_528.0,
+            routeDurationSeconds = 3_206L,
+            allowedCategories = setOf(OsmPoiCategory.CAFE, OsmPoiCategory.FUEL)
+        )
+        assertEquals(listOf("cf", "fl"), cafeAndFuelOnly.map { it.poi.id })
+        assertEquals(listOf(OsmPoiCategory.CAFE, OsmPoiCategory.FUEL), cafeAndFuelOnly.map { it.osmCategory })
+    }
 }

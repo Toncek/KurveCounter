@@ -97,6 +97,8 @@ import com.motogeek.telemetry.launcher.FastResumeSnapshot
 import com.motogeek.telemetry.launcher.LauncherModeManager
 import com.motogeek.telemetry.launcher.MotoMediaNotificationListener
 import com.motogeek.telemetry.launcher.OemDvrBridge
+import com.motogeek.telemetry.launcher.OemNavBarBridge
+import com.motogeek.telemetry.launcher.OemNavCommand
 import com.motogeek.telemetry.launcher.OemSystemBridge
 import com.motogeek.telemetry.launcher.OemTelemetryState
 import com.motogeek.telemetry.launcher.OemTpmsPolicy
@@ -330,9 +332,32 @@ private fun MotoDvrCockpitContent(
             ?: motoTheme.type.labelEn.uppercase(Locale.US)
     }
     var mapFirstFrameReady by remember { mutableStateOf(false) }
-    var showAppDrawer by remember { mutableStateOf(false) }
+    var appDrawerMode by remember { mutableIntStateOf(0) }
     var showClipManager by remember { mutableStateOf(false) }
     var showObdDialog by remember { mutableStateOf(false) }
+    val oemNavEvent by OemNavBarBridge.events.collectAsState()
+    LaunchedEffect(oemNavEvent?.seq) {
+        val event = oemNavEvent ?: return@LaunchedEffect
+        if (!OemNavBarBridge.consumeForCockpit(event.seq)) return@LaunchedEffect
+        when (event.command) {
+            OemNavCommand.GO_HOME -> {
+                appDrawerMode = 0
+                showClipManager = false
+                showObdDialog = false
+            }
+            OemNavCommand.TOGGLE_APP_DRAWER -> {
+                appDrawerMode = if (appDrawerMode == 2 && !event.forceOpenIfFromSubRoute) 0 else 2
+                showClipManager = false
+                showObdDialog = false
+            }
+            OemNavCommand.OPEN_APP_DRAWER -> {
+                appDrawerMode = 2
+                showClipManager = false
+                showObdDialog = false
+            }
+            OemNavCommand.CLOSE_APP_DRAWER -> appDrawerMode = 0
+        }
+    }
     val homeLayoutMode = DvrHomeLayoutPolicy.fromCode(settings.dvrHomeLayoutMode)
 
     val audioManager = remember(context) {
@@ -359,7 +384,7 @@ private fun MotoDvrCockpitContent(
         when {
             showObdDialog -> showObdDialog = false
             showClipManager -> showClipManager = false
-            showAppDrawer -> showAppDrawer = false
+            appDrawerMode != 0 -> appDrawerMode = 0
         }
     }
 
@@ -441,7 +466,7 @@ private fun MotoDvrCockpitContent(
     val mapActions = remember(onOpenNav, onFirstMapFrameRendered, onStopKurveNav, viewModel) {
         DvrMapPaneActions(
             onOpenNav = onOpenNav,
-            onOpenAppDrawer = { showAppDrawer = true },
+            onOpenAppDrawer = { appDrawerMode = 1 },
             onFirstMapFrameRendered = {
                 mapFirstFrameReady = true
                 onFirstMapFrameRendered?.invoke()
@@ -496,11 +521,12 @@ private fun MotoDvrCockpitContent(
             oemState = oemState,
             savedRoutes = savedRoutes,
             isMediaListenerConnected = isMediaListenerConnected,
-            showAppDrawer = showAppDrawer,
+            showAppDrawer = appDrawerMode != 0,
+            allAppsOnly = appDrawerMode == 2,
             showClipManager = showClipManager,
             showObdDialog = showObdDialog,
             showIntro = showIntro,
-            onDismissAppDrawer = { showAppDrawer = false },
+            onDismissAppDrawer = { appDrawerMode = 0 },
             onDismissClipManager = { showClipManager = false },
             onDismissObdDialog = { showObdDialog = false },
             onOpenClipManager = { showClipManager = true },
@@ -798,6 +824,7 @@ private fun MotoDvrCockpitDialogs(
     savedRoutes: List<PlannedRouteEntity>,
     isMediaListenerConnected: Boolean,
     showAppDrawer: Boolean,
+    allAppsOnly: Boolean,
     showClipManager: Boolean,
     showObdDialog: Boolean,
     showIntro: Boolean,
@@ -838,7 +865,8 @@ private fun MotoDvrCockpitDialogs(
                 onReplayIntro()
             },
             oemState = oemState,
-            isMediaListenerConnected = isMediaListenerConnected
+            isMediaListenerConnected = isMediaListenerConnected,
+            initialAllAppsOnly = allAppsOnly
         )
     }
     if (showClipManager) {
@@ -1335,6 +1363,7 @@ private fun MotoDvrMapPane(
                 routePoints = model.routePoints,
                 traversedRoutePointIndex = model.traversedRoutePointIndex,
                 osmPoiPins = model.osmPoiPins,
+                isPoiFilterActive = model.osmPoiPins.isNotEmpty(),
                 speedKmh = model.speedKmh,
                 cameraCommand = model.cameraCommand,
                 showAttribution = false,

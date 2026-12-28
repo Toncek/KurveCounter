@@ -75,8 +75,9 @@ class MotoGeekRepository(
         }
     }
 
-    suspend fun purgeZeroAvgSpeedRides(gpxDir: File? = null): Int {
+    suspend fun purgeZeroAvgSpeedRides(gpxDir: File? = null, excludeRideId: Long = 0L): Int {
         val rideIds = dao.getZeroAvgSpeedFinishedRideIds()
+            .filterNot { excludeRideId > 0L && it == excludeRideId }
         if (rideIds.isEmpty()) return 0
         for (rideId in rideIds) {
             deleteRideSession(rideId)

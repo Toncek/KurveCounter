@@ -1,6 +1,9 @@
 name: Build Android APK
 
 on:
+  push:
+    tags:
+      - 'v*'
   workflow_dispatch:
     inputs:
       build_type:
@@ -11,17 +14,30 @@ on:
         options:
           - debug
           - release
+      flavor:
+        description: 'Product flavor'
+        required: false
+        default: 'phone'
+        type: choice
+        options:
+          - phone
+          - dvrLauncher
       retention_days:
         description: 'Artifact retention period (days)'
         required: false
         default: '90'
         type: string
+      publish_release:
+        description: 'Publish GitHub Release (Obtainium)'
+        required: false
+        default: true
+        type: boolean
   schedule:
     # 8:10 PM Bangkok time (13:10 UTC daily) - Strategy C (Hybrid)
     - cron: '10 13 * * *'
 
 permissions:
-  contents: read
+  contents: write
   actions: write
 
 concurrency:
@@ -76,17 +92,19 @@ jobs:
               ACTIVE_ARTIFACTS=$(gh api --paginate "/repos/${GITHUB_REPOSITORY}/actions/artifacts" \
                 --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null \
                 | awk '{sum += $1} END {print sum+0}' || echo "0")
+              RELEASE_COUNT=$(gh release list --limit 1 --json tagName --jq 'length' 2>/dev/null || echo 0)
               echo "Active non-expired artifacts: ${ACTIVE_ARTIFACTS}"
+              echo "GitHub releases count (limit 1): ${RELEASE_COUNT}"
 
-              if [ "$ACTIVE_ARTIFACTS" -gt 0 ]; then
+              if [ "$ACTIVE_ARTIFACTS" -gt 0 ] && [ "$RELEASE_COUNT" -gt 0 ]; then
                 echo "should_build=false" >> "$GITHUB_OUTPUT"
                 echo "### ℹ️ Daily APK Build Skipped (8:10 PM Bangkok)" >> "$GITHUB_STEP_SUMMARY"
-                echo "No new commits detected ${CHECK_TYPE}, and ${ACTIVE_ARTIFACTS} non-expired artifact(s) remain available. Actions minutes preserved." >> "$GITHUB_STEP_SUMMARY"
+                echo "No new commits detected ${CHECK_TYPE}, and ${ACTIVE_ARTIFACTS} non-expired artifact(s) and ${RELEASE_COUNT} release(s) remain available. Actions minutes preserved." >> "$GITHUB_STEP_SUMMARY"
                 exit 0
               fi
 
               echo "### ♻️ Daily APK Rebuild Triggered (8:10 PM Bangkok)" >> "$GITHUB_STEP_SUMMARY"
-              echo "No new commits detected ${CHECK_TYPE}, but no non-expired artifacts remain. Rebuilding to keep a downloadable APK." >> "$GITHUB_STEP_SUMMARY"
+              echo "No new commits detected ${CHECK_TYPE}, but active artifacts (${ACTIVE_ARTIFACTS}) or releases (${RELEASE_COUNT}) count is 0. Rebuilding to keep a downloadable APK." >> "$GITHUB_STEP_SUMMARY"
             else
               echo "### 🚀 New Commits Detected (${CHECK_TYPE})" >> "$GITHUB_STEP_SUMMARY"
               echo '```text' >> "$GITHUB_STEP_SUMMARY"
@@ -108,6 +126,7 @@ jobs:
         if: steps.quota-guard.outputs.should_build == 'true'
         env:
           INPUT_BUILD_TYPE: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.build_type || 'debug' }}
+          INPUT_FLAVOR: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.flavor || 'phone' }}
           INPUT_RETENTION: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.retention_days || '90' }}
           RUN_NUMBER: ${{ github.run_number }}
         run: |
@@ -116,6 +135,7 @@ jobs:
             exit 1
           fi
           echo "BUILD_TYPE=$INPUT_BUILD_TYPE" >> "$GITHUB_ENV"
+          echo "FLAVOR=$INPUT_FLAVOR" >> "$GITHUB_ENV"
           echo "RETENTION_DAYS=$INPUT_RETENTION" >> "$GITHUB_ENV"
           echo "BUILD_DATE=$(date -u +'%Y%m%d')" >> "$GITHUB_ENV"
           version_name="1.0.$RUN_NUMBER"
@@ -150,21 +170,22 @@ jobs:
       - name: Build Target APK Variant
         if: steps.quota-guard.outputs.should_build == 'true'
         run: |
+          FLAVOR="${FLAVOR:-phone}"
+          FLAVOR_CAP="$(tr '[:lower:]' '[:upper:]' <<< "${FLAVOR:0:1}")${FLAVOR:1}"
           if [ "$BUILD_TYPE" = "release" ]; then
-            ./gradlew assembleRelease
-            APK_SRC=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
+            ./gradlew "assemble${FLAVOR_CAP}Release"
           else
-            ./gradlew assembleDebug
-            APK_SRC="app/build/outputs/apk/debug/app-debug.apk"
+            ./gradlew "assemble${FLAVOR_CAP}Debug"
           fi
+          APK_SRC=$(find "app/build/outputs/apk/${FLAVOR}/${BUILD_TYPE}" -maxdepth 1 -name "*.apk" ! -name "*-unsigned.apk" | head -n 1)
           if [ -z "$APK_SRC" ] || [ ! -f "$APK_SRC" ]; then
-            echo "Error: Generated APK not found at '$APK_SRC'" >&2
+            echo "Error: Generated APK not found under 'app/build/outputs/apk/${FLAVOR}/${BUILD_TYPE}'" >&2
             exit 1
           fi
-          DEST="kurvecounter-${BUILD_TYPE}-v${VERSION_NAME}-${BUILD_DATE}.apk"
+          DEST="kurvecounter-${FLAVOR}-${BUILD_TYPE}-v${VERSION_NAME}-${BUILD_DATE}.apk"
           cp "$APK_SRC" "$DEST"
           echo "ARTIFACT_PATH=$DEST" >> "$GITHUB_ENV"
-          echo "ARTIFACT_NAME=kurvecounter-${BUILD_TYPE}-v${VERSION_NAME}-${BUILD_DATE}" >> "$GITHUB_ENV"
+          echo "ARTIFACT_NAME=kurvecounter-${FLAVOR}-${BUILD_TYPE}-v${VERSION_NAME}-${BUILD_DATE}" >> "$GITHUB_ENV"
 
       - name: Upload APK Artifact
         if: steps.quota-guard.outputs.should_build == 'true'
@@ -174,6 +195,40 @@ jobs:
           path: ${{ env.ARTIFACT_PATH }}
           retention-days: ${{ fromJSON(env.RETENTION_DAYS) }}
           if-no-files-found: error
+
+      - name: Publish GitHub Release (Obtainium)
+        if: steps.quota-guard.outputs.should_build == 'true' && (github.event_name != 'workflow_dispatch' || inputs.publish_release == true)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ "$FLAVOR" = "dvrLauncher" ]; then
+            TAG="v${VERSION_NAME}-dvr"
+            RELEASE_FLAG="--prerelease"
+            TITLE="KurveCounter DVR ${TAG}"
+          else
+            if [ "${{ github.event_name }}" = "push" ] && [[ "${{ github.ref }}" == refs/tags/* ]]; then
+              TAG="${GITHUB_REF_NAME}"
+            else
+              TAG="v${VERSION_NAME}"
+            fi
+            RELEASE_FLAG="--latest"
+            TITLE="KurveCounter ${TAG}"
+          fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ARTIFACT_PATH" --clobber
+          else
+            gh release create "$TAG" "$ARTIFACT_PATH" \
+              --title "$TITLE" \
+              --notes "Automated Android APK build (${FLAVOR}/${BUILD_TYPE}, commit ${GITHUB_SHA::7})." \
+              "$RELEASE_FLAG"
+          fi
+
+          OLD_TAGS=$(gh release list --limit 100 --json tagName,createdAt --jq 'sort_by(.createdAt) | reverse | .[].tagName' | grep -E '^v1\.0\.[0-9]+$' | tail -n +6 || true)
+          for old_tag in $OLD_TAGS; do
+            [ "$old_tag" = "$TAG" ] && continue
+            gh release delete "$old_tag" --yes --cleanup-tag || true
+          done
 
       - name: Prune Older APK Artifacts (Keep Latest Successful)
         if: steps.quota-guard.outputs.should_build == 'true'
@@ -256,6 +311,7 @@ jobs:
           FILESIZE=$(ls -lh "$ARTIFACT_PATH" | awk '{print $5}')
           echo "### 🚀 KurveCounter APK Build Succeeded" >> "$GITHUB_STEP_SUMMARY"
           echo "- **Artifact Name:** \`${{ env.ARTIFACT_NAME }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Flavor:** \`${{ env.FLAVOR }}\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- **Variant:** \`${{ env.BUILD_TYPE }}\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- **Version:** \`${{ env.VERSION_NAME }}\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- **Size:** \`$FILESIZE\`" >> "$GITHUB_STEP_SUMMARY"

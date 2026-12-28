@@ -88,6 +88,9 @@ import com.motogeek.telemetry.launcher.LauncherModeManager
 import com.motogeek.telemetry.launcher.MapDayNightSchmittTrigger
 import com.motogeek.telemetry.launcher.MotoKeyAccessibilityService
 import com.motogeek.telemetry.launcher.MotoMediaNotificationListener
+import com.motogeek.telemetry.launcher.OemNavBarBridge
+import com.motogeek.telemetry.launcher.OemNavBarReceiver
+import com.motogeek.telemetry.launcher.OemNavCommand
 import com.motogeek.telemetry.launcher.OemSystemBridge
 import com.motogeek.telemetry.launcher.OemTelemetryState
 import com.motogeek.telemetry.launcher.PowerLossRecoveryManager
@@ -140,6 +143,8 @@ class MainActivity : ComponentActivity() {
     private val pendingOpenRouteState = mutableStateOf<String?>(null)
     private val isLauncherModeState = mutableStateOf(BuildConfig.IS_DVR_LAUNCHER)
     private var handlebarReceiverRegistered = false
+    private var oemNavBarReceiver: OemNavBarReceiver? = null
+    private var oemNavBarReceiverRegistered = false
     private val handlebarKeyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action != MotoKeyAccessibilityService.ACTION_HANDLEBAR_KEY) return
@@ -211,6 +216,7 @@ class MainActivity : ComponentActivity() {
         refreshLauncherModeState(intent)
         if (isLauncherModeState.value) {
             registerHandlebarKeyReceiverIfNeeded()
+            registerOemNavBarReceiverIfNeeded()
         }
         handleLaunchIntent(intent)
     }
@@ -220,6 +226,7 @@ class MainActivity : ComponentActivity() {
         refreshLauncherModeState(intent)
         if (isLauncherModeState.value) {
             registerHandlebarKeyReceiverIfNeeded()
+            registerOemNavBarReceiverIfNeeded()
         }
     }
 
@@ -242,7 +249,31 @@ class MainActivity : ComponentActivity() {
         handlebarReceiverRegistered = true
     }
 
+    private fun registerOemNavBarReceiverIfNeeded() {
+        if (oemNavBarReceiverRegistered) return
+        val receiver = OemNavBarReceiver()
+        ContextCompat.registerReceiver(
+            this,
+            receiver,
+            OemNavBarBridge.buildDynamicIntentFilter(),
+            ContextCompat.RECEIVER_EXPORTED
+        )
+        oemNavBarReceiver = receiver
+        oemNavBarReceiverRegistered = true
+    }
+
     private fun handleLaunchIntent(intent: Intent?) {
+        val extraCmdName = intent?.getStringExtra(OemNavBarBridge.EXTRA_OEM_NAV_COMMAND)
+        val oemCommand = extraCmdName?.let { name ->
+            runCatching { OemNavCommand.valueOf(name) }.getOrNull()
+        } ?: OemNavBarBridge.resolveCommand(
+            action = intent?.action,
+            categories = intent?.categories,
+            closeDialogsReason = intent?.getStringExtra(OemNavBarBridge.EXTRA_CLOSE_DIALOGS_REASON)
+        )
+        if (oemCommand != null) {
+            OemNavBarBridge.dispatch(oemCommand)
+        }
         val startBikeId = intent?.getStringExtra(EXTRA_START_RIDE_VEHICLE_ID)
         if (!startBikeId.isNullOrBlank()) {
             startRideService(startBikeId)
@@ -311,6 +342,13 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        if (oemNavBarReceiverRegistered) {
+            oemNavBarReceiver?.let { receiver ->
+                runCatching { unregisterReceiver(receiver) }
+            }
+            oemNavBarReceiverRegistered = false
+        }
+        oemNavBarReceiver = null
         helmetMediaAutoResumer?.destroy()
         helmetMediaAutoResumer = null
         super.onDestroy()
@@ -320,6 +358,9 @@ class MainActivity : ComponentActivity() {
         installSplashScreen()
         super.onCreate(savedInstanceState)
         refreshLauncherModeState(intent)
+        if (isLauncherModeState.value) {
+            registerOemNavBarReceiverIfNeeded()
+        }
 
         val bootSnapshot: FastResumeSnapshot?
         if (BuildConfig.IS_DVR_LAUNCHER) {
@@ -376,11 +417,11 @@ class MainActivity : ComponentActivity() {
             lifecycleScope.launch(Dispatchers.IO) {
                 withTimeoutOrNull(2_500L) { firstMapFrameDeferred.await() }
 
-                startDvrBootTelemetryService(loadedSnapshot, decision, prefs)
                 val preserveId = decision.stitchRideId.takeIf {
                     decision.rideAction == BootRideAction.STITCH_EXISTING && it > 0L
                 }
                 PowerLossRecoveryManager.recoverAfterColdBoot(applicationContext, preserveRideId = preserveId)
+                startDvrBootTelemetryService(loadedSnapshot, decision, prefs)
                 viewModel.navigationController.restoreFromDatabaseIfActive()
 
                 if (decision.shouldResumeMedia) {
@@ -399,7 +440,10 @@ class MainActivity : ComponentActivity() {
                     delay(18_000L)
                     if (!TelemetryForegroundService.state.value.isRiding) {
                         runCatching {
-                            val purged = viewModel.repository.purgeZeroAvgSpeedRides(File(filesDir, "gpx"))
+                            val purged = viewModel.repository.purgeZeroAvgSpeedRides(
+                                File(filesDir, "gpx"),
+                                excludeRideId = TelemetryForegroundService.currentActiveRideId
+                            )
                             if (purged > 0) {
                                 DriveSyncScheduler.enqueue(applicationContext)
                             }
@@ -434,7 +478,10 @@ class MainActivity : ComponentActivity() {
                 delay(3_000L)
                 if (!TelemetryForegroundService.state.value.isRiding) {
                     runCatching {
-                        val purged = viewModel.repository.purgeZeroAvgSpeedRides(File(filesDir, "gpx"))
+                        val purged = viewModel.repository.purgeZeroAvgSpeedRides(
+                            File(filesDir, "gpx"),
+                            excludeRideId = TelemetryForegroundService.currentActiveRideId
+                        )
                         if (purged > 0) {
                             DriveSyncScheduler.enqueue(applicationContext)
                         }
@@ -702,6 +749,36 @@ class MainActivity : ComponentActivity() {
                                 popUpTo("home") { inclusive = true }
                                 launchSingleTop = true
                             }
+                        }
+                    }
+
+                    val oemNavEvent by OemNavBarBridge.events.collectAsState()
+                    LaunchedEffect(oemNavEvent?.seq, isLauncherMode) {
+                        if (!isLauncherMode) return@LaunchedEffect
+                        val event = oemNavEvent ?: return@LaunchedEffect
+                        when (event.command) {
+                            OemNavCommand.GO_HOME -> {
+                                if (currentRoute != null && currentRoute != "launcher_home") {
+                                    navController.navigate("launcher_home") {
+                                        popUpTo(navController.graph.findStartDestination().id)
+                                        launchSingleTop = true
+                                    }
+                                }
+                            }
+                            OemNavCommand.TOGGLE_APP_DRAWER,
+                            OemNavCommand.OPEN_APP_DRAWER -> {
+                                if (currentRoute != null && currentRoute != "launcher_home") {
+                                    navController.navigate("launcher_home") {
+                                        popUpTo(navController.graph.findStartDestination().id)
+                                        launchSingleTop = true
+                                    }
+                                    OemNavBarBridge.dispatch(
+                                        command = OemNavCommand.OPEN_APP_DRAWER,
+                                        forceOpenIfFromSubRoute = true
+                                    )
+                                }
+                            }
+                            OemNavCommand.CLOSE_APP_DRAWER -> Unit
                         }
                     }
 

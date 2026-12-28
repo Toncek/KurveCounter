@@ -268,6 +268,7 @@ object Obd2Protocol {
         var engineRuntimeSec: Int? = null
         var distanceWithMilKm: Int? = null
         var distanceSinceClearKm: Int? = null
+        var odometerKm: Double? = null
         var fuelSystemStatus: String? = null
         var o2SensorVoltageV: Double? = null
         var o2SensorStftPct: Double? = null
@@ -378,6 +379,21 @@ object Obd2Protocol {
                         hasRecognizedPid = true
                     }
                 }
+                0xA6 -> {
+                    if (bytes.size >= 6) {
+                        val raw = ((bytes[2].toLong() and 0xFF) shl 24) or
+                            ((bytes[3].toLong() and 0xFF) shl 16) or
+                            ((bytes[4].toLong() and 0xFF) shl 8) or
+                            (bytes[5].toLong() and 0xFF)
+                        if (raw > 0L && raw != 0xFFFFFFFFL) {
+                            val km = raw / 10.0
+                            if (km > 0.0 && km <= 1_000_000.0) {
+                                odometerKm = km
+                                hasRecognizedPid = true
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -399,6 +415,7 @@ object Obd2Protocol {
             engineRuntimeSec = engineRuntimeSec,
             distanceWithMilKm = distanceWithMilKm,
             distanceSinceClearKm = distanceSinceClearKm,
+            odometerKm = odometerKm,
             fuelSystemStatus = fuelSystemStatus,
             o2SensorVoltageV = o2SensorVoltageV,
             o2SensorStftPct = o2SensorStftPct,

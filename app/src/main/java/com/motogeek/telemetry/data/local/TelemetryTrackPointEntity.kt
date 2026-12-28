@@ -35,5 +35,9 @@ data class TelemetryTrackPointEntity(
     val throttlePct: Double? = null,
     val coolantTempC: Double? = null,
     val estimatedGear: String? = null,
-    val batteryVoltageV: Double? = null
+    val batteryVoltageV: Double? = null,
+    val engineLoadPct: Double? = null,
+    val intakeAirTempC: Double? = null,
+    val ecuSpeedKmh: Int? = null,
+    val headingDeg: Double? = null
 )

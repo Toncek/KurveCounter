@@ -26,9 +26,12 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.motogeek.telemetry.R
-import com.motogeek.telemetry.domain.sync.DriveSyncScheduler
+import com.motogeek.telemetry.domain.backup.GoogleAuthManager
+import com.motogeek.telemetry.domain.sync.DriveSyncManager
+import com.motogeek.telemetry.domain.sync.SyncMode
 import com.motogeek.telemetry.service.NetworkPolicyGuard
 import com.motogeek.telemetry.service.TelemetryForegroundService
+import com.motogeek.telemetry.service.TelemetryPreferences
 import com.motogeek.telemetry.worker.AutoWifiOfflineSyncScheduler
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -181,7 +184,19 @@ class DvrWifiPitStopWorker(
         DvrWifiPitStopScheduler.updateStatus { it.copy(running = true) }
         var summary = if (force) "Queued Drive & offline Wi-Fi sync" else "Queued Drive Wi-Fi sync"
         try {
-            DriveSyncScheduler.enqueue(appCtx)
+            val syncPrefs = TelemetryPreferences(appCtx)
+            val signedInEmail = GoogleAuthManager(appCtx).getSignedInAccount()?.email
+            if (!syncPrefs.fullOfflineMode &&
+                (force || syncPrefs.autoSyncGarageAndRoutes) &&
+                !signedInEmail.isNullOrBlank() &&
+                !TelemetryForegroundService.state.value.isRiding
+            ) {
+                runCatching { DriveSyncManager(appCtx).sync(signedInEmail, SyncMode.FULL_WIFI) }
+                    .onFailure { err ->
+                        if (err is CancellationException) throw err
+                        Log.w(TAG, "Full Wi-Fi Drive sync failed in DvrWifiPitStopWorker", err)
+                    }
+            }
 
             val hw = DvrHardwareGuard.readSnapshot(appCtx)
             val hwDecision = DvrHardwareGuard.evaluate(hw, force = force)

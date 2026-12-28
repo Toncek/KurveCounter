@@ -78,6 +78,10 @@ class Obd2ProtocolTest {
         // 0140: 414040000000 -> PID 0x42
         val p40 = Obd2Protocol.parseSupportedPids("414040000000", 0x40)
         assertEquals(setOf(0x42), p40)
+
+        // 01A0: 41 A0 04 00 00 00 -> PID 0xA6 (byte 0 bit 2 => 0xA0 + 6 = 0xA6)
+        val pA0 = Obd2Protocol.parseSupportedPids("41 A0 04 00 00 00", 0xA0)
+        assertEquals(setOf(0xA6), pA0)
     }
 
     @Test
@@ -365,5 +369,32 @@ class Obd2ProtocolTest {
         assertEquals(Obd2ShiftLightLevel.SHIFT, Obd2Protocol.classifyShiftLight(9499))
         assertEquals(Obd2ShiftLightLevel.REDLINE, Obd2Protocol.classifyShiftLight(9500))
         assertEquals(Obd2ShiftLightLevel.REDLINE, Obd2Protocol.classifyShiftLight(10500))
+    }
+
+    @Test
+    fun testParseMode01OdometerPidA6() {
+        // Normal 4-byte km: 0x0003A980 = 240000 -> 24000.0 km
+        val normal = Obd2Protocol.parseMode01Reading("41 A6 00 03 A9 80")
+        assertNotNull(normal)
+        assertEquals(24_000.0, normal!!.odometerKm!!, 0.001)
+
+        // Spaceless hex with high unsigned byte values (>= 0x80) in lower bytes:
+        // 0x0098967F = 9,999,999 -> 999,999.9 km (bytes[3]=0x98, bytes[4]=0x96, bytes[5]=0x7F; plus test 0x80+)
+        val highBytes = Obd2Protocol.parseMode01Reading("41A60080FFFE")
+        assertNotNull(highBytes)
+        // 0x0080FFFE = 8,454,142 -> 845,414.2 km
+        assertEquals(845_414.2, highBytes!!.odometerKm!!, 0.001)
+
+        // Boundary 1,000,000.0 km = 10,000,000 = 0x00989680
+        val maxBoundary = Obd2Protocol.parseMode01Reading("41 A6 00 98 96 80")
+        assertNotNull(maxBoundary)
+        assertEquals(1_000_000.0, maxBoundary!!.odometerKm!!, 0.001)
+
+        // Reject 0x00000000, 0xFFFFFFFF, and > 1,000,000.0 km
+        assertNull(Obd2Protocol.parseMode01Reading("41 A6 00 00 00 00"))
+        assertNull(Obd2Protocol.parseMode01Reading("41 A6 FF FF FF FF"))
+        assertNull(Obd2Protocol.parseMode01Reading("41 A6 00 98 96 81")) // 1,000,000.1 km
+        assertNull(Obd2Protocol.parseMode01Reading("41 A6 80 00 00 00")) // MSB high > 1,000,000 km
+        assertNull(Obd2Protocol.parseMode01Reading("41 A6 00 03 A9"))    // truncated < 6 bytes
     }
 }

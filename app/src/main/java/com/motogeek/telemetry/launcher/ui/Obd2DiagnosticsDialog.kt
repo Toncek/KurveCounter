@@ -30,6 +30,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -39,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -46,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.motogeek.telemetry.data.local.AppLogEntity
 import com.motogeek.telemetry.domain.ble.BleObd2Reading
 import com.motogeek.telemetry.domain.ble.BleTelemetryManager
 import com.motogeek.telemetry.domain.ble.BleTelemetrySnapshot
@@ -54,7 +57,13 @@ import com.motogeek.telemetry.domain.ble.Obd2ConnectionState
 import com.motogeek.telemetry.domain.ble.Obd2DtcCode
 import com.motogeek.telemetry.domain.ble.Obd2EngineThermalState
 import com.motogeek.telemetry.domain.ble.Obd2Protocol
+import com.motogeek.telemetry.domain.navigation.KurveAppCoordinator
 import com.motogeek.telemetry.ui.components.FittedMetricText
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -68,6 +77,7 @@ private val ObdAmber = Color(0xFFF59E0B)
 private val ObdCrimson = Color(0xFFD93025)
 private val ObdMuted = Color(0xFF9AA4B2)
 private val ObdBorder = Color(0xFF2B3442)
+private val ObdHistoryDateFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM dd, HH:mm", Locale.US)
 
 private data class ObdGaugeTileData(
     val label: String,
@@ -91,6 +101,21 @@ fun Obd2DiagnosticsDialog(
     val obd2 = bleState.obd2
     val currentRpm = obd2?.engineRpm ?: 0
     var confirmClearDtc by remember { mutableStateOf(false) }
+
+    val context = LocalContext.current
+    val coordinator = remember(context) { KurveAppCoordinator.getInstance(context) }
+    val activeBike by coordinator.repository.getActiveMotorcycleFlow().collectAsState(initial = null)
+    val obdHistoryFlow = remember(activeBike?.id) {
+        val bikeId = activeBike?.id
+        if (bikeId == null) {
+            flowOf(emptyList())
+        } else {
+            coordinator.repository.getAppLogsForMotorcycle(bikeId).map { logs ->
+                logs.filter { it.category.equals("OBD", ignoreCase = true) }.take(5)
+            }
+        }
+    }
+    val obdFaultHistory by obdHistoryFlow.collectAsState(initial = emptyList())
 
     LaunchedEffect(currentRpm) {
         if (currentRpm > 0 && confirmClearDtc) {
@@ -195,6 +220,7 @@ fun Obd2DiagnosticsDialog(
                         ObdDtcSection(
                             bleState = bleState,
                             obd2 = obd2,
+                            faultHistory = obdFaultHistory,
                             confirmClearDtc = confirmClearDtc,
                             onRequestConfirmClear = { confirmClearDtc = true },
                             onCancelConfirmClear = { confirmClearDtc = false },
@@ -494,6 +520,7 @@ private fun ObdSupportedPidsCard(supportedPids: Set<Int>) {
 private fun ObdDtcSection(
     bleState: BleTelemetrySnapshot,
     obd2: BleObd2Reading?,
+    faultHistory: List<AppLogEntity>,
     confirmClearDtc: Boolean,
     onRequestConfirmClear: () -> Unit,
     onCancelConfirmClear: () -> Unit,
@@ -643,6 +670,80 @@ private fun ObdDtcSection(
                     colors = ButtonDefaults.buttonColors(containerColor = ObdCrimson)
                 ) {
                     Text("CONFIRM CLEAR", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Black)
+                }
+            }
+        }
+
+        HorizontalDivider(color = ObdBorder, thickness = 1.dp)
+
+        ObdFaultHistoryBlock(faultHistory = faultHistory)
+    }
+}
+
+@Composable
+private fun ObdFaultHistoryBlock(faultHistory: List<AppLogEntity>) {
+    val zoneId = remember { ZoneId.systemDefault() }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = "SAVED & SYNCED FAULT HISTORY",
+            color = ObdYellow,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.ExtraBold
+        )
+        if (faultHistory.isEmpty()) {
+            Text(
+                text = "Auto-saved & synced to Garage Logs when faults appear",
+                color = ObdMuted,
+                fontSize = 11.sp
+            )
+        } else {
+            faultHistory.forEach { log ->
+                val ts = remember(log.timestampEpochMs, zoneId) {
+                    Instant.ofEpochMilli(log.timestampEpochMs)
+                        .atZone(zoneId)
+                        .format(ObdHistoryDateFormatter)
+                }
+                val titleColor = if (log.iconKey == "OBD_ERROR") ObdCrimson else ObdAmber
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(ObdTileBg)
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = log.title,
+                            color = titleColor,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = ts,
+                            color = ObdMuted,
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                    if (log.details.isNotBlank()) {
+                        Text(
+                            text = log.details,
+                            color = Color(0xFFB8C2D0),
+                            fontSize = 10.sp,
+                            lineHeight = 13.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         }
@@ -833,6 +934,11 @@ private fun buildGaugeTiles(obd2: BleObd2Reading?): List<ObdGaugeTileData> {
         ObdGaugeTileData(
             label = "RUNTIME",
             value = formatRuntimeSec(obd2?.engineRuntimeSec)
+        ),
+        ObdGaugeTileData(
+            label = "ODOMETER",
+            value = obd2?.odometerKm?.let { String.format(Locale.US, "%,.1f km", it) } ?: "--",
+            subtitle = if (obd2?.odometerKm != null) "Auto-synced to bike" else "PID 01A6"
         ),
         ObdGaugeTileData(
             label = "VIN",

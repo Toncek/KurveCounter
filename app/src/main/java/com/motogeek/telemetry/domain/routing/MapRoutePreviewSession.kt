@@ -1,5 +1,6 @@
 package com.motogeek.telemetry.domain.routing
 
+import com.motogeek.telemetry.domain.poi.OsmPoiCategory
 import com.motogeek.telemetry.domain.poi.PoiResultItem
 
 /**
@@ -19,7 +20,8 @@ data class MapRoutePreviewSession(
     val puzzleState: PuzzleState? = null,
     val loadedSavedRouteId: String? = null,
     val loadedSavedRouteNote: String = "",
-    val enrichedRoutePois: List<EnrichedRoutePoi> = emptyList()
+    val enrichedRoutePois: List<EnrichedRoutePoi> = emptyList(),
+    val enrichSelectedCategories: Set<OsmPoiCategory> = RouteEnrichmentEngine.DEFAULT_ENRICH_CATEGORIES
 ) {
     val hasOfferedRoutes: Boolean
         get() = previewRoutes.isNotEmpty()

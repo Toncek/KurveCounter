@@ -18,6 +18,7 @@ import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.google.android.gms.location.LocationServices
 import com.motogeek.telemetry.BuildConfig
+import com.motogeek.telemetry.domain.backup.GoogleAuthManager
 import com.motogeek.telemetry.domain.maps.MapLibreInitializer
 import com.motogeek.telemetry.domain.maps.MapVisualTheme
 import com.motogeek.telemetry.domain.maps.PersistentStorageManager
@@ -25,10 +26,13 @@ import com.motogeek.telemetry.domain.navigation.KurveAppCoordinator
 import com.motogeek.telemetry.domain.poi.OsmPoiCategory
 import com.motogeek.telemetry.domain.routing.BrouterSegmentManager
 import com.motogeek.telemetry.domain.routing.GeoUtils
-import com.motogeek.telemetry.domain.sync.DriveSyncScheduler
+import com.motogeek.telemetry.domain.sync.DriveSyncManager
+import com.motogeek.telemetry.domain.sync.SyncMode
 import com.motogeek.telemetry.launcher.DvrHardwareGuard
 import com.motogeek.telemetry.service.NetworkPolicyGuard
+import com.motogeek.telemetry.service.TelemetryForegroundService
 import com.motogeek.telemetry.service.TelemetryPreferences
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -197,8 +201,18 @@ class AutoWifiOfflineSyncWorker(
                 return Result.success()
             }
         }
-        // Trigger Drive sync on Wi-Fi pit-stop even if offline map caches are already current.
-        DriveSyncScheduler.enqueue(appCtx)
+        // First thing on Wi-Fi (before BRouter / offline maps / POIs): full Drive sync when signed in and not riding.
+        val email = GoogleAuthManager(appCtx).getSignedInAccount()?.email
+        if (prefs.autoSyncGarageAndRoutes &&
+            !email.isNullOrBlank() &&
+            !TelemetryForegroundService.state.value.isRiding
+        ) {
+            runCatching { DriveSyncManager(appCtx).sync(email, SyncMode.FULL_WIFI) }
+                .onFailure { err ->
+                    if (err is CancellationException) throw err
+                    Log.w(TAG, "Full Wi-Fi Drive sync failed in AutoWifiOfflineSyncWorker", err)
+                }
+        }
 
         val coordinator = KurveAppCoordinator.getInstance(appCtx)
         val (lat, lon) = resolveCurrentLocation(appCtx, coordinator, prefs) ?: return Result.success()

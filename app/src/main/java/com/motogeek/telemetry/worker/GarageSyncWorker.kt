@@ -9,6 +9,7 @@ import com.google.api.client.googleapis.extensions.android.gms.auth.UserRecovera
 import com.google.api.client.http.HttpResponseException
 import com.motogeek.telemetry.domain.backup.GoogleAuthManager
 import com.motogeek.telemetry.domain.sync.*
+import com.motogeek.telemetry.service.TelemetryForegroundService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -20,14 +21,21 @@ class GarageSyncWorker(context: Context, params: WorkerParameters) : CoroutineWo
             Log.w(TAG, "Skipping sync: missing account input")
             return Result.failure()
         }
+        if (TelemetryForegroundService.state.value.isRiding) {
+            Log.i(TAG, "Deferring Google Drive sync while ride recording is active")
+            return Result.retry()
+        }
         if (GoogleAuthManager(applicationContext).getSignedInAccount()?.email != email) {
             Log.i(TAG, "Skipping sync: signed-in account does not match worker input")
             return Result.success()
         }
-        Log.i(TAG, "Starting Google Drive sync (attempt=$runAttemptCount)")
+        val mode = inputData.getString(DriveSyncScheduler.KEY_SYNC_MODE)
+            ?.let { raw -> runCatching { SyncMode.valueOf(raw) }.getOrNull() }
+            ?: SyncMode.QUICK
+        Log.i(TAG, "Starting Google Drive sync (mode=$mode, attempt=$runAttemptCount)")
         DriveSyncScheduler.report(DriveSyncStatus(email, DriveSyncPhase.SYNCING))
         return try {
-            DriveSyncManager(applicationContext).sync(email)
+            DriveSyncManager(applicationContext).sync(email, mode)
             DriveSyncScheduler.report(DriveSyncStatus(email, DriveSyncPhase.SYNCED))
             Log.i(TAG, "Google Drive sync completed")
             Result.success()

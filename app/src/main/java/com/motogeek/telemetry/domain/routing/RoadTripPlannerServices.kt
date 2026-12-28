@@ -15,6 +15,8 @@ import kotlin.math.roundToInt
 object LoopOverlapAnalyzer {
     const val MAX_ALLOWED_OVERLAP_PCT = 20.0
     const val START_FINISH_EXCLUSION_METERS = 5_000.0
+    const val MIN_UNIQUE_LOOP_SHARE_PCT = 50.0
+    const val UNIQUE_LOOP_EXCLUSION_METERS = 400.0
     private const val MIN_NOGO_RADIUS_METERS = 250.0
     private const val MAX_NOGO_RADIUS_METERS = 2_500.0
     private const val PROTECTED_WAYPOINT_CLEARANCE_METERS = 600.0
@@ -61,25 +63,73 @@ object LoopOverlapAnalyzer {
         exclusionMeters: Double = START_FINISH_EXCLUSION_METERS,
         proximityThresholdMeters: Double = 120.0
     ): Double {
-        if (points.size < 4) return 0.0
+        val slices = sliceOutboundAndReturn(points, splitIndex, exclusionMeters) ?: return 0.0
+        val (returnLen, overlappingMeters) = measureReturnOverlapMeters(
+            outboundSlice = slices.first,
+            returnSlice = slices.second,
+            proximityThresholdMeters = proximityThresholdMeters
+        )
+        if (returnLen <= 0.0) return 0.0
+        return ((overlappingMeters / returnLen) * 100.0).coerceIn(0.0, 100.0)
+    }
+
+    /**
+     * Computes the percentage of the route consisting of unique (non-retraced) road beyond
+     * [exclusionMeters] from start/finish: `0%` for full out-and-back, `~50%` for 50/50 lollipop,
+     * `~100%` for a clean circular loop.
+     */
+    fun computeUniqueRoutePercent(
+        points: List<RoutePoint>,
+        splitIndex: Int = -1,
+        exclusionMeters: Double = UNIQUE_LOOP_EXCLUSION_METERS,
+        proximityThresholdMeters: Double = 120.0
+    ): Double {
+        val slices = sliceOutboundAndReturn(points, splitIndex, exclusionMeters) ?: return 0.0
+        val outboundLen = polylineLengthMeters(slices.first)
+        val (returnLen, overlappingMeters) = measureReturnOverlapMeters(
+            outboundSlice = slices.first,
+            returnSlice = slices.second,
+            proximityThresholdMeters = proximityThresholdMeters
+        )
+        val totalLen = outboundLen + returnLen
+        if (totalLen <= 0.0) return 0.0
+        return (((totalLen - 2.0 * overlappingMeters) / totalLen) * 100.0).coerceIn(0.0, 100.0)
+    }
+
+    fun isGenuineUniqueLoop(
+        points: List<RoutePoint>,
+        splitIndex: Int = -1,
+        minUniquePct: Double = MIN_UNIQUE_LOOP_SHARE_PCT
+    ): Boolean = computeUniqueRoutePercent(points, splitIndex) >= minUniquePct
+
+    fun exceedsOverlapLimit(overlapPct: Double): Boolean =
+        overlapPct.isFinite() && overlapPct > MAX_ALLOWED_OVERLAP_PCT
+
+    private fun sliceOutboundAndReturn(
+        points: List<RoutePoint>,
+        splitIndex: Int,
+        exclusionMeters: Double
+    ): Pair<List<RoutePoint>, List<RoutePoint>>? {
+        if (points.size < 4) return null
         val effectiveSplit = if (splitIndex in 1 until points.lastIndex) {
             splitIndex
         } else {
             findOutboundSplitIndex(points)
         }
-        if (effectiveSplit !in 1 until points.lastIndex) return 0.0
+        if (effectiveSplit !in 1 until points.lastIndex) return null
 
         val cumDist = RouteTerrainClassifier.buildCumulativeDistances(points)
         val totalDist = cumDist.lastOrNull() ?: 0.0
-        if (totalDist <= exclusionMeters * 2.0) return 0.0
+        val safeExclusion = exclusionMeters.coerceAtLeast(0.0)
+        if (totalDist <= safeExclusion * 2.0) return null
 
         val splitDist = cumDist[effectiveSplit]
-        val outboundStartDist = exclusionMeters.coerceAtLeast(0.0)
-        if (splitDist <= outboundStartDist + 50.0) return 0.0
+        val outboundStartDist = safeExclusion
+        if (splitDist <= outboundStartDist + 50.0) return null
 
         val returnStartDist = maxOf(splitDist, outboundStartDist)
-        val returnEndDist = (totalDist - exclusionMeters.coerceAtLeast(0.0)).coerceAtLeast(returnStartDist)
-        if (returnEndDist <= returnStartDist + 50.0) return 0.0
+        val returnEndDist = (totalDist - safeExclusion).coerceAtLeast(returnStartDist)
+        if (returnEndDist <= returnStartDist + 50.0) return null
 
         val outboundSlice = slicePolylineByDistance(
             points = points.subList(0, effectiveSplit + 1),
@@ -93,8 +143,26 @@ object LoopOverlapAnalyzer {
             startDistMeters = returnStartDist,
             endDistMeters = returnEndDist
         )
-        if (outboundSlice.size < 2 || returnSlice.size < 2) return 0.0
+        if (outboundSlice.size < 2 || returnSlice.size < 2) return null
+        return outboundSlice to returnSlice
+    }
 
+    private fun polylineLengthMeters(points: List<RoutePoint>): Double {
+        var len = 0.0
+        for (i in 0 until points.lastIndex) {
+            val a = points[i]
+            val b = points[i + 1]
+            val segLen = GeoUtils.distanceMeters(a.latitude, a.longitude, b.latitude, b.longitude)
+            if (segLen.isFinite() && segLen > 0.0) len += segLen
+        }
+        return len
+    }
+
+    private fun measureReturnOverlapMeters(
+        outboundSlice: List<RoutePoint>,
+        returnSlice: List<RoutePoint>,
+        proximityThresholdMeters: Double
+    ): Pair<Double, Double> {
         var evaluatedMeters = 0.0
         var overlappingMeters = 0.0
         val maxSubStepMeters = 100.0
@@ -121,13 +189,8 @@ object LoopOverlapAnalyzer {
                 }
             }
         }
-
-        if (evaluatedMeters <= 0.0) return 0.0
-        return ((overlappingMeters / evaluatedMeters) * 100.0).coerceIn(0.0, 100.0)
+        return evaluatedMeters to overlappingMeters
     }
-
-    fun exceedsOverlapLimit(overlapPct: Double): Boolean =
-        overlapPct.isFinite() && overlapPct > MAX_ALLOWED_OVERLAP_PCT
 
     fun buildPerpendicularReturnViaPoints(
         startLat: Double,

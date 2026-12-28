@@ -8,6 +8,33 @@
         tools:ignore="ProtectedPermissions" />
 
     <application>
+        <activity
+            android:name="com.motogeek.telemetry.MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.zqc.applist" />
+
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.ALL_APPS" />
+
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <receiver
+            android:name=".launcher.OemNavBarReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.zqc.action.launcher.app.list" />
+                <action android:name="com.zqc.action.launche.applist" />
+                <action android:name="com.zqc.action.close.applist" />
+                <action android:name="com.zqc.action.return.launcher" />
+            </intent-filter>
+        </receiver>
+
         <service
             android:name="com.motogeek.telemetry.launcher.PhoneLinkTileService"
             android:exported="true"

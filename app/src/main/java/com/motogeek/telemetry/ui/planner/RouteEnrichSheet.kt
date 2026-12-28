@@ -7,6 +7,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -22,8 +24,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Landscape
 import androidx.compose.material.icons.filled.Refresh
@@ -58,6 +60,8 @@ import com.motogeek.telemetry.domain.routing.RouteEnrichmentEngine
 import com.motogeek.telemetry.domain.routing.RouteWaypoint
 import com.motogeek.telemetry.service.DistanceUnit
 import com.motogeek.telemetry.service.UnitFormatter
+import com.motogeek.telemetry.ui.components.MapPinCategory
+import com.motogeek.telemetry.ui.map.parseHexColorSafe
 import com.motogeek.telemetry.ui.theme.ApexEmeraldGreen
 import com.motogeek.telemetry.ui.theme.AppLang
 import com.motogeek.telemetry.ui.theme.LocalMotoTheme
@@ -65,12 +69,10 @@ import com.motogeek.telemetry.ui.theme.LocalMotoTheme
 private enum class EnrichPoiFilter {
     ALL,
     ON_THE_WAY,
-    SHORT_DETOUR,
-    VIEWPOINTS,
-    ATTRACTIONS
+    SHORT_DETOUR
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun RouteEnrichSheetDialog(
     enrichedPois: List<EnrichedRoutePoi>,
@@ -78,6 +80,8 @@ fun RouteEnrichSheetDialog(
     waypoints: List<RouteWaypoint>,
     distanceUnit: DistanceUnit,
     appLang: AppLang,
+    selectedCategories: Set<OsmPoiCategory> = RouteEnrichmentEngine.DEFAULT_ENRICH_CATEGORIES,
+    onToggleCategory: (OsmPoiCategory) -> Unit = {},
     onTogglePoi: (EnrichedRoutePoi) -> Unit,
     onFocusPoi: (EnrichedRoutePoi) -> Unit,
     onRefresh: () -> Unit,
@@ -92,8 +96,6 @@ fun RouteEnrichSheetDialog(
             EnrichPoiFilter.ALL -> enrichedPois
             EnrichPoiFilter.ON_THE_WAY -> enrichedPois.filter { it.tier == EnrichedDetourTier.ON_THE_WAY }
             EnrichPoiFilter.SHORT_DETOUR -> enrichedPois.filter { it.tier == EnrichedDetourTier.SHORT_DETOUR }
-            EnrichPoiFilter.VIEWPOINTS -> enrichedPois.filter { it.osmCategory == OsmPoiCategory.VIEWPOINT }
-            EnrichPoiFilter.ATTRACTIONS -> enrichedPois.filter { it.osmCategory == OsmPoiCategory.SIGHTS }
         }
     }
 
@@ -175,6 +177,77 @@ fun RouteEnrichSheetDialog(
                 }
             }
 
+            Text(
+                text = appLang.pick(
+                    "Include along route",
+                    "Zahrnúť pozdĺž trasy",
+                    "รวมจุดแวะตามเส้นทาง"
+                ),
+                color = motoTheme.textMuted,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                RouteEnrichmentEngine.ENRICHABLE_CATEGORIES.forEach { cat ->
+                    val isSelected = cat in selectedCategories
+                    val pinCat = MapPinCategory.fromOsmCategory(cat)
+                    FilterChip(
+                        selected = isSelected,
+                        onClick = { onToggleCategory(cat) },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                        leadingIcon = {
+                            Icon(
+                                imageVector = pinCat.composeIcon(),
+                                contentDescription = null,
+                                tint = if (isSelected) motoTheme.primary else motoTheme.textMuted,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        trailingIcon = if (isSelected) {
+                            {
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = null,
+                                    tint = motoTheme.primary,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                        } else {
+                            null
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = motoTheme.primary.copy(alpha = 0.22f),
+                            selectedLabelColor = motoTheme.textPrimary,
+                            selectedLeadingIconColor = motoTheme.primary,
+                            selectedTrailingIconColor = motoTheme.primary,
+                            containerColor = motoTheme.background,
+                            labelColor = motoTheme.textMuted,
+                            iconColor = motoTheme.textMuted
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = isSelected,
+                            borderColor = motoTheme.border,
+                            selectedBorderColor = motoTheme.primary
+                        ),
+                        label = {
+                            Text(
+                                text = cat.label(appLang),
+                                fontSize = 12.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1
+                            )
+                        }
+                    )
+                }
+            }
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -185,10 +258,8 @@ fun RouteEnrichSheetDialog(
                     val isSelected = activeFilter == filter
                     val label = when (filter) {
                         EnrichPoiFilter.ALL -> appLang.pick("All", "Všetky", "ทั้งหมด")
-                        EnrichPoiFilter.ON_THE_WAY -> appLang.pick("<= 5 min", "<= 5 min", "<= 5 นาที")
+                        EnrichPoiFilter.ON_THE_WAY -> appLang.pick("≤ 5 min", "≤ 5 min", "≤ 5 นาที")
                         EnrichPoiFilter.SHORT_DETOUR -> appLang.pick("5–20 min", "5–20 min", "5–20 นาที")
-                        EnrichPoiFilter.VIEWPOINTS -> appLang.pick("Viewpoints", "Vyhliadky", "จุดชมวิว")
-                        EnrichPoiFilter.ATTRACTIONS -> appLang.pick("Attractions", "Atrakcie", "สถานที่ท่องเที่ยว")
                     }
                     FilterChip(
                         selected = isSelected,
@@ -229,9 +300,9 @@ fun RouteEnrichSheetDialog(
                     )
                     Text(
                         text = appLang.pick(
-                            "Finding viewpoints & attractions along route…",
-                            "Hľadám vyhliadky a atrakcie pozdĺž trasy…",
-                            "กำลังค้นหาจุดชมวิวและสถานที่ท่องเที่ยวตามเส้นทาง…"
+                            "Finding stops along route…",
+                            "Hľadám zastávky pozdĺž trasy…",
+                            "กำลังค้นหาจุดแวะตามเส้นทาง…"
                         ),
                         color = motoTheme.secondary,
                         fontSize = 12.sp
@@ -261,9 +332,9 @@ fun RouteEnrichSheetDialog(
                         Text(
                             text = if (enrichedPois.isEmpty()) {
                                 appLang.pick(
-                                    "No viewpoints or attractions found along this corridor.",
-                                    "Pozdĺž tejto trasy sa nenašli žiadne vyhliadky ani atrakcie.",
-                                    "ไม่พบจุดชมวิวหรือสถานที่ท่องเที่ยวตามแนวเส้นทางนี้"
+                                    "No matching stops found along this corridor.",
+                                    "Pozdĺž tejto trasy sa nenašli žiadne zodpovedajúce body.",
+                                    "ไม่พบจุดแวะที่ตรงกันตามแนวเส้นทางนี้"
                                 )
                             } else {
                                 appLang.pick(
@@ -316,6 +387,7 @@ fun RouteEnrichSheetDialog(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun EnrichedPoiCard(
     item: EnrichedRoutePoi,
@@ -326,9 +398,10 @@ private fun EnrichedPoiCard(
     onToggle: () -> Unit
 ) {
     val motoTheme = LocalMotoTheme.current
-    val isViewpoint = item.osmCategory == OsmPoiCategory.VIEWPOINT
-    val catIcon = if (isViewpoint) Icons.Default.Landscape else Icons.Default.AccountBalance
-    val catTint = if (isViewpoint) motoTheme.secondary else motoTheme.primary
+    val pinCat = MapPinCategory.fromOsmCategory(item.osmCategory)
+    val catIcon = pinCat.composeIcon()
+    val catTint = parseHexColorSafe(pinCat.badgeColorHex)
+    val catLabel = pinCat.label(appLang)
 
     val distKm = item.alongRouteMeters / 1000.0
     val convertedDist = UnitFormatter.convertDistanceFromKm(distKm, distanceUnit)
@@ -396,10 +469,25 @@ private fun EnrichedPoiCard(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                FlowRow(
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    Surface(
+                        color = catTint.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, catTint.copy(alpha = 0.55f)),
+                        shape = RoundedCornerShape(6.dp)
+                    ) {
+                        Text(
+                            text = catLabel,
+                            color = catTint,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                     Text(
                         text = progressText,
                         color = motoTheme.textMuted,

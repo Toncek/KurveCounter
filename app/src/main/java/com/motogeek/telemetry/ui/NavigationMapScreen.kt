@@ -570,6 +570,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
     var loadedSavedRouteId by remember { mutableStateOf(initialPreviewSession.loadedSavedRouteId) }
     var loadedSavedRouteNote by remember { mutableStateOf(initialPreviewSession.loadedSavedRouteNote) }
     var previewEnrichedPois by remember { mutableStateOf(initialPreviewSession.enrichedRoutePois) }
+    var previewEnrichCategories by remember { mutableStateOf(initialPreviewSession.enrichSelectedCategories) }
     var isEnrichingPreview by remember { mutableStateOf(false) }
     var showEnrichPreviewSheet by remember { mutableStateOf(false) }
     var enrichPreviewJob by remember { mutableStateOf<Job?>(null) }
@@ -588,7 +589,8 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                 puzzleState = puzzleState,
                 loadedSavedRouteId = loadedSavedRouteId,
                 loadedSavedRouteNote = loadedSavedRouteNote,
-                enrichedRoutePois = previewEnrichedPois
+                enrichedRoutePois = previewEnrichedPois,
+                enrichSelectedCategories = previewEnrichCategories
             )
         )
     }
@@ -1385,6 +1387,8 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
 
         lateinit var launchedJob: Job
         launchedJob = scope.launch {
+            var hasEmittedPartial = false
+            val seenEmittedRouteIds = mutableSetOf<String>()
             try {
                 val res = viewModel.roundtripPlannerEngine.generateRoundtrips(
                     startLat = originOverride?.first ?: curLat,
@@ -1397,30 +1401,80 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                     maxOptions = 3,
                     mainDestination = mainDestination,
                     targetDurationHours = if (useDuration) clampedDurationHours.toDouble() else null,
-                    endGoal = endGoal
+                    endGoal = endGoal,
+                    onPartialOptions = onPartialOptions@{ partial ->
+                        if (roundtripJob !== launchedJob) return@onPartialOptions
+                        if (partial.isEmpty()) return@onPartialOptions
+                        withContext(Dispatchers.Main) {
+                            if (roundtripJob !== launchedJob) return@withContext
+                            if (!hasEmittedPartial) {
+                                hasEmittedPartial = true
+                                isLoadingPreviewRoutes = false
+                                loadingExtraStyleCode = "__LOADING_MORE__"
+                                clearPuzzleSession()
+                                loadedSavedRouteId = null
+                                loadedSavedRouteNote = ""
+                                val firstOpt = partial.first()
+                                seenEmittedRouteIds.addAll(partial.map { it.route.routeId })
+                                activeRoundtripOptions = partial
+                                previewRoutes = partial.map { it.route }
+                                selectedPreviewRouteId = firstOpt.route.routeId
+                                previewTargetWaypoints = firstOpt.waypoints
+                                previewTargetName = firstOpt.route.name
+                                roundtripScenicStopPois = emptyList()
+                                previewScenicCandidates = emptyList()
+                                searchResults = emptyList()
+                                followUser = false
+                                userHasManuallyMovedMap = true
+                                fitPreviewRoutesCamera(
+                                    options = partial.map { it.route },
+                                    fallbackPts = firstOpt.waypoints.map { it.latitude to it.longitude }
+                                )
+                            } else {
+                                val newOpts = partial.filter { seenEmittedRouteIds.add(it.route.routeId) }
+                                if (newOpts.isNotEmpty()) {
+                                    activeRoundtripOptions = activeRoundtripOptions + newOpts
+                                    previewRoutes = previewRoutes + newOpts.map { it.route }
+                                }
+                                if (selectedPreviewRouteId == null && activeRoundtripOptions.isNotEmpty()) {
+                                    selectedPreviewRouteId = activeRoundtripOptions.first().route.routeId
+                                }
+                            }
+                        }
+                    }
                 )
+                if (roundtripJob !== launchedJob) return@launch
                 if (res.isSuccess) {
                     val options = res.getOrThrow()
                     if (options.isNotEmpty()) {
-                        clearPuzzleSession()
-                        loadedSavedRouteId = null
-                        loadedSavedRouteNote = ""
-                        val firstOpt = options.first()
-                        activeRoundtripOptions = options
-                        previewRoutes = options.map { it.route }
-                        selectedPreviewRouteId = firstOpt.route.routeId
-                        previewTargetWaypoints = firstOpt.waypoints
-                        previewTargetName = firstOpt.route.name
-                        roundtripScenicStopPois = buildRoundtripStopPois(firstOpt, appLang)
-                        previewScenicCandidates = firstOpt.scenicStops
-                        searchResults = emptyList()
-                        followUser = false
-                        userHasManuallyMovedMap = true
-                        fitPreviewRoutesCamera(
-                            options = options.map { it.route },
-                            fallbackPts = firstOpt.waypoints.map { it.latitude to it.longitude }
-                        )
-                    } else {
+                        if (!hasEmittedPartial) {
+                            clearPuzzleSession()
+                            loadedSavedRouteId = null
+                            loadedSavedRouteNote = ""
+                            val firstOpt = options.first()
+                            seenEmittedRouteIds.addAll(options.map { it.route.routeId })
+                            activeRoundtripOptions = options
+                            previewRoutes = options.map { it.route }
+                            selectedPreviewRouteId = firstOpt.route.routeId
+                            previewTargetWaypoints = firstOpt.waypoints
+                            previewTargetName = firstOpt.route.name
+                            roundtripScenicStopPois = buildRoundtripStopPois(firstOpt, appLang)
+                            previewScenicCandidates = firstOpt.scenicStops
+                            searchResults = emptyList()
+                            followUser = false
+                            userHasManuallyMovedMap = true
+                            fitPreviewRoutesCamera(
+                                options = options.map { it.route },
+                                fallbackPts = firstOpt.waypoints.map { it.latitude to it.longitude }
+                            )
+                        } else {
+                            val newOpts = options.filter { seenEmittedRouteIds.add(it.route.routeId) }
+                            if (newOpts.isNotEmpty()) {
+                                activeRoundtripOptions = activeRoundtripOptions + newOpts
+                                previewRoutes = previewRoutes + newOpts.map { it.route }
+                            }
+                        }
+                    } else if (!hasEmittedPartial) {
                         snackbarHostState.showSnackbar(
                             appLang.pick(
                                 "No roundtrips found for this distance and direction",
@@ -1429,7 +1483,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                             )
                         )
                     }
-                } else {
+                } else if (!hasEmittedPartial) {
                     snackbarHostState.showSnackbar(
                         res.exceptionOrNull()?.message ?: appLang.pick(
                             "Could not generate roundtrips right now",
@@ -1442,6 +1496,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                 if (roundtripJob === launchedJob) {
                     isGeneratingRoundtrips = false
                     isLoadingPreviewRoutes = false
+                    loadingExtraStyleCode = null
                 }
             }
         }
@@ -1865,17 +1920,23 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
         }
     }
 
-    fun runPreviewRouteEnrichment(route: ComputedRoute) {
+    fun runPreviewRouteEnrichment(
+        route: ComputedRoute,
+        categories: Set<OsmPoiCategory> = previewEnrichCategories
+    ) {
         if (route.points.size < 2) return
         enrichPreviewJob?.cancel()
+        previewEnrichedPois = previewEnrichedPois.filter { it.osmCategory in categories }
         isEnrichingPreview = true
         showEnrichPreviewSheet = true
         enrichPreviewJob = scope.launch {
+            val myJob = coroutineContext[Job]
             try {
                 val res = RouteEnrichmentEngine.enrichRoute(
                     route = route,
                     osmFreeSearchClient = viewModel.osmFreeSearchClient,
                     maxDetourMinutes = RouteEnrichmentEngine.DEFAULT_MAX_DETOUR_MINUTES,
+                    categories = categories,
                     onPartialResults = { partial ->
                         withContext(Dispatchers.Main) {
                             previewEnrichedPois = partial
@@ -1894,12 +1955,85 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                     )
                 }
             } finally {
-                isEnrichingPreview = false
+                if (enrichPreviewJob === myJob) {
+                    isEnrichingPreview = false
+                }
             }
         }
     }
 
     fun togglePreviewEnrichedPoi(item: EnrichedRoutePoi) {
+        if (activeRoundtripOptions.isNotEmpty()) {
+            val opt = activeRoundtripOptions.firstOrNull { it.route.routeId == selectedPreviewRouteId }
+                ?: activeRoundtripOptions.firstOrNull()
+                ?: return
+            if (opt.waypoints.size < 2) return
+            val alreadyAdded = RouteEnrichmentEngine.isPoiInWaypoints(opt.waypoints, item.poi)
+            val (updatedWps, changed) = if (alreadyAdded) {
+                RouteEnrichmentEngine.removePoiFromWaypoints(opt.waypoints, item.poi)
+            } else {
+                RouteEnrichmentEngine.insertPoiOptimally(
+                    waypoints = opt.waypoints,
+                    routePoints = opt.route.points,
+                    poi = item.poi,
+                    defaultProfileCode = activeProfile.code
+                )
+            }
+            if (!changed) return
+            val targetRouteId = opt.route.routeId
+            val style = RoutePreviewStyle.fromCode(opt.route.styleCode)
+                ?: RoutePreviewStyle.entries.firstOrNull { it.profile == activeProfile }
+                ?: nearbyTripStyle.routeStyle
+            bikeTypePreviewJob?.cancel()
+            lateinit var recalcJob: Job
+            recalcJob = scope.launch {
+                if (loadingExtraStyleCode == null) {
+                    loadingExtraStyleCode = "__BIKE_TYPE_REFRESH__"
+                }
+                try {
+                    val res = viewModel.routePlannerEngine.planRouteForStyle(
+                        waypoints = updatedWps,
+                        style = style,
+                        routeName = opt.route.name,
+                        avoidBorders = settings.avoidBorderCrossings
+                    )
+                    if (bikeTypePreviewJob !== recalcJob) return@launch
+                    if (res.isSuccess) {
+                        val recalculated = res.getOrThrow().copy(routeId = targetRouteId)
+                        val updatedOpt = opt.copy(
+                            route = recalculated,
+                            waypoints = updatedWps
+                        )
+                        if (activeRoundtripOptions.any { it.route.routeId == targetRouteId }) {
+                            activeRoundtripOptions = activeRoundtripOptions.map { existing ->
+                                if (existing.route.routeId == targetRouteId) updatedOpt else existing
+                            }
+                            previewRoutes = previewRoutes.map { existing ->
+                                if (existing.routeId == targetRouteId) recalculated else existing
+                            }
+                            if (selectedPreviewRouteId == null || selectedPreviewRouteId == targetRouteId) {
+                                selectedPreviewRouteId = targetRouteId
+                                previewTargetWaypoints = updatedWps
+                            }
+                        }
+                    } else {
+                        snackbarHostState.showSnackbar(
+                            res.exceptionOrNull()?.message ?: appLang.pick(
+                                "Route calculation failed",
+                                "Výpočet trasy zlyhal",
+                                "คำนวณเส้นทางไม่สำเร็จ"
+                            )
+                        )
+                    }
+                } finally {
+                    if (bikeTypePreviewJob === recalcJob && loadingExtraStyleCode == "__BIKE_TYPE_REFRESH__") {
+                        loadingExtraStyleCode = if (roundtripJob?.isActive == true) "__LOADING_MORE__" else null
+                    }
+                }
+            }
+            bikeTypePreviewJob = recalcJob
+            return
+        }
         val route = (if (puzzleModeEnabled) puzzleState?.composedRoute else null)
             ?: selectedPreviewRoute
             ?: previewRoutes.firstOrNull()
@@ -1985,7 +2119,11 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
     }
 
     val isSearchPoiActive = activePoiCategory != null || searchResults.isNotEmpty() || osmMapPois.isNotEmpty() || isSearching
-    val isPoiFilterActive = isSearchPoiActive || activeRoundtripOptions.isNotEmpty()
+    val isPoiFilterActive = isSearchPoiActive ||
+        activeRoundtripOptions.isNotEmpty() ||
+        previewEnrichedPois.isNotEmpty() ||
+        (navState.isNavigating && (activeRouteEnrichedPois.isNotEmpty() || autoShownPois.isNotEmpty())) ||
+        (liveState.isRiding && autoShownPois.isNotEmpty())
     val previewEnrichedMapPois = remember(previewEnrichedPois) {
         previewEnrichedPois.map { it.toMapPoiResultItem() }
     }
@@ -2927,6 +3065,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                     previewTargetName = ""
                     previewScenicCandidates = emptyList()
                     previewEnrichedPois = emptyList()
+                    previewEnrichCategories = RouteEnrichmentEngine.DEFAULT_ENRICH_CATEGORIES
                     activeRoundtripOptions = emptyList()
                     roundtripScenicStopPois = emptyList()
                     viewModel.clearMapRoutePreviewSession()
@@ -4152,6 +4291,19 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
             waypoints = activeEnrichWaypoints,
             distanceUnit = settings.distanceUnit,
             appLang = appLang,
+            selectedCategories = previewEnrichCategories,
+            onToggleCategory = { cat ->
+                val next = if (cat in previewEnrichCategories) {
+                    if (previewEnrichCategories.size <= 1) previewEnrichCategories
+                    else previewEnrichCategories - cat
+                } else {
+                    previewEnrichCategories + cat
+                }
+                if (next != previewEnrichCategories) {
+                    previewEnrichCategories = next
+                    activeEnrichRoute?.let { runPreviewRouteEnrichment(it, next) }
+                }
+            },
             onTogglePoi = { item -> togglePreviewEnrichedPoi(item) },
             onFocusPoi = { item ->
                 showEnrichPreviewSheet = false
@@ -4167,7 +4319,7 @@ fun NavigationMapScreen(viewModel: MainViewModel, navController: NavController) 
                 )
             },
             onRefresh = {
-                activeEnrichRoute?.let { runPreviewRouteEnrichment(it) }
+                activeEnrichRoute?.let { runPreviewRouteEnrichment(it, previewEnrichCategories) }
             },
             onDismiss = { showEnrichPreviewSheet = false }
         )
@@ -6098,9 +6250,10 @@ private fun BoxScope.RouteOptionsPreviewCard(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     previewRoutes.forEach { option ->
-                        val roundtripStopCount = activeRoundtripOptions
+                        val matchingRoundtrip = activeRoundtripOptions
                             .firstOrNull { it.route.routeId == option.routeId }
-                            ?.scenicStops?.size ?: 0
+                        val roundtripStopCount = matchingRoundtrip?.scenicStops?.size ?: 0
+                        val roundtripOverlapPct = matchingRoundtrip?.plannedRoute?.overlapPercentage
                         RoutePreviewOptionCard(
                             option = option,
                             isSelected = option.routeId == selectedOption.routeId,
@@ -6109,6 +6262,7 @@ private fun BoxScope.RouteOptionsPreviewCard(
                             appLang = appLang,
                             overlayPalette = overlayPalette,
                             roundtripScenicStopCount = roundtripStopCount,
+                            roundtripOverlapPct = roundtripOverlapPct,
                             onSelect = { onSelectRoute(option.routeId) },
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -6122,9 +6276,10 @@ private fun BoxScope.RouteOptionsPreviewCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     previewRoutes.forEach { option ->
-                        val roundtripStopCount = activeRoundtripOptions
+                        val matchingRoundtrip = activeRoundtripOptions
                             .firstOrNull { it.route.routeId == option.routeId }
-                            ?.scenicStops?.size ?: 0
+                        val roundtripStopCount = matchingRoundtrip?.scenicStops?.size ?: 0
+                        val roundtripOverlapPct = matchingRoundtrip?.plannedRoute?.overlapPercentage
                         RoutePreviewOptionCard(
                             option = option,
                             isSelected = option.routeId == selectedOption.routeId,
@@ -6133,6 +6288,7 @@ private fun BoxScope.RouteOptionsPreviewCard(
                             appLang = appLang,
                             overlayPalette = overlayPalette,
                             roundtripScenicStopCount = roundtripStopCount,
+                            roundtripOverlapPct = roundtripOverlapPct,
                             onSelect = { onSelectRoute(option.routeId) },
                             modifier = Modifier.width(158.dp)
                         )
@@ -6231,6 +6387,7 @@ private fun RoutePreviewOptionCard(
     appLang: AppLang,
     overlayPalette: MapOverlayPalette,
     roundtripScenicStopCount: Int = 0,
+    roundtripOverlapPct: Double? = null,
     onSelect: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -6246,6 +6403,10 @@ private fun RoutePreviewOptionCard(
             breakdown.percent(RouteTerrainType.ENDURO) == 0))
     val extraDistM = option.distanceMeters - minDistM
     val isLongerScenic = option.distanceMeters > minDistM * 1.05 && extraDistM >= 500.0
+    val roundtripUniquePct = roundtripOverlapPct?.let { overlapPct ->
+        val safeOverlap = if (overlapPct.isFinite()) overlapPct else 0.0
+        (100.0 - safeOverlap).roundToInt().coerceIn(0, 100)
+    }
     val motoTheme = LocalMotoTheme.current
 
     Surface(
@@ -6299,7 +6460,7 @@ private fun RoutePreviewOptionCard(
             // Line 3: Compact highlights
             val borderAnalysis = option.borderAnalysis
             val crossesBorder = borderAnalysis?.crossesBorder == true
-            if (option.isDirectBeeline || crossesBorder || roundtripScenicStopCount > 0 || option.curveCount > 0 || option.scenicPoiCount > 0 || isStrictRoad || isLongerScenic) {
+            if (option.isDirectBeeline || crossesBorder || roundtripUniquePct != null || roundtripScenicStopCount > 0 || option.curveCount > 0 || option.scenicPoiCount > 0 || isStrictRoad || isLongerScenic) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -6311,6 +6472,16 @@ private fun RoutePreviewOptionCard(
                         RoutePreviewMicroBadge(
                             text = trRes(R.string.nav_direct_beeline_badge),
                             color = motoTheme.primary
+                        )
+                    }
+                    if (roundtripUniquePct != null) {
+                        RoutePreviewMicroBadge(
+                            text = tr(
+                                "$roundtripUniquePct% unique",
+                                "$roundtripUniquePct% unikátna",
+                                "$roundtripUniquePct% ไม่ซ้ำ"
+                            ),
+                            color = if (roundtripUniquePct >= 80) ApexEmeraldGreen else RacingAmberPrimary
                         )
                     }
                     if (roundtripScenicStopCount > 0) {

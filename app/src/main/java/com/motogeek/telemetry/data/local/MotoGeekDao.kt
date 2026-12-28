@@ -66,7 +66,7 @@ interface MotoGeekDao {
     @Query("DELETE FROM ride_sessions WHERE rideId = :rideId")
     suspend fun deleteRideSession(rideId: Long)
 
-    @Query("SELECT rideId FROM ride_sessions WHERE endTimeEpochMs IS NOT NULL AND endTimeEpochMs > 0 AND (avgSpeedKmh < 5.0 OR avgSpeedKmh != avgSpeedKmh)")
+    @Query("SELECT rideId FROM ride_sessions WHERE endTimeEpochMs IS NOT NULL AND endTimeEpochMs > 0 AND (avgSpeedKmh <= 10.0 OR avgSpeedKmh != avgSpeedKmh OR (endTimeEpochMs - startTimeEpochMs) <= 60000)")
     suspend fun getZeroAvgSpeedFinishedRideIds(): List<Long>
 
     @Query("DELETE FROM telemetry_track_points WHERE rideId = :rideId")

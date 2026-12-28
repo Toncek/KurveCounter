@@ -131,6 +131,7 @@ object GpxTelemetryCodec {
             val latG = pt.lateralG.takeIf { it.isFinite() } ?: 0.0
             val speedKmh = pt.speedKmh.takeIf { it.isFinite() } ?: 0.0
             val throttleProxy = (longG.coerceAtLeast(0.0)).takeIf { it.isFinite() } ?: 0.0
+            val brakingG = (-longG).coerceAtLeast(0.0).let { if (it == 0.0) 0.0 else it }
             val ele = pt.altitudeMeters.takeIf { it.isFinite() } ?: 0.0
 
             sb.append("      <trkpt lat=\"").append(String.format(Locale.US, "%.6f", pt.latitude))
@@ -147,6 +148,34 @@ object GpxTelemetryCodec {
             sb.append("            <kurve:lateralG>").append(String.format(Locale.US, "%.3f", latG)).append("</kurve:lateralG>\n")
             sb.append("            <kurve:speedKmh>").append(String.format(Locale.US, "%.2f", speedKmh)).append("</kurve:speedKmh>\n")
             sb.append("            <kurve:throttleProxy>").append(String.format(Locale.US, "%.3f", throttleProxy)).append("</kurve:throttleProxy>\n")
+            sb.append("            <kurve:brakingG>").append(String.format(Locale.US, "%.3f", brakingG)).append("</kurve:brakingG>\n")
+            pt.headingDeg?.takeIf { it.isFinite() }?.let {
+                sb.append("            <kurve:headingDeg>").append(String.format(Locale.US, "%.2f", it)).append("</kurve:headingDeg>\n")
+            }
+            pt.engineRpm?.let {
+                sb.append("            <kurve:engineRpm>").append(it).append("</kurve:engineRpm>\n")
+            }
+            pt.throttlePct?.takeIf { it.isFinite() }?.let {
+                sb.append("            <kurve:throttlePct>").append(String.format(Locale.US, "%.2f", it)).append("</kurve:throttlePct>\n")
+            }
+            pt.engineLoadPct?.takeIf { it.isFinite() }?.let {
+                sb.append("            <kurve:engineLoadPct>").append(String.format(Locale.US, "%.2f", it)).append("</kurve:engineLoadPct>\n")
+            }
+            pt.coolantTempC?.takeIf { it.isFinite() }?.let {
+                sb.append("            <kurve:coolantTempC>").append(String.format(Locale.US, "%.2f", it)).append("</kurve:coolantTempC>\n")
+            }
+            pt.intakeAirTempC?.takeIf { it.isFinite() }?.let {
+                sb.append("            <kurve:intakeAirTempC>").append(String.format(Locale.US, "%.2f", it)).append("</kurve:intakeAirTempC>\n")
+            }
+            pt.estimatedGear?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                sb.append("            <kurve:estimatedGear>").append(xmlEscape(it)).append("</kurve:estimatedGear>\n")
+            }
+            pt.ecuSpeedKmh?.let {
+                sb.append("            <kurve:ecuSpeedKmh>").append(it).append("</kurve:ecuSpeedKmh>\n")
+            }
+            pt.batteryVoltageV?.takeIf { it.isFinite() }?.let {
+                sb.append("            <kurve:batteryVoltageV>").append(String.format(Locale.US, "%.2f", it)).append("</kurve:batteryVoltageV>\n")
+            }
             sb.append("          </kurve:TelemetryExtension>\n")
             sb.append("        </extensions>\n")
             sb.append("      </trkpt>\n")
@@ -193,7 +222,16 @@ object GpxTelemetryCodec {
             val explicitSpeedKmh: Double?,
             val explicitLeanAngle: Double?,
             val explicitLongG: Double?,
-            val explicitLatG: Double?
+            val explicitLatG: Double?,
+            val headingDeg: Double?,
+            val engineRpm: Int?,
+            val throttlePct: Double?,
+            val engineLoadPct: Double?,
+            val coolantTempC: Double?,
+            val intakeAirTempC: Double?,
+            val estimatedGear: String?,
+            val ecuSpeedKmh: Int?,
+            val batteryVoltageV: Double?
         )
 
         val rawPoints = mutableListOf<RawPoint>()
@@ -219,10 +257,26 @@ object GpxTelemetryCodec {
             val explicitLean = leanStr?.toDoubleOrNull()?.takeIf { it.isFinite() }
 
             val longGStr = findElementValue(node, "longitudinalG")
+            val brakingG = findElementValue(node, "brakingG")?.toDoubleOrNull()?.takeIf { it.isFinite() }
             val explicitLongG = longGStr?.toDoubleOrNull()?.takeIf { it.isFinite() }
+                ?: brakingG?.let { -abs(it) }
 
             val latGStr = findElementValue(node, "lateralG")
             val explicitLatG = latGStr?.toDoubleOrNull()?.takeIf { it.isFinite() }
+
+            val headingDeg = findElementValue(node, "headingDeg")?.toDoubleOrNull()?.takeIf { it.isFinite() }
+            val engineRpm = findElementValue(node, "engineRpm")?.let { raw ->
+                raw.toIntOrNull() ?: raw.toDoubleOrNull()?.takeIf { it.isFinite() }?.roundToInt()
+            }
+            val throttlePct = findElementValue(node, "throttlePct")?.toDoubleOrNull()?.takeIf { it.isFinite() }
+            val engineLoadPct = findElementValue(node, "engineLoadPct")?.toDoubleOrNull()?.takeIf { it.isFinite() }
+            val coolantTempC = findElementValue(node, "coolantTempC")?.toDoubleOrNull()?.takeIf { it.isFinite() }
+            val intakeAirTempC = findElementValue(node, "intakeAirTempC")?.toDoubleOrNull()?.takeIf { it.isFinite() }
+            val estimatedGear = findElementValue(node, "estimatedGear")?.takeIf { it.isNotBlank() }
+            val ecuSpeedKmh = findElementValue(node, "ecuSpeedKmh")?.let { raw ->
+                raw.toIntOrNull() ?: raw.toDoubleOrNull()?.takeIf { it.isFinite() }?.roundToInt()
+            }
+            val batteryVoltageV = findElementValue(node, "batteryVoltageV")?.toDoubleOrNull()?.takeIf { it.isFinite() }
 
             if (explicitLean != null || explicitLatG != null || explicitLongG != null) {
                 detectedImuTelemetry = true
@@ -237,7 +291,16 @@ object GpxTelemetryCodec {
                     explicitSpeedKmh = explicitSpeedKmh,
                     explicitLeanAngle = explicitLean,
                     explicitLongG = explicitLongG,
-                    explicitLatG = explicitLatG
+                    explicitLatG = explicitLatG,
+                    headingDeg = headingDeg,
+                    engineRpm = engineRpm,
+                    throttlePct = throttlePct,
+                    engineLoadPct = engineLoadPct,
+                    coolantTempC = coolantTempC,
+                    intakeAirTempC = intakeAirTempC,
+                    estimatedGear = estimatedGear,
+                    ecuSpeedKmh = ecuSpeedKmh,
+                    batteryVoltageV = batteryVoltageV
                 )
             )
         }
@@ -376,7 +439,16 @@ object GpxTelemetryCodec {
                     leanAngleDeg = rawLeanAngles[i].takeIf { it.isFinite() } ?: 0.0,
                     longitudinalG = rawLongitudinalGs[i].takeIf { it.isFinite() } ?: 0.0,
                     lateralG = rawLateralGs[i].takeIf { it.isFinite() } ?: 0.0,
-                    altitudeMeters = p.ele.takeIf { it.isFinite() } ?: 0.0
+                    altitudeMeters = p.ele.takeIf { it.isFinite() } ?: 0.0,
+                    engineRpm = p.engineRpm,
+                    throttlePct = p.throttlePct,
+                    coolantTempC = p.coolantTempC,
+                    estimatedGear = p.estimatedGear,
+                    batteryVoltageV = p.batteryVoltageV,
+                    engineLoadPct = p.engineLoadPct,
+                    intakeAirTempC = p.intakeAirTempC,
+                    ecuSpeedKmh = p.ecuSpeedKmh,
+                    headingDeg = p.headingDeg
                 )
             )
         }

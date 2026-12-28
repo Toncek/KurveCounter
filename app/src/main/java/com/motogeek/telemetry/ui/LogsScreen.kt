@@ -43,6 +43,7 @@ private data class ActivityItem(
 
 private fun localizedCategoryLabel(category: String, appLang: AppLang): String = when (category.uppercase()) {
     "ALL" -> appLang.pick("ALL", "VŠETKO", "ทั้งหมด")
+    "OBD" -> "OBD"
     "RIDES" -> appLang.pick("RIDES", "JAZDY", "ทริป")
     "SERVICE" -> appLang.pick("SERVICE", "SERVIS", "ซ่อมบำรุง")
     "FUEL" -> appLang.pick("FUEL", "PALIVO", "เชื้อเพลิง")
@@ -69,7 +70,7 @@ fun LogsScreen(viewModel: MainViewModel, navController: NavController) {
     var selectedFilter by remember { mutableStateOf("ALL") }
     var searchQuery by remember { mutableStateOf("") }
     var showClearConfirmDialog by remember { mutableStateOf(false) }
-    val categories = listOf("ALL", "RIDES", "SERVICE", "FUEL", "PARTS", "SYSTEM")
+    val categories = listOf("ALL", "OBD", "RIDES", "SERVICE", "FUEL", "PARTS", "SYSTEM")
 
     val zoneId = remember { ZoneId.systemDefault() }
     val unifiedTimeline = remember(appLogs, fuelLogs, serviceLogs, partLogs, rides, currency, appLang, zoneId) {
@@ -77,6 +78,13 @@ fun LogsScreen(viewModel: MainViewModel, navController: NavController) {
 
         // 1. App Activity Logs
         appLogs.forEach { log ->
+            val isObd = log.category.equals("OBD", ignoreCase = true)
+            val icon = if (isObd) Icons.Default.Warning else Icons.Default.Info
+            val color = if (isObd) {
+                if (log.iconKey == "OBD_ERROR") Color(0xFFD93025) else Color(0xFFF59E0B)
+            } else {
+                TelemetryIceCyan
+            }
             items.add(
                 ActivityItem(
                     id = log.logId,
@@ -85,8 +93,8 @@ fun LogsScreen(viewModel: MainViewModel, navController: NavController) {
                     title = log.title,
                     details = log.details,
                     dateDisplay = Instant.ofEpochMilli(log.timestampEpochMs).atZone(zoneId).format(TIMELINE_DATE_FORMATTER),
-                    icon = Icons.Default.Info,
-                    color = TelemetryIceCyan
+                    icon = icon,
+                    color = color
                 )
             )
         }

@@ -1171,7 +1171,7 @@ fun KurveMapLibreView(
                         }
                         val mapClickListener = MapLibreMap.OnMapClickListener { point ->
                             if (isDisposed || isMapViewDestroyed) return@OnMapClickListener false
-                            val hitHalfPx = 24f * context.resources.displayMetrics.density
+                            val hitHalfPx = 34f * context.resources.displayMetrics.density
                             val screenPt = map.projection.toScreenLocation(point)
                             val hitBox = RectF(
                                 screenPt.x - hitHalfPx,
@@ -1715,17 +1715,36 @@ private fun ensureInstantVectorPoiLayers(
                     Expression.interpolate(
                         Expression.linear(),
                         Expression.zoom(),
-                        Expression.stop(9.0f, 0.78f),
-                        Expression.stop(13.0f, 0.96f),
-                        Expression.stop(16.0f, 1.12f)
+                        Expression.stop(7.0f, 1.18f),
+                        Expression.stop(11.0f, 1.38f),
+                        Expression.stop(14.0f, 1.56f),
+                        Expression.stop(16.5f, 1.72f)
                     )
                 } else {
                     Expression.interpolate(
                         Expression.linear(),
                         Expression.zoom(),
-                        Expression.stop(9.0f, 0.56f),
-                        Expression.stop(13.0f, 0.70f),
-                        Expression.stop(16.0f, 0.80f)
+                        Expression.stop(7.0f, 0.95f),
+                        Expression.stop(11.0f, 1.14f),
+                        Expression.stop(14.0f, 1.30f),
+                        Expression.stop(16.5f, 1.44f)
+                    )
+                }
+            ),
+            PropertyFactory.textOpacity(
+                if (isPoiFilterActive) {
+                    Expression.interpolate(
+                        Expression.linear(),
+                        Expression.zoom(),
+                        Expression.stop(11.2f, 0f),
+                        Expression.stop(12.0f, 1f)
+                    )
+                } else {
+                    Expression.interpolate(
+                        Expression.linear(),
+                        Expression.zoom(),
+                        Expression.stop(12.2f, 0f),
+                        Expression.stop(12.8f, 1f)
                     )
                 }
             )
@@ -2248,13 +2267,13 @@ private fun ensureKurveSourcesAndLayers(
                     PropertyFactory.circleRadius(
                         Expression.step(
                             Expression.get("point_count"),
-                            Expression.literal(15f),
-                            Expression.stop(10, 18f),
-                            Expression.stop(30, 21f)
+                            Expression.literal(22f),
+                            Expression.stop(10, 26f),
+                            Expression.stop(30, 30f)
                         )
                     ),
                     PropertyFactory.circleStrokeColor("#FFFFFF"),
-                    PropertyFactory.circleStrokeWidth(2f)
+                    PropertyFactory.circleStrokeWidth(2.5f)
                 )
             }
         )
@@ -2265,7 +2284,7 @@ private fun ensureKurveSourcesAndLayers(
                 setFilter(Expression.has("point_count"))
                 val props = mutableListOf<PropertyValue<*>>(
                     PropertyFactory.textField(Expression.get("point_count_abbreviated")),
-                    PropertyFactory.textSize(12f),
+                    PropertyFactory.textSize(15f),
                     PropertyFactory.textColor("#FFFFFF"),
                     PropertyFactory.textAllowOverlap(true),
                     PropertyFactory.textIgnorePlacement(true)
@@ -2286,21 +2305,22 @@ private fun ensureKurveSourcesAndLayers(
                         Expression.interpolate(
                             Expression.linear(),
                             Expression.zoom(),
-                            Expression.stop(9.0f, 0.62f),
-                            Expression.stop(13.0f, 0.78f),
-                            Expression.stop(16.0f, 0.90f)
+                            Expression.stop(7.0f, 0.95f),
+                            Expression.stop(11.0f, 1.14f),
+                            Expression.stop(14.0f, 1.30f),
+                            Expression.stop(16.5f, 1.44f)
                         )
                     ),
                     PropertyFactory.iconAllowOverlap(true),
                     PropertyFactory.iconIgnorePlacement(false),
                     PropertyFactory.iconPadding(2f),
                     PropertyFactory.textField(Expression.get("label")),
-                    PropertyFactory.textSize(10.5f),
+                    PropertyFactory.textSize(13.5f),
                     PropertyFactory.textColor("#1E293B"),
                     PropertyFactory.textHaloColor("#FFFFFF"),
-                    PropertyFactory.textHaloWidth(1.5f),
+                    PropertyFactory.textHaloWidth(2.0f),
                     PropertyFactory.textAnchor(Property.TEXT_ANCHOR_TOP),
-                    PropertyFactory.textOffset(arrayOf(0f, 0.95f)),
+                    PropertyFactory.textOffset(arrayOf(0f, 1.35f)),
                     PropertyFactory.textOptional(true),
                     PropertyFactory.textAllowOverlap(false),
                     PropertyFactory.textIgnorePlacement(false),
@@ -2308,8 +2328,8 @@ private fun ensureKurveSourcesAndLayers(
                         Expression.interpolate(
                             Expression.linear(),
                             Expression.zoom(),
-                            Expression.stop(12.6f, 0f),
-                            Expression.stop(13.2f, 1f)
+                            Expression.stop(12.2f, 0f),
+                            Expression.stop(12.8f, 1f)
                         )
                     )
                 )

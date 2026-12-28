@@ -1,5 +1,6 @@
 package com.motogeek.telemetry.domain.sync
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -66,6 +67,38 @@ class DriveSyncEfficiencyTest {
                 remoteMd5 = "   ",
                 cachedMd5 = "   ",
                 cacheExists = true
+            )
+        )
+    }
+
+    @Test
+    fun resolveEffectiveSyncMode_returnsFullWifiOnlyOnWifiWhenRequested() {
+        assertEquals(
+            SyncMode.FULL_WIFI,
+            RideTelemetryArchiveSync.resolveEffectiveSyncMode(
+                requested = SyncMode.FULL_WIFI,
+                isOnWifi = true
+            )
+        )
+        assertEquals(
+            SyncMode.QUICK,
+            RideTelemetryArchiveSync.resolveEffectiveSyncMode(
+                requested = SyncMode.FULL_WIFI,
+                isOnWifi = false
+            )
+        )
+        assertEquals(
+            SyncMode.QUICK,
+            RideTelemetryArchiveSync.resolveEffectiveSyncMode(
+                requested = SyncMode.QUICK,
+                isOnWifi = true
+            )
+        )
+        assertEquals(
+            SyncMode.QUICK,
+            RideTelemetryArchiveSync.resolveEffectiveSyncMode(
+                requested = SyncMode.QUICK,
+                isOnWifi = false
             )
         )
     }

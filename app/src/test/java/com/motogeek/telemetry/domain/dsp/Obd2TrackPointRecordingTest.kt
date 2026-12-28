@@ -32,6 +32,10 @@ class Obd2TrackPointRecordingTest {
         assertNull(point.coolantTempC)
         assertNull(point.estimatedGear)
         assertNull(point.batteryVoltageV)
+        assertNull(point.engineLoadPct)
+        assertNull(point.intakeAirTempC)
+        assertNull(point.ecuSpeedKmh)
+        assertNull(point.headingDeg)
     }
 
     @Test
@@ -94,5 +98,43 @@ class Obd2TrackPointRecordingTest {
         assertNull(decodedDefault.coolantTempC)
         assertNull(decodedDefault.estimatedGear)
         assertNull(decodedDefault.batteryVoltageV)
+        assertNull(decodedDefault.engineLoadPct)
+        assertNull(decodedDefault.intakeAirTempC)
+        assertNull(decodedDefault.ecuSpeedKmh)
+        assertNull(decodedDefault.headingDeg)
+    }
+
+    @Test
+    fun v7TelemetryFieldsJsonRoundTripPreservesAllFields() {
+        val point = TelemetryTrackPointEntity(
+            pointId = 12L,
+            rideId = 42L,
+            timestampMs = 1_700_000_002_000L,
+            latitude = 48.1512,
+            longitude = 17.1105,
+            speedKmh = 96.3,
+            leanAngleDeg = 18.4,
+            longitudinalG = 0.12,
+            lateralG = 0.35,
+            altitudeMeters = 245.0,
+            engineRpm = 5800,
+            throttlePct = 52.0,
+            coolantTempC = 88.5,
+            estimatedGear = "4",
+            batteryVoltageV = 14.1,
+            engineLoadPct = 64.5,
+            intakeAirTempC = 29.0,
+            ecuSpeedKmh = 98,
+            headingDeg = 273.5
+        )
+
+        val encoded = json.encodeToString(point)
+        val decoded = json.decodeFromString<TelemetryTrackPointEntity>(encoded)
+
+        assertEquals(point, decoded)
+        assertEquals(64.5, decoded.engineLoadPct!!, 1e-6)
+        assertEquals(29.0, decoded.intakeAirTempC!!, 1e-6)
+        assertEquals(98, decoded.ecuSpeedKmh)
+        assertEquals(273.5, decoded.headingDeg!!, 1e-6)
     }
 }

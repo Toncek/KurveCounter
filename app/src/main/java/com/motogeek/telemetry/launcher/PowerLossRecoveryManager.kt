@@ -5,6 +5,7 @@ import android.util.Log
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.motogeek.telemetry.data.local.MotoGeekDatabase
 import com.motogeek.telemetry.domain.dsp.RideQualityFilter
+import com.motogeek.telemetry.service.TelemetryForegroundService
 import kotlinx.coroutines.runBlocking
 import java.io.File
 import java.io.FileOutputStream
@@ -141,7 +142,10 @@ object PowerLossRecoveryManager {
             ).use { cursor ->
                 while (cursor.moveToNext()) {
                     val rowRideId = cursor.getLong(0)
-                    if (preserveRideId != null && preserveRideId > 0L && rowRideId == preserveRideId) {
+                    val activeRideId = TelemetryForegroundService.currentActiveRideId
+                    if ((preserveRideId != null && preserveRideId > 0L && rowRideId == preserveRideId) ||
+                        (activeRideId > 0L && rowRideId == activeRideId)
+                    ) {
                         continue
                     }
                     orphans += OrphanRideRow(
@@ -250,14 +254,15 @@ object PowerLossRecoveryManager {
         } else {
             computedDistanceKm
         }
-        val durationHours = ((resolvedEndMs - orphan.startTimeEpochMs).coerceAtLeast(0L)) / 3_600_000.0
+        val durationMs = (resolvedEndMs - orphan.startTimeEpochMs).coerceAtLeast(0L)
+        val durationHours = durationMs / 3_600_000.0
         val avgSpeed = if (durationHours > 0.0) {
             (resolvedDistKm / durationHours).takeIf { it.isFinite() } ?: 0.0
         } else {
             0.0
         }
 
-        if (RideQualityFilter.shouldDiscardCompletedRide(avgSpeed, resolvedDistKm)) {
+        if (RideQualityFilter.shouldDiscardCompletedRide(avgSpeed, resolvedDistKm, durationMs)) {
             return false
         }
 

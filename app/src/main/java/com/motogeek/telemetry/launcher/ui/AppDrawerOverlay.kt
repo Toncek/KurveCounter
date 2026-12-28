@@ -138,13 +138,15 @@ fun AppDrawerOverlay(
     onOpenObd: (() -> Unit)? = null,
     onReplayIntro: (() -> Unit)? = null,
     oemState: OemTelemetryState? = null,
-    isMediaListenerConnected: Boolean = false
+    isMediaListenerConnected: Boolean = false,
+    initialAllAppsOnly: Boolean = false
 ) {
     val context = LocalContext.current
     val mm = rememberMmScaler()
     val motoTheme = LocalMotoTheme.current
     val hasOemDvr = remember(context) { LauncherModeManager.hasOemDvrCamera(context) }
 
+    var allAppsOnly by remember(initialAllAppsOnly) { mutableStateOf(initialAllAppsOnly) }
     var searchQuery by remember { mutableStateOf("") }
     var allApps by remember { mutableStateOf<List<LaunchableAppInfo>>(emptyList()) }
     val telemetryPrefs = remember(context) { TelemetryPreferences(context) }
@@ -335,73 +337,93 @@ fun AppDrawerOverlay(
                 shape = RoundedCornerShape(mm.v(1.5f))
             )
 
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(mm.h(1.0f)),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (hasOemDvr) {
-                    OverlayActionButton(
-                        label = "SNAP",
-                        container = motoTheme.surfaceElevated,
-                        borderColor = motoTheme.primary,
-                        textColor = motoTheme.primary,
-                        modifier = Modifier.widthIn(min = 84.dp).height(82.dp),
-                        onClick = {
-                            OemDvrBridge.takeSnapshot(context)
-                            Toast.makeText(context, "Photo snapped ✓", Toast.LENGTH_SHORT).show()
-                        }
-                    )
-                }
-
+            if (allAppsOnly) {
                 OverlayActionButton(
-                    label = "OBD",
+                    label = "TOOLS",
                     container = motoTheme.surfaceElevated,
                     borderColor = motoTheme.secondary,
                     textColor = motoTheme.secondary,
-                    modifier = Modifier.widthIn(min = 84.dp).height(82.dp),
-                    onClick = {
-                        if (onOpenObd != null) {
-                            onOpenObd()
-                        } else {
-                            onDismiss()
-                            onNavigateRoute("cockpit")
-                        }
-                    }
-                )
-
-                OverlayActionButton(
-                    label = if (pitStopStatus.running) "SYNCING..." else "WI-FI SYNC",
-                    container = motoTheme.primary,
-                    textColor = motoTheme.onPrimary,
                     modifier = Modifier.widthIn(min = 96.dp).height(82.dp),
-                    onClick = {
-                        DvrWifiPitStopScheduler.enqueueNow(context, force = true)
-                        AutoWifiOfflineSyncScheduler.enqueueImmediateIfOnWifi(context, force = true)
-                        if (signedInAccount != null) {
-                            DriveSyncScheduler.syncNow(context)
-                        }
-                        val msg = if (NetworkPolicyGuard.isConnectedToWifi(context)) {
-                            if (signedInAccount != null) {
-                                "Wi-Fi & cloud sync queued"
-                            } else {
-                                "Wi-Fi offline sync queued"
+                    onClick = { allAppsOnly = false }
+                )
+            } else {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(mm.h(1.0f)),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (hasOemDvr) {
+                        OverlayActionButton(
+                            label = "SNAP",
+                            container = motoTheme.surfaceElevated,
+                            borderColor = motoTheme.primary,
+                            textColor = motoTheme.primary,
+                            modifier = Modifier.widthIn(min = 84.dp).height(82.dp),
+                            onClick = {
+                                OemDvrBridge.takeSnapshot(context)
+                                Toast.makeText(context, "Photo snapped ✓", Toast.LENGTH_SHORT).show()
                             }
-                        } else {
-                            "Connect to Wi-Fi to sync maps & POIs"
-                        }
-                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                        )
                     }
-                )
 
-                OverlayActionButton(
-                    label = "Home App",
-                    container = motoTheme.surfaceElevated,
-                    borderColor = motoTheme.accentBorder,
-                    textColor = motoTheme.primary,
-                    modifier = Modifier.widthIn(min = 96.dp).height(82.dp),
-                    onClick = { LauncherModeManager.openHomeAppSelector(context) }
-                )
+                    OverlayActionButton(
+                        label = "OBD",
+                        container = motoTheme.surfaceElevated,
+                        borderColor = motoTheme.secondary,
+                        textColor = motoTheme.secondary,
+                        modifier = Modifier.widthIn(min = 84.dp).height(82.dp),
+                        onClick = {
+                            if (onOpenObd != null) {
+                                onOpenObd()
+                            } else {
+                                onDismiss()
+                                onNavigateRoute("cockpit")
+                            }
+                        }
+                    )
+
+                    OverlayActionButton(
+                        label = if (pitStopStatus.running) "SYNCING..." else "WI-FI SYNC",
+                        container = motoTheme.primary,
+                        textColor = motoTheme.onPrimary,
+                        modifier = Modifier.widthIn(min = 96.dp).height(82.dp),
+                        onClick = {
+                            DvrWifiPitStopScheduler.enqueueNow(context, force = true)
+                            AutoWifiOfflineSyncScheduler.enqueueImmediateIfOnWifi(context, force = true)
+                            if (signedInAccount != null) {
+                                DriveSyncScheduler.syncNow(context)
+                            }
+                            val msg = if (NetworkPolicyGuard.isConnectedToWifi(context)) {
+                                if (signedInAccount != null) {
+                                    "Wi-Fi & cloud sync queued"
+                                } else {
+                                    "Wi-Fi offline sync queued"
+                                }
+                            } else {
+                                "Connect to Wi-Fi to sync maps & POIs"
+                            }
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                        }
+                    )
+
+                    OverlayActionButton(
+                        label = "Home App",
+                        container = motoTheme.surfaceElevated,
+                        borderColor = motoTheme.accentBorder,
+                        textColor = motoTheme.primary,
+                        modifier = Modifier.widthIn(min = 96.dp).height(82.dp),
+                        onClick = { LauncherModeManager.openHomeAppSelector(context) }
+                    )
+
+                    OverlayActionButton(
+                        label = "ALL APPS",
+                        container = motoTheme.surfaceElevated,
+                        borderColor = motoTheme.secondary,
+                        textColor = motoTheme.secondary,
+                        modifier = Modifier.widthIn(min = 96.dp).height(82.dp),
+                        onClick = { allAppsOnly = true }
+                    )
+                }
             }
 
             OverlayActionButton(
@@ -412,6 +434,7 @@ fun AppDrawerOverlay(
             )
         }
 
+        if (!allAppsOnly) {
         if (driveStatus.storageQuotaExceeded) {
             Row(
                 modifier = Modifier
@@ -871,6 +894,7 @@ fun AppDrawerOverlay(
                     )
                 }
             }
+        }
         }
 
         // 5-column installed Android apps grid

@@ -69,6 +69,7 @@ data class BleObd2Reading(
     val engineRuntimeSec: Int? = null,
     val distanceWithMilKm: Int? = null,
     val distanceSinceClearKm: Int? = null,
+    val odometerKm: Double? = null,
     val milOn: Boolean = false,
     val dtcCount: Int = 0,
     val storedDtcs: List<Obd2DtcCode> = emptyList(),
@@ -854,6 +855,18 @@ class BleTelemetryManager(private val context: Context) {
             if (0x40 in p20) {
                 val p40 = Obd2Protocol.parseSupportedPids(query("0140", 900L), 0x40)
                 discovered.addAll(p40)
+                if (0x60 in p40) {
+                    val p60 = Obd2Protocol.parseSupportedPids(query("0160", 900L), 0x60)
+                    discovered.addAll(p60)
+                    if (0x80 in p60) {
+                        val p80 = Obd2Protocol.parseSupportedPids(query("0180", 900L), 0x80)
+                        discovered.addAll(p80)
+                        if (0xA0 in p80) {
+                            val pA0 = Obd2Protocol.parseSupportedPids(query("01A0", 900L), 0xA0)
+                            discovered.addAll(pA0)
+                        }
+                    }
+                }
             }
         }
         return discovered
@@ -868,6 +881,10 @@ class BleTelemetryManager(private val context: Context) {
             val vinResp = query("0902", 1_200L)
             Obd2Protocol.parseVinResponse(vinResp)?.let { vin ->
                 mergeObd2Reading(BleObd2Reading(vin = vin))
+            }
+            applyMode01RawResponse(query("01A6", 900L))
+            if (_snapshot.value.obd2?.odometerKm != null) {
+                updateSupportedPids(setOf(0xA6))
             }
         }
     }
@@ -1158,6 +1175,8 @@ class BleTelemetryManager(private val context: Context) {
             delay(600L)
             sendObdCommand(gatt, "07\r")
             delay(600L)
+            sendObdCommand(gatt, "01A6\r")
+            delay(400L)
 
             _snapshot.update {
                 it.copy(
@@ -1288,7 +1307,10 @@ class BleTelemetryManager(private val context: Context) {
         val p00 = Obd2Protocol.parseSupportedPids(raw, 0x00)
         val p20 = Obd2Protocol.parseSupportedPids(raw, 0x20)
         val p40 = Obd2Protocol.parseSupportedPids(raw, 0x40)
-        val allDiscovered = p00 + p20 + p40
+        val p60 = Obd2Protocol.parseSupportedPids(raw, 0x60)
+        val p80 = Obd2Protocol.parseSupportedPids(raw, 0x80)
+        val pA0 = Obd2Protocol.parseSupportedPids(raw, 0xA0)
+        val allDiscovered = p00 + p20 + p40 + p60 + p80 + pA0
         if (allDiscovered.isNotEmpty()) {
             updateSupportedPids(allDiscovered)
         }
@@ -1400,6 +1422,12 @@ class BleTelemetryManager(private val context: Context) {
             val peakThrottle = listOfNotNull(prev.peakThrottlePct, mergedThrottle).maxOrNull()
             val minBattery = listOfNotNull(prev.minBatteryVoltageV, effectiveVoltage?.takeIf { it > 0.1 }).minOrNull()
 
+            val mergedMilOn = milStatus?.milOn ?: prev.milOn
+            val mergedDtcCount = milStatus?.dtcCount ?: prev.dtcCount
+            if ((!prev.milOn && mergedMilOn) || (mergedDtcCount > prev.dtcCount)) {
+                dtcRescanRequested = true
+            }
+
             val merged = prev.copy(
                 coolantTempC = mergedCoolant,
                 batteryVoltageV = mergedBatteryV,
@@ -1420,8 +1448,9 @@ class BleTelemetryManager(private val context: Context) {
                 engineRuntimeSec = parsed.engineRuntimeSec ?: prev.engineRuntimeSec,
                 distanceWithMilKm = parsed.distanceWithMilKm ?: prev.distanceWithMilKm,
                 distanceSinceClearKm = parsed.distanceSinceClearKm ?: prev.distanceSinceClearKm,
-                milOn = milStatus?.milOn ?: prev.milOn,
-                dtcCount = milStatus?.dtcCount ?: prev.dtcCount,
+                odometerKm = parsed.odometerKm ?: prev.odometerKm,
+                milOn = mergedMilOn,
+                dtcCount = mergedDtcCount,
                 vin = parsed.vin ?: prev.vin,
                 peakRpm = peakRpm,
                 peakCoolantTempC = peakCoolant,
@@ -1524,6 +1553,7 @@ class BleTelemetryManager(private val context: Context) {
         )
 
         private val HEALTH_PID_COMMANDS: List<Pair<Int?, String>> = listOf(
+            0x01 to "0101",
             0x05 to "0105",
             null to "ATRV",
             0x42 to "0142",
@@ -1536,7 +1566,8 @@ class BleTelemetryManager(private val context: Context) {
             0x07 to "0107",
             0x2F to "012F",
             0x1F to "011F",
-            0x33 to "0133"
+            0x33 to "0133",
+            0xA6 to "01A6"
         )
 
         /**

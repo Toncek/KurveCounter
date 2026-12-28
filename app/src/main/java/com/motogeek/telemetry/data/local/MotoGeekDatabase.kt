@@ -26,7 +26,7 @@ import com.motogeek.telemetry.BuildConfig
         SavedWaypointEntity::class,
         DvrDriveUploadSessionEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = true
 )
 abstract class MotoGeekDatabase : RoomDatabase() {
@@ -51,6 +51,23 @@ abstract class MotoGeekDatabase : RoomDatabase() {
                 }
             }
             return false
+        }
+
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                if (!hasColumn(db, "telemetry_track_points", "engineLoadPct")) {
+                    db.execSQL("ALTER TABLE telemetry_track_points ADD COLUMN engineLoadPct REAL")
+                }
+                if (!hasColumn(db, "telemetry_track_points", "intakeAirTempC")) {
+                    db.execSQL("ALTER TABLE telemetry_track_points ADD COLUMN intakeAirTempC REAL")
+                }
+                if (!hasColumn(db, "telemetry_track_points", "ecuSpeedKmh")) {
+                    db.execSQL("ALTER TABLE telemetry_track_points ADD COLUMN ecuSpeedKmh INTEGER")
+                }
+                if (!hasColumn(db, "telemetry_track_points", "headingDeg")) {
+                    db.execSQL("ALTER TABLE telemetry_track_points ADD COLUMN headingDeg REAL")
+                }
+            }
         }
 
         val MIGRATION_5_6 = object : Migration(5, 6) {
@@ -167,7 +184,7 @@ abstract class MotoGeekDatabase : RoomDatabase() {
                     MotoGeekDatabase::class.java,
                     "motogeek_database"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                 if (BuildConfig.IS_DVR_LAUNCHER) {
                     builder.addCallback(object : Callback() {
                         override fun onOpen(db: SupportSQLiteDatabase) {
